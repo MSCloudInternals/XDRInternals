@@ -35,7 +35,7 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingUnifiedDetectionRules",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/rules/unified"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/rules/unified"
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingUserHistory",

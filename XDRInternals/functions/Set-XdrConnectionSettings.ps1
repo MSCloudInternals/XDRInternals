@@ -170,6 +170,16 @@
         $candidateHeaders["tenant-id"] = $TenantId
     }
 
+    if ($script:session -and -not $PSBoundParameters.ContainsKey('ResetWebSession')) {
+        $portalUri = [uri]'https://security.microsoft.com/'
+        $activeCookie = $script:session.Cookies.GetCookies($portalUri)['sccauth'].Value
+        $candidateCookie = $candidateSession.Cookies.GetCookies($portalUri)['sccauth'].Value
+        if ($activeCookie -cne $candidateCookie) {
+            # A changed authentication cookie may represent a different account.
+            Clear-XdrCache
+        }
+    }
+
     $script:session = $candidateSession
     $script:headers = $candidateHeaders
     Write-Verbose "Caching TenantId with 1 day TTL"

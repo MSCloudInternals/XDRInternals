@@ -59,11 +59,6 @@
         [string]$UserAgent = (Get-XdrDefaultUserAgent)
     )
 
-    begin {
-        # Clear cache if existing
-        Clear-XdrCache
-    }
-
     process {
         # Convert secure string to plain text if provided
         if ($PSCmdlet.ParameterSetName -eq 'SecureString') {

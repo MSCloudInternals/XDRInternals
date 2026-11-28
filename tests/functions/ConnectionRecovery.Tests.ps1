@@ -107,4 +107,53 @@
         (& $module { $script:headers['tenant-id'] }) | Should -Be 'fixture-b'
         Get-XdrAdvancedHuntingTableSchema -Force -ErrorAction Stop | Should -Be 'account-b'
     }
+
+    Context 'When reading cached schema after connection changes' {
+        It 'fetches the new account schema on the first ordinary read after a same-tenant switch' {
+            $null = Set-XdrConnectionSettings -SccAuth account-b -Xsrf token-b -TenantId fixture-a
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        }
+
+        It 'reuses the schema cache across same-account XSRF refresh and web session reset' {
+            Mock Invoke-WebRequest -ModuleName XDRInternals {
+                $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'refreshed', '/', 'security.microsoft.com'))
+            }
+            & $module { Clear-XdrCache -CacheKey XsrfToken }
+            Update-XdrConnectionSettings
+            (& $module { (Get-XdrCache -CacheKey XsrfToken).Value }) | Should -Be 'refreshed'
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+
+            # Complete the reset before testing the cache again. Tenant discovery is
+            # needed on builds that replace the routing headers during XSRF refresh.
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/TenantContext?*'
+            } -MockWith {
+                @{ AuthInfo = @{ TenantId = 'fixture-a' } }
+            }
+            Set-XdrConnectionSettings -ResetWebSession
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/huntingService/schema'
+            }
+        }
+
+        It 'keeps tenant partitions separate when the same account changes tenants' {
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/huntingService/schema' -and $Headers['tenant-id'] -eq 'fixture-b'
+            } -MockWith {
+                @{ Tables = @('destination-schema') }
+            }
+
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-b
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'destination-schema'
+
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-a
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-b
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'destination-schema'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        }
+    }
 }

@@ -753,22 +753,32 @@
                                     # Check if it's a timeout
                                     $isTimeout = $_.Exception.Message -like "*timeout*" -or $_.Exception.Message -like "*timed out*"
 
+                                    if ($attempt -ge $maxRetries) { throw }
                                     if ($statusCode -eq 429 -or $statusCode -eq 403) {
                                         $delay = $baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10)
                                         $delay = [Math]::Min($delay, 300)
                                         Start-Sleep -Seconds $delay
-                                    } elseif ($isTimeout -and $attempt -lt $maxRetries) {
+                                    } elseif ($isTimeout) {
                                         Start-Sleep -Seconds (Get-Random -Minimum 2 -Maximum 5)
-                                    } elseif ($attempt -lt $maxRetries) {
+                                    } else {
                                         $delay = Get-Random -Minimum 5 -Maximum 15
                                         Start-Sleep -Seconds $delay
-                                    } else {
-                                        throw "Chunk $chunkIndex : Failed after $maxRetries attempts. Last error: $_"
                                     }
                                 }
                             }
 
-                            $responseData = if ($response -and $response.data) { @($response.data) } else { @() }
+                            if ($null -eq $response -or $null -eq $response.PSObject.Properties['data'] -or
+                                $null -eq $response.PSObject.Properties['count'] -or $null -eq $response.PSObject.Properties['errors']) {
+                                throw "Chunk $chunkIndex : Invalid identity timeline page."
+                            }
+                            $responseData = $response.data
+                            [int]$pageCount = 0
+                            if (-not [int]::TryParse([string]$response.count, [ref]$pageCount) -or
+                                $pageCount -ne $responseData.Count -or
+                                ($null -ne $responseData -and $responseData -isnot [array]) -or
+                                ($null -ne $response.errors -and @($response.errors.PSObject.Properties).Count -gt 0)) {
+                                throw "Chunk $chunkIndex : Identity timeline page was incomplete."
+                            }
                             if ($responseData.Count -eq 0) {
                                 break
                             }
@@ -857,7 +867,6 @@
                         } while ($true)
 
                         $chunkStopwatch.Stop()
-                        $chunkSuccess = $true
                         $elapsedSeconds = $chunkStopwatch.Elapsed.TotalSeconds
 
                         # Write results to JSON file
@@ -872,7 +881,8 @@
                             Events     = $chunkEvents
                         } | ConvertTo-Json -Depth 10 -Compress
 
-                        $jsonContent | Out-File -FilePath $filePath -Encoding utf8
+                        $jsonContent | Out-File -FilePath $filePath -Encoding utf8 -ErrorAction Stop
+                        $chunkSuccess = $true
                         $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
 
                         @{
@@ -1113,12 +1123,16 @@
             Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Completed -Id 1
 
             # Check for failures
-            $failures = $results | Where-Object { -not $_.Success }
+            $failures = @($results | Where-Object { -not $_.Success })
+            if (@($dateChunks | Where-Object { $_.Index -notin $results.ChunkIndex }).Count -gt 0) {
+                throw "Identity timeline retrieval ended before all planned chunks completed."
+            }
             if ($failures) {
                 Write-Warning "Some chunks failed to retrieve: $($failures.Count) failures"
                 foreach ($fail in $failures) {
                     Write-Warning "  Chunk $($fail.ChunkIndex) ($($fail.FromDate) - $($fail.ToDate)): $($fail.Error)"
                 }
+                throw "Identity timeline retrieval failed for $($failures.Count) chunk(s)."
             }
 
             # Output timing information for each chunk
@@ -1157,7 +1171,7 @@
             $fromUtcInclusive = $FromDate.ToUniversalTime()
             $toUtcExclusive = $ToDate.ToUniversalTime()
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
-            $chunkFiles = Get-ChildItem -Path $runTempPath -Filter "chunk_*.json" -ErrorAction SilentlyContinue | Sort-Object Name
+            $chunkFiles = $successfulResults | ForEach-Object { Get-Item -LiteralPath $_.FilePath -ErrorAction Stop } | Sort-Object Name
 
             $addDedupedEvent = {
                 param([PSObject]$eventObject)

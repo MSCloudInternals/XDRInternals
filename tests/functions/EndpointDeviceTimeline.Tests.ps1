@@ -214,4 +214,34 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         @($exportedEvents).Count | Should -Be 1
         $exportedEvents[0].ActionType | Should -Be 'ProcessCreated'
     }
+
+    It 'exports a valid empty chunk and applies event type to exported rows' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+        }
+        $empty = Join-Path $TestDrive 'chunk-a.json'
+        $mixed = Join-Path $TestDrive 'chunk-b.json'
+        Set-Content $empty '{"Events":[],"EventCount":0}'
+        Set-Content $mixed '{"Events":[{"ActionType":"A"},{"Type":"B1"},{"EventType":"B2"}],"EventCount":3}'
+        $script:FakeTimelineResults = foreach ($chunk in @(
+            @{ Path = $empty; Count = 0; Index = 0 }, @{ Path = $mixed; Count = 3; Index = 1 }
+        )) {
+            [pscustomobject]@{
+                ChunkIndex = $chunk.Index; Success = $true; FilePath = $chunk.Path
+                EventCount = $chunk.Count; FromDate = $script:FromDate; ToDate = $script:ToDate
+                ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
+            }
+        }
+        $dest = Join-Path $TestDrive 'export.json'
+        Set-Content -LiteralPath $dest -Value 'old export'
+        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -ExportPath $dest
+        $unfiltered.TotalEvents | Should -Be 3
+        (Get-Content $dest -Raw | ConvertFrom-Json).Count | Should -Be 3
+        $result = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -EventType 'B*' -ExportPath $dest
+        $result.TotalEvents | Should -Be 2
+        $events = Get-Content $dest -Raw | ConvertFrom-Json
+        $events.Count | Should -Be 2
+        $events[0].Type | Should -Be 'B1'
+        $events[1].EventType | Should -Be 'B2'
+    }
 }

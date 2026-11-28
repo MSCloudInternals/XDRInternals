@@ -76,6 +76,15 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'preserves the existing ten-level depth for a singleton record inside the batch array' {
+            $record = @{id='leaf'}
+            1..10 | ForEach-Object { $record = @{child=$record} }
+
+            Export-XdrToSentinel -Data $record -LogType Example
+            $script:received.Count | Should -Be 1
+            $script:received[0] | Should -Match '"id":"leaf"'
+        }
+
         It 'rejects JSON depth truncation and retains the original nested record' {
             $record = @{id='leaf'}
             1..12 | ForEach-Object { $record = @{child=$record} }

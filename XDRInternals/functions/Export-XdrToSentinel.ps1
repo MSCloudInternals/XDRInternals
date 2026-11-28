@@ -137,13 +137,11 @@ function Send-XdrSentinelBatch {
         if ($PSVersionTable.PSEdition -eq 'Desktop') {
             Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
             $parser = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
-            # Desktop treats a property named __type as a serializer directive. Give that
-            # key an unused name in the validation copy while preserving the signed JSON.
+            # Desktop reserves __type. Shift that family of keys by one underscore in the
+            # validation copy so adjacent names stay distinct. The posted bytes stay intact.
             $parserInput = $json
             if ($json.Contains('"__type":')) {
-                $alias = '__type_'
-                while ($json.Contains(('"{0}":' -f $alias))) { $alias += '_' }
-                $parserInput = $json.Replace('"__type":', ('"{0}":' -f $alias))
+                $parserInput = [regex]::Replace($json, '(?<=[{,])"(__type_*)":', '"${1}_":')
             }
             $parser.MaxJsonLength = $parserInput.Length
             $parsed = $parser.DeserializeObject($parserInput)

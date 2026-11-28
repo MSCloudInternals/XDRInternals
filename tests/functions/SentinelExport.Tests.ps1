@@ -131,15 +131,22 @@
         }
 
         It 'preserves ordinary __type fields, adjacent keys and quoted field-like text in the wire payload' {
-            $original = [ordered]@{__type='example';__type_='other';__type__='third';note='"__type":'}
+            $original = [ordered]@{
+                __type = 'example'
+                __type_ = 'other'
+                __type__ = 'third'
+                Values = 'value'
+                note = '"__type":'
+                nested = @([ordered]@{Values='sibling';__type='inner';__type_='neighbor'})
+            }
             $result = Export-XdrToSentinel -Data $original -LogType Example -PassThru
             [object]::ReferenceEquals($result, $original) | Should -BeTrue
-            $script:received[0] | Should -BeExactly (ConvertTo-Json -InputObject @($original) -Compress)
+            $script:received[0] | Should -BeExactly (ConvertTo-Json -InputObject @($original) -Compress -Depth 12)
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         }
 
         It 'enforces the field limit on a property named __type even when an adjacent key exists' {
-            $record = [ordered]@{__type='x' * (32KB + 1);__type_='small'}
+            $record = [ordered]@{Values='sibling'; nested=@{__type='x' * (32KB + 1); __type_='small'}}
             $caught = $null
             try { Export-XdrToSentinel -Data $record -LogType Example }
             catch { $caught = $_ }

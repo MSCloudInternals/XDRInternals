@@ -65,6 +65,56 @@
         }
     }
 
+    Describe 'Live Response mutation guards' {
+        BeforeEach {
+            Mock Update-XdrConnectionSettings { throw 'unexpected connection refresh' } -ModuleName XDRInternals
+            Mock Invoke-RestMethod { throw 'unexpected transport' } -ModuleName XDRInternals
+            Mock Get-XdrEndpointDevice { throw 'unexpected lookup' } -ModuleName XDRInternals
+            Mock Invoke-XdrRateLimitedBatch { throw 'unexpected batch' } -ModuleName XDRInternals
+        }
+
+        It 'previews a wrapper action without dispatching' {
+            Mock Connect-XdrEndpointDeviceLiveResponse {} -ModuleName XDRInternals
+            Invoke-XdrEndpointDeviceAction -LiveResponse -DeviceId ('a' * 40) -WhatIf
+            Should -Invoke Connect-XdrEndpointDeviceLiveResponse -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        }
+
+        It 'dispatches a confirmed wrapper action once' {
+            Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+            Mock Connect-XdrEndpointDeviceLiveResponse {} -ModuleName XDRInternals
+            Invoke-XdrEndpointDeviceAction -LiveResponse -DeviceId ('a' * 40) -Confirm:$false
+            Should -Invoke Connect-XdrEndpointDeviceLiveResponse -ModuleName XDRInternals -Times 1 -Exactly
+        }
+
+        It 'previews pipeline sessions without service or worker calls (NonInteractive=<Batch>)' -ForEach @(
+            @{ Batch = $true }
+            @{ Batch = $false }
+        ) {
+            $devices = @('a', 'b') | ForEach-Object { [pscustomobject]@{ DeviceId = $_ * 40 } }
+            @($devices | Connect-XdrEndpointDeviceLiveResponse -NonInteractive:$Batch -WhatIf).Count | Should -Be 0
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Get-XdrEndpointDevice -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-XdrRateLimitedBatch -ModuleName XDRInternals -Times 0 -Exactly
+        }
+
+        It 'previews disconnect while retaining the active session' {
+            InModuleScope XDRInternals {
+                $original = $script:LiveResponseSession
+                try {
+                    $script:LiveResponseSession = @{ SessionId = 'CLR-fixture' }
+                    Disconnect-XdrEndpointDeviceLiveResponse -SessionId 'CLR-fixture' -WhatIf
+                    $script:LiveResponseSession.SessionId | Should -Be 'CLR-fixture'
+                } finally {
+                    $script:LiveResponseSession = $original
+                }
+            }
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+        }
+    }
+
     Describe 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' {
         BeforeEach {
             Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals

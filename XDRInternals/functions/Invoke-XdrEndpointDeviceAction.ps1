@@ -239,7 +239,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        if (-not $LiveResponse) { Update-XdrConnectionSettings }
     }
 
     process {
@@ -557,7 +557,9 @@
             }
 
             'LiveResponse' {
-                Connect-XdrEndpointDeviceLiveResponse -DeviceId $DeviceId
+                if ($PSCmdlet.ShouldProcess($DeviceId, 'Open Live Response session')) {
+                    Connect-XdrEndpointDeviceLiveResponse -DeviceId $DeviceId -Confirm:$false
+                }
             }
         }
     }

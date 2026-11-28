@@ -46,6 +46,12 @@
         Suppresses the live status table shown during multi-device non-interactive session
         creation. Returned session objects are unchanged.
 
+    .PARAMETER Confirm
+        Prompts for confirmation before opening a Live Response session on the device.
+
+    .PARAMETER WhatIf
+        Shows what would happen without creating a session.
+
     .EXAMPLE
         Connect-XdrEndpointDeviceLiveResponse -DeviceId "980dddb7036eae7e38d30dee7f11b51e573a6fc2"
         Opens an interactive Live Response session to the specified device.
@@ -79,7 +85,7 @@
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Parameters required by PSReadLine key handler scriptblock signature')]
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param (
         [Parameter(Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
         [Alias('MachineId', 'SenseMachineId')]
@@ -105,7 +111,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connectionChecked = $false
 
         $knownCommands = @(
             'analyze', 'cd', 'cls', 'connect', 'connections', 'dir', 'drivers',
@@ -119,6 +125,12 @@
     }
 
     process {
+        if (-not $PSCmdlet.ShouldProcess($DeviceId, 'Open Live Response session')) { return }
+        if (-not $connectionChecked) {
+            Update-XdrConnectionSettings
+            $connectionChecked = $true
+        }
+
         if ($NonInteractive) {
             $pendingDeviceIds.Add([PSCustomObject]@{
                     DeviceId   = $DeviceId

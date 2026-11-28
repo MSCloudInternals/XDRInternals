@@ -83,7 +83,7 @@
             $collected.Add($record)
             if ($collected.Count -ge $BatchSize) {
                 $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
-                if ($PassThru) { $collected }
+                if ($PassThru) { $PSCmdlet.WriteObject($collected, $true) }
                 $collected.Clear()
             }
         }
@@ -92,7 +92,7 @@
     end {
         if ($collected.Count -gt 0) {
             $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
-            if ($PassThru) { $collected }
+            if ($PassThru) { $PSCmdlet.WriteObject($collected, $true) }
         }
 
         Write-Verbose "Exported $totalSent records to ${LogType}_CL"

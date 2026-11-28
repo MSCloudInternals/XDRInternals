@@ -61,12 +61,6 @@
         [switch]$ResetWebSession
     )
 
-    # Explicit connection replacement may change accounts within the same tenant.
-    # Retain cached data only when resetting the existing authenticated session.
-    if ($PSBoundParameters.ContainsKey('SccAuth') -or $PSBoundParameters.ContainsKey('WebSession')) {
-        Clear-XdrCache
-    }
-
     # Determine sccauth and xsrf format, then create session and cookies
     Write-Verbose "Setting session cookies for XDR webpage requests"
     if ($PSBoundParameters.ContainsKey('SccAuth')) {
@@ -82,9 +76,9 @@
             $SccAuthValue = $SccAuth
         }
         # Create session and cookies
-        $script:session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-        $script:session.UserAgent = Get-XdrDefaultUserAgent
-        $script:session.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
+        $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = Get-XdrDefaultUserAgent
+        $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
 
         if ($PSBoundParameters.ContainsKey('Xsrf')) {
             if ($Xsrf -is [System.Security.SecureString]) {
@@ -98,7 +92,7 @@
             } else {
                 $XsrfValue = $Xsrf
             }
-            $script:session.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
+            $candidateSession.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
         } else {
             if ($TenantId) {
                 $SecurityPortalUri = "https://security.microsoft.com/?tid=$TenantId"
@@ -106,8 +100,8 @@
                 $SecurityPortalUri = "https://security.microsoft.com/"
             }
             Write-Verbose "Obtaining XSRF token from $SecurityPortalUri"
-            $null = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $script:session -Method Get -Uri $SecurityPortalUri -Verbose:$false
-            $XsrfValue = $script:session.Cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
+            $null = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $candidateSession -Method Get -Uri $SecurityPortalUri -Verbose:$false
+            $XsrfValue = $candidateSession.Cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
             if ([string]::IsNullOrWhiteSpace($XsrfValue)) {
                 throw "Failed to obtain XSRF-TOKEN cookie from security.microsoft.com. Verify the provided sccauth value."
             }
@@ -116,45 +110,86 @@
 
 
     if ($PSBoundParameters.ContainsKey('WebSession')) {
-        # Use the provided WebSession instead of creating a new one
-        $script:session = $WebSession
+        $candidateSession = $WebSession
+        if ([object]::ReferenceEquals($WebSession, $script:session) -and -not $TenantId) {
+            # Tenant lookup can update the session's cookies and request settings.
+            $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+            $cookies = $WebSession.Cookies
+            $candidateSession.Cookies = [System.Net.CookieContainer]::new(
+                $cookies.Capacity, $cookies.PerDomainCapacity, $cookies.MaxCookieSize
+            )
+            $candidateSession.Cookies.Add($cookies.GetAllCookies())
+            foreach ($name in $WebSession.Headers.Keys) {
+                $candidateSession.Headers[$name] = $WebSession.Headers[$name]
+            }
+            if ($WebSession.Certificates) {
+                $candidateSession.Certificates = [System.Security.Cryptography.X509Certificates.X509CertificateCollection]::new(
+                    $WebSession.Certificates
+                )
+            }
+            $candidateSession.Credentials = $WebSession.Credentials
+            $candidateSession.UseDefaultCredentials = $WebSession.UseDefaultCredentials
+            $candidateSession.UserAgent = $WebSession.UserAgent
+            $candidateSession.Proxy = $WebSession.Proxy
+            $candidateSession.MaximumRedirection = $WebSession.MaximumRedirection
+            $candidateSession.MaximumRetryCount = $WebSession.MaximumRetryCount
+            $candidateSession.RetryIntervalInSeconds = $WebSession.RetryIntervalInSeconds
+        }
     }
 
     if ($PSBoundParameters.ContainsKey('ResetWebSession')) {
         # Set tenant id
         $TenantId = $script:headers["x-tid"]
-        $userAgent = [string]$script:session.UserAgent
         # Reset the existing WebSession by creating a new one
         Write-Verbose "Resetting existing WebSession to remove old headers and cookies"
         $SccAuthValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['sccauth'].Value
         $XsrfValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
         # Create session and cookies
-        $script:session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-        $script:session.UserAgent = if ([string]::IsNullOrWhiteSpace($userAgent)) { Get-XdrDefaultUserAgent } else { $userAgent }
-        $script:session.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
-        $script:session.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
+        $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = if ([string]::IsNullOrWhiteSpace($script:session.UserAgent)) {
+            Get-XdrDefaultUserAgent
+        } else {
+            $script:session.UserAgent
+        }
+        $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
+        $candidateSession.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
     }
 
-    # Set the headers to include the xsrf token
-    [Hashtable]$script:headers = @{}
     Write-Verbose "Setting headers for XDR API proxy requests"
-    $script:headers["X-XSRF-TOKEN"] = [System.Net.WebUtility]::UrlDecode($session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value)
+    $candidateHeaders = @{
+        'X-XSRF-TOKEN' = [System.Net.WebUtility]::UrlDecode(
+            $candidateSession.Cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
+        )
+    }
 
-    # Set TenantId in cache and headers
-    Write-Verbose "Caching TenantId with 1 day TTL"
-    if ( $TenantId ) {
-        Set-XdrCache -CacheKey "XdrTenantId" -Value $TenantId -TTLMinutes 1440
-    } else {
-        # Retrieve TenantId from XDR portal without using cache or dedicated function to avoid circular dependency
+    if (-not $TenantId) {
+        # Resolve the candidate tenant without using the active connection or its cache.
         Write-Verbose "Retrieving TenantId from XDR portal"
-        $XdrTenantContext = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+        $XdrTenantContext = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -ContentType "application/json" -WebSession $candidateSession -Headers $candidateHeaders -ErrorAction Stop
         $TenantId = $XdrTenantContext.AuthInfo.TenantId
-        Set-XdrCache -CacheKey "XdrTenantId" -Value $TenantId -TTLMinutes 1440
+        if ([string]::IsNullOrWhiteSpace($TenantId)) {
+            throw 'TenantContext did not return a tenant ID. The XDR connection could not be established.'
+        }
     }
-    if ( -not [string]::IsNullOrWhiteSpace($TenantId)) {
-        $script:headers["x-tid"] = $TenantId
-        $script:headers["tenant-id"] = $TenantId
+    if (-not [string]::IsNullOrWhiteSpace($TenantId)) {
+        $candidateHeaders["x-tid"] = $TenantId
+        $candidateHeaders["tenant-id"] = $TenantId
     }
+
+    if ($script:session -and -not $PSBoundParameters.ContainsKey('ResetWebSession')) {
+        $portalUri = [uri]'https://security.microsoft.com/'
+        $activeCookie = $script:session.Cookies.GetCookies($portalUri)['sccauth'].Value
+        $candidateCookie = $candidateSession.Cookies.GetCookies($portalUri)['sccauth'].Value
+        if ($activeCookie -cne $candidateCookie) {
+            # A changed authentication cookie may represent a different account.
+            Clear-XdrCache
+        }
+    }
+
+    $script:session = $candidateSession
+    $script:headers = $candidateHeaders
+    Write-Verbose "Caching TenantId with 1 day TTL"
+    Set-XdrCache -CacheKey "XdrTenantId" -Value $TenantId -TTLMinutes 1440
 
     # Cache the XSRF token with 5 minute TTL
     Write-Verbose "Caching XSRF token with 5 minute TTL"

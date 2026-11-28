@@ -54,7 +54,11 @@ try {
         @{ Name = 'rejects a failed block even after a passing assertion'; TestBody = 'Describe "checks" { It "passes" { $true | Should -BeTrue }; AfterAll { throw "fixture cleanup failure" } }'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = '1 failed blocks' }
         @{ Name = 'rejects a failed assertion'; TestBody = 'Describe "checks" { It "fails" { $true | Should -BeFalse } }'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = '1 failed tests' }
     ) {
-        Set-Content "$fixture/tests/live/Fixture.Tests.ps1" $TestBody
+        if ($Mode -eq 'disabled') {
+            Copy-Item "$sourceTests/live/PublicCmdlets.Live.Tests.ps1" "$fixture/tests/live/Fixture.Tests.ps1" -Force
+        } else {
+            Set-Content "$fixture/tests/live/Fixture.Tests.ps1" $TestBody
+        }
         $result = & $shellPath -NoProfile -File "$fixture/invoke.ps1" $Include $Mode (Get-Module Pester).Version.ToString() 2>&1
         $LASTEXITCODE | Should -Be $Code
         ($result | Out-String) | Should -Match $Message

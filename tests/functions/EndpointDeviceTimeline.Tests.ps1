@@ -1,7 +1,7 @@
 ﻿BeforeAll {
-    $script:HasStartThreadJob = $null -ne (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)
+    $script:HasStartThreadJob = $PSVersionTable.PSVersion.Major -ge 7 -and $null -ne (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)
 
-    if (-not ('EndpointDeviceTimelineTestJob' -as [type])) {
+    if ($script:HasStartThreadJob -and -not ('EndpointDeviceTimelineTestJob' -as [type])) {
         Add-Type -TypeDefinition @"
 using System.Management.Automation;
 
@@ -56,7 +56,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'throws when a chunk fails and partial results are not allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-good.json'
@@ -93,7 +94,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'returns events from successful chunks when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-partial-good.json'
@@ -131,7 +133,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'skips unreadable completed chunk files when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-readable.json'
@@ -172,7 +175,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'skips unreadable completed chunk files during export when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-export-readable.json'
@@ -217,7 +221,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'exports a valid empty chunk and applies event type to exported rows' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
         $empty = Join-Path $TestDrive 'chunk-a.json'
         $mixed = Join-Path $TestDrive 'chunk-b.json'

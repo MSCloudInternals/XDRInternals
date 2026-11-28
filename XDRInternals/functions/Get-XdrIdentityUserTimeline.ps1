@@ -863,7 +863,7 @@
                         $chunkSuccess = $true
                         $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
 
-                        @{
+                        [pscustomobject]@{
                             ChunkIndex     = $chunkIndex
                             FilePath       = $filePath
                             EventCount     = $chunkEvents.Count

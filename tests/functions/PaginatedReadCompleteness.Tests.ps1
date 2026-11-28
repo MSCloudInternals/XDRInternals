@@ -139,6 +139,7 @@ Describe 'Timeline page failure propagation' {
                 @{ Cmdlet = $name; Scenario = $case }
             }
         }
+        foreach ($mode in 'exportAll','exportFiltered') { @{Cmdlet='Get-XdrEndpointDeviceTimeline'; Scenario=$mode} }
         foreach ($shape in 'dense','emptyArrayErrors','emptyStringErrors','emptyObjectErrors','populatedArrayErrors','populatedStringErrors','populatedObjectErrors','invalidScalarErrors') {
             @{ Cmdlet = 'Get-XdrIdentityUserTimeline'; Scenario = $shape }
         }
@@ -153,6 +154,9 @@ Describe 'Timeline page failure propagation' {
         }
         $definition.Contains($call) | Should -BeTrue
         $replacement = switch ($Scenario) {
+            { $_ -in 'exportAll','exportFiltered' } {
+                '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{ActionType="Second"});Prev=$null}'
+            }
             'emptyArrayErrors'      { '$response = [pscustomobject]@{data=@();count=0;errors=@()}' }
             'emptyStringErrors'     { '$response = [pscustomobject]@{data=@();count=0;errors=""}' }
             'emptyObjectErrors'     { '$response = [pscustomobject]@{data=@();count=0;errors=[pscustomobject]@{}}' }
@@ -179,6 +183,14 @@ Describe 'Timeline page failure propagation' {
             MaxRetries = if ($Scenario -eq 'recovered') { 2 } else { 1 }
             ErrorAction = 'Stop'
         }
+        if ($Scenario -in 'exportAll','exportFiltered') {
+            $arguments.OutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
+            $arguments.ExportPath = Join-Path $TestDrive 'worker-export.json'
+            if ($Scenario -eq 'exportFiltered') {
+                Set-Content -LiteralPath $arguments.ExportPath -Value 'existing destination'
+                $arguments.EventType = 'Sec*'
+            }
+        }
         if ($Scenario -eq 'dense') { $arguments.PageSize = 1 }
         if ($Cmdlet -eq 'Get-XdrEndpointDeviceTimeline') { $arguments.DeviceId = 'a' * 40 }
         else { $arguments.Upn = 'test@example.invalid' }
@@ -188,7 +200,13 @@ Describe 'Timeline page failure propagation' {
                 Set-Item "Function:script:$Name" ([scriptblock]::Create($Source))
             }
             $invoke = { & (Get-Module XDRInternals) { param($name,$parameters) & $name @parameters } $Cmdlet $arguments 6>$null }
-            if ($Scenario -in 'empty','recovered','emptyArrayErrors','emptyStringErrors','emptyObjectErrors') { @(& $invoke) | Should -HaveCount 0 }
+            if ($Scenario -in 'exportAll','exportFiltered') {
+                $summary = & $invoke
+                $rows = @(Get-Content -LiteralPath $arguments.ExportPath -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+                $expected = if ($Scenario -eq 'exportAll') { @('First','Second') } else { @('Second') }
+                $summary.TotalEvents | Should -Be @($expected).Count
+                @($rows.ActionType) | Should -Be @($expected)
+            } elseif ($Scenario -in 'empty','recovered','emptyArrayErrors','emptyStringErrors','emptyObjectErrors') { @(& $invoke) | Should -HaveCount 0 }
             else { $invoke | Should -Throw -ExpectedMessage '*timeline*' }
         } finally {
             InModuleScope XDRInternals -Parameters @{ Name = $Cmdlet; Source = $definition } {

@@ -11,8 +11,8 @@
 
         Accepts pipeline input from any XDRInternals Get-* cmdlet or any PowerShell object array.
         Objects are serialized to JSON and posted in batches (max 30 MB per batch).
-        An unconfirmed HTTP submission or an oversized payload stops the export. The
-        terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
+        If a batch cannot be prepared or its submission cannot be confirmed, the export stops.
+        The terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
         If transport fails after sending, confirm ingestion before retrying to avoid duplicates.
 
     .PARAMETER Data
@@ -119,49 +119,51 @@ function Send-XdrSentinelBatch {
     $workspaceId = $script:SentinelWorkspaceId
     $sharedKey = $script:SentinelSharedKey
 
-    $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 10 -Compress -ErrorAction Stop
-    $body = [System.Text.Encoding]::UTF8.GetBytes($json)
-    if ($body.Length -gt 30MB) {
-        $errorRecord = [System.Management.Automation.ErrorRecord]::new(
-            [System.ArgumentException]::new("Batch of $($Records.Count) records exceeds the 30 MB limit for ${LogType}_CL."),
-            'XdrSentinelBatchTooLarge', 'LimitsExceeded', $Records.ToArray()
-        )
-        $PSCmdlet.ThrowTerminatingError($errorRecord)
-    }
-
-    # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
-    $rfc1123Date = [DateTime]::UtcNow.ToString("r")
-    $contentLength = $body.Length
-    $method = "POST"
-    $contentType = "application/json"
-    $resource = "/api/logs"
-
-    $stringToSign = "$method`n$contentLength`n$contentType`nx-ms-date:$rfc1123Date`n$resource"
-    $bytesToSign = [System.Text.Encoding]::UTF8.GetBytes($stringToSign)
-    $keyBytes = [Convert]::FromBase64String($sharedKey)
-
-    $hmac = New-Object System.Security.Cryptography.HMACSHA256(, $keyBytes)
+    $errorId = 'XdrSentinelBatchPreparationFailed'
+    $category = 'InvalidData'
     try {
-        $signature = [Convert]::ToBase64String($hmac.ComputeHash($bytesToSign))
-    }
-    finally {
-        $hmac.Dispose()
-    }
+        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 10 -Compress -ErrorAction Stop
+        $body = [System.Text.Encoding]::UTF8.GetBytes($json)
+        if ($body.Length -gt 30MB) {
+            $errorId = 'XdrSentinelBatchTooLarge'
+            $category = 'LimitsExceeded'
+            throw "Batch exceeds the 30 MB limit."
+        }
 
-    $authorization = "SharedKey ${workspaceId}:${signature}"
+        # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
+        $rfc1123Date = [DateTime]::UtcNow.ToString("r")
+        $contentLength = $body.Length
+        $method = "POST"
+        $contentType = "application/json"
+        $resource = "/api/logs"
 
-    $headers = @{
-        "Authorization"        = $authorization
-        "Log-Type"             = $LogType
-        "x-ms-date"           = $rfc1123Date
-    }
-    if ($TimestampField) {
-        $headers["time-generated-field"] = $TimestampField
-    }
+        $stringToSign = "$method`n$contentLength`n$contentType`nx-ms-date:$rfc1123Date`n$resource"
+        $bytesToSign = [System.Text.Encoding]::UTF8.GetBytes($stringToSign)
+        $keyBytes = [Convert]::FromBase64String($sharedKey)
 
-    $uri = "https://${workspaceId}.ods.opinsights.azure.com/api/logs?api-version=2016-04-01"
+        $hmac = New-Object System.Security.Cryptography.HMACSHA256(, $keyBytes)
+        try {
+            $signature = [Convert]::ToBase64String($hmac.ComputeHash($bytesToSign))
+        }
+        finally {
+            $hmac.Dispose()
+        }
 
-    try {
+        $authorization = "SharedKey ${workspaceId}:${signature}"
+
+        $headers = @{
+            "Authorization"        = $authorization
+            "Log-Type"             = $LogType
+            "x-ms-date"           = $rfc1123Date
+        }
+        if ($TimestampField) {
+            $headers["time-generated-field"] = $TimestampField
+        }
+
+        $uri = "https://${workspaceId}.ods.opinsights.azure.com/api/logs?api-version=2016-04-01"
+
+        $errorId = 'XdrSentinelBatchUnconfirmed'
+        $category = 'WriteError'
         $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Headers $headers -Body $body -ContentType $contentType -Verbose:$false -ErrorAction Stop
         if ($response.StatusCode -ne 200) {
             throw "Sentinel returned HTTP $($response.StatusCode)."
@@ -170,7 +172,7 @@ function Send-XdrSentinelBatch {
     catch {
         $errorRecord = [System.Management.Automation.ErrorRecord]::new(
             [System.InvalidOperationException]::new("Ingestion of $($Records.Count) records into ${LogType}_CL was not confirmed: $($_.Exception.Message)", $_.Exception),
-            'XdrSentinelBatchUnconfirmed', 'WriteError', $Records.ToArray()
+            $errorId, $category, $Records.ToArray()
         )
         $PSCmdlet.ThrowTerminatingError($errorRecord)
     }

@@ -1,4 +1,4 @@
-Describe 'Sentinel HTTP Data Collector export' {
+﻿Describe 'Sentinel HTTP Data Collector export' {
     InModuleScope XDRInternals {
         BeforeEach {
             Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -Confirm:$false
@@ -48,6 +48,32 @@ Describe 'Sentinel HTTP Data Collector export' {
             $caught.TargetObject[1].id | Should -Be 4
             $passed.ToArray() -join ',' | Should -Be '1,2'
             Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+        }
+
+        It 'retains the batch on <failure> before transport' -ForEach @(
+            @{failure='invalid signature key'}
+            @{failure='serialization error'}
+        ) {
+            $records = @(@{id=1}, @{id=2})
+            if ($failure -eq 'invalid signature key') {
+                Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'invalid!' -Confirm:$false
+            }
+            else {
+                $records[1] = @{0='non-string key'}
+            }
+
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                Export-XdrToSentinel -Data $records -LogType Example -PassThru |
+                    ForEach-Object { $passed.Add($_) }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            $caught.TargetObject.Count | Should -Be 2
+            [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
+            $passed.Count | Should -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
         It 'rejects a batch over the UTF-8 byte limit before making a request' {

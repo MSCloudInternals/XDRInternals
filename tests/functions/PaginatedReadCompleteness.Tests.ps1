@@ -83,6 +83,7 @@ Describe 'Timeline page failure propagation' {
                 @{ Cmdlet = $name; Scenario = $case }
             }
         }
+        @{ Cmdlet = 'Get-XdrIdentityUserTimeline'; Scenario = 'dense' }
     ) {
         # The workers run in separate runspaces. Replace only their HTTP call so the
         # real retry loop, result publication and caller error handling all execute.
@@ -94,6 +95,10 @@ Describe 'Timeline page failure propagation' {
         }
         $definition.Contains($call) | Should -BeTrue
         $replacement = switch ($Scenario) {
+            'dense' {
+                # Exercise a full page at one indivisible second without 9,000 fixture requests.
+                '$maxSkip = 0; $events = @(if ($currentToUnix -ge 1767227400) { [pscustomobject]@{Timestamp="2026-01-01T00:30:00Z"; Id="fixture"} }); $response = [pscustomobject]@{data=$events; count=$events.Count; errors=$null}'
+            }
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
             '429'     { '$failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure' }
@@ -109,6 +114,7 @@ Describe 'Timeline page failure propagation' {
             MaxRetries = if ($Scenario -eq 'recovered') { 2 } else { 1 }
             ErrorAction = 'Stop'
         }
+        if ($Scenario -eq 'dense') { $arguments.PageSize = 1 }
         if ($Cmdlet -eq 'Get-XdrEndpointDeviceTimeline') { $arguments.DeviceId = 'a' * 40 }
         else { $arguments.Upn = 'test@example.invalid' }
         try {

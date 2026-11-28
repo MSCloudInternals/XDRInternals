@@ -812,43 +812,8 @@
                                     throw "Chunk $chunkIndex : Hit skip limit but no boundary timestamp was available"
                                 }
 
-                                # Pathological case: too many events in one second (> maxSkip + pageSize).
                                 if ($null -ne $previousBoundaryTimestamp -and $boundaryTimestamp -eq $previousBoundaryTimestamp) {
-                                    # API cannot page past this second. Drop all events for this second so output is deterministic.
-                                    $keptEvents = [System.Collections.Generic.List[object]]::new()
-                                    $droppedCount = 0
-                                    foreach ($existingEvent in $chunkEvents) {
-                                        $isBoundaryEvent = $false
-                                        if ($existingEvent.PSObject.Properties['Timestamp'] -and $existingEvent.Timestamp) {
-                                            try {
-                                                $existingTs = [datetime]::Parse($existingEvent.Timestamp).ToUniversalTime()
-                                                $isBoundaryEvent = ($existingTs -eq $boundaryTimestamp)
-                                            } catch {
-                                                Write-Verbose "Ignoring timestamp parse errors; treat event as non-boundary."
-                                            }
-                                        }
-
-                                        if ($isBoundaryEvent) {
-                                            $droppedCount++
-                                        } else {
-                                            $keptEvents.Add($existingEvent)
-                                        }
-                                    }
-                                    $chunkEvents = $keptEvents
-
-                                    Write-Warning "Chunk $chunkIndex : More than $($maxSkip + $pageSize) events at timestamp $($boundaryTimestamp.ToString('o')); dropped $droppedCount events at this second due to API pagination limits"
-
-                                    # Move to older data and skip this second entirely.
-                                    $currentToUnix = [int]($boundaryTimestamp.AddSeconds(-1) - $unixEpoch).TotalSeconds
-                                    if ($currentToUnix -lt $fromUnix) {
-                                        break
-                                    }
-
-                                    $skip = 0
-                                    $previousBoundaryTimestamp = $null
-                                    $boundaryTimestamp = $null
-                                    $boundaryCount = 0
-                                    continue
+                                    throw "Chunk $chunkIndex : Timeline cannot be completely retrieved at timestamp $($boundaryTimestamp.ToString('o')) within the API pagination limit."
                                 }
                                 # Remove the incomplete boundary second and restart at that boundary.
                                 if ($boundaryCount -gt 0 -and $boundaryCount -le $chunkEvents.Count) {

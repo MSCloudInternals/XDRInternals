@@ -137,7 +137,9 @@
             
             $allAlerts = [System.Collections.Generic.List[object]]::new()
             $currentPage = 1
-            $hasMorePages = $true
+            $seenAlertIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $emptyPageContinuations = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $maxConsecutiveEmptyPages = 10
 
             do {
                 Write-Verbose "Retrieving page $currentPage (PageSize: $PageSize)"
@@ -163,23 +165,39 @@
 
                 try {
                     $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
-                    
-                    if ($result.entities -and $result.entities.Count -gt 0) {
-                        Write-Verbose "Retrieved $($result.entities.Count) alert(s) from page $currentPage"
-                        $allAlerts.AddRange($result.entities)
-                    } else {
-                        Write-Verbose "No alerts found on page $currentPage"
-                    }
-
-                    if ($result.nextPageParameters -or ($result.entities.Count -eq $PageSize)) {
-                        $currentPage++
-                    } else {
-                        $hasMorePages = $false
-                    }
                 } catch {
                     Write-Error "Failed to retrieve alerts on page $currentPage : $($_.Exception.Message)"
-                    $hasMorePages = $false
+                    break
                 }
+
+                $count = $result.entities.Count
+                $continuation = $result.nextPageParameters
+                $hasMorePages = -not [string]::IsNullOrEmpty($continuation) -or $count -eq $PageSize
+                Write-Verbose "Retrieved $count alert(s) from page $currentPage"
+
+                if ($count -gt 0) {
+                    $emptyPageContinuations.Clear()
+                    $allPreviouslySeen = $true
+                    foreach ($alert in $result.entities) {
+                        if ([string]::IsNullOrEmpty($alert.alertId) -or $seenAlertIds.Add($alert.alertId)) {
+                            $allPreviouslySeen = $false
+                        }
+                    }
+                    if ($hasMorePages -and $allPreviouslySeen) {
+                        throw "Alert pagination stopped on page $currentPage because the service repeated previously returned alerts without advancing."
+                    }
+                    $allAlerts.AddRange($result.entities)
+                } elseif ($hasMorePages) {
+                    if (-not $emptyPageContinuations.Add($continuation)) {
+                        throw "Alert pagination stopped on empty page $currentPage because the service repeated a continuation without returning any alerts."
+                    }
+                    if ($emptyPageContinuations.Count -gt $maxConsecutiveEmptyPages) {
+                        throw "Alert pagination stopped after more than $maxConsecutiveEmptyPages consecutive empty pages with continuation."
+                    }
+                }
+
+                # This route advances by page number; the response token advertises another page.
+                $currentPage++
             } while ($hasMorePages)
 
             Write-Verbose "Total alerts retrieved: $($allAlerts.Count)"

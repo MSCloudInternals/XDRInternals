@@ -242,7 +242,7 @@
         MfaTimeout = @('The multifactor authentication request expired or timed out.', 'Start a new connection attempt and complete the MFA request promptly.', 'OperationTimeout', $true)
         MfaTemporarilyUnavailable = @('The multifactor authentication service is temporarily unavailable or limited.', 'Wait before starting a new connection attempt; review sign-in logs if the condition persists.', 'ResourceUnavailable', $true)
         FlowExpired = @('The authentication flow expired.', 'Start a new connection attempt.', 'OperationTimeout', $true)
-        SessionUnavailable = @('The existing sign-in session is not sufficient for single sign-on.', 'Obtain a fresh authentication session and try again.', 'AuthenticationError', $true)
+        SessionUnavailable = @('Session information is not sufficient for single-sign-on.', 'Obtain a fresh authentication session and try again.', 'AuthenticationError', $true)
         ConditionalAccess = @('A Conditional Access policy blocked this sign-in.', 'Review the Entra sign-in logs and satisfy the reported Conditional Access requirements before retrying.', 'PermissionDenied', $false)
         AppAssignmentRequired = @('This account is not assigned to the required application.', 'Ask a tenant administrator to assign the account or group to the application.', 'PermissionDenied', $false)
         ConsentRequired = @('The application requires user or administrator consent.', 'Grant the required consent in the tenant, then retry.', 'PermissionDenied', $false)

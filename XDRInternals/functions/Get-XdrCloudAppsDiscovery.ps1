@@ -315,18 +315,21 @@
         # Helper function to add stream context to results
         function Add-StreamContext {
             param ($Items, $StreamIdValue, $StreamNameValue, $AddContext)
-            if ($AddContext -and $Items) {
-                foreach ($item in $Items) {
+            foreach ($item in $Items) {
+                if ($null -eq $item) { continue }
+                if ($AddContext) {
+                    $item = $item.PSObject.Copy()
                     $item | Add-Member -NotePropertyName 'SourceStreamId' -NotePropertyValue $StreamIdValue -Force
                     $item | Add-Member -NotePropertyName 'SourceStreamName' -NotePropertyValue $StreamNameValue -Force
                 }
+                $item
             }
-            return $Items
         }
 
         switch ($Type) {
             "Category" {
-                $CacheKey = "XdrCloudAppsDiscoveryCategory"
+                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/categories/"
+                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                     Write-Verbose "Using cached Cloud Apps discovery categories"
@@ -338,7 +341,6 @@
                     Write-Verbose "Cloud Apps discovery categories cache is missing or expired"
                 }
 
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/categories/"
                 Write-Verbose "Retrieving Cloud Apps discovery categories"
 
                 try {
@@ -374,13 +376,13 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $CacheKey = "XdrCloudAppsDiscoveryCategoryStat_${currentStreamId}_${Timeframe}"
+                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                     $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                     if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                         Write-Verbose "Using cached Cloud Apps discovery category statistics for stream '$currentStreamName'"
                         $cachedResult = $currentCacheValue.Value
                         Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                        $cachedResult
                         continue
                     } elseif ($Force) {
                         Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
@@ -389,7 +391,6 @@
                         Write-Verbose "Cloud Apps discovery category statistics cache is missing or expired for stream '$currentStreamName'"
                     }
 
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
                     Write-Verbose "Retrieving Cloud Apps discovery category statistics for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
@@ -399,10 +400,9 @@
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryCategoryStat')
                             }
-                            Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                         }
-                        $result
+                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                     } catch {
                         Write-Error "Failed to retrieve Cloud Apps discovery category statistics for stream '$currentStreamName': $_"
                     }
@@ -410,7 +410,8 @@
             }
 
             "Constant" {
-                $CacheKey = "XdrCloudAppsDiscoveryConstant"
+                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/constants/"
+                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                     Write-Verbose "Using cached Cloud Apps discovery constants"
@@ -422,7 +423,6 @@
                     Write-Verbose "Cloud Apps discovery constants cache is missing or expired"
                 }
 
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/constants/"
                 Write-Verbose "Retrieving Cloud Apps discovery constants"
 
                 try {
@@ -474,27 +474,9 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $CacheKey = "XdrCloudAppsDiscovery${EntityType}-$currentStreamId-$Timeframe-$AppId-$Limit-$Skip-$SortField-$SortDirection"
-                    $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                    if (-not $Force -and ($null -eq $Filters -or $Filters.Count -eq 0)) {
-                        if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                            Write-Verbose "Using cached Cloud Apps discovery $EntityType entities for stream '$currentStreamName'"
-                            $cachedResult = $currentCacheValue.Value
-                            Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                            $cachedResult
-                            continue
-                        }
-                    }
-                    if ($Force) {
-                        Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                        Clear-XdrCache -CacheKey $CacheKey
-                    } else {
-                        Write-Verbose "Cloud Apps discovery $EntityType cache is missing or expired for stream '$currentStreamName'"
-                    }
-
                     $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/$endpoint/"
 
-                    $bodyObj = @{
+                    $bodyObj = [ordered]@{
                         filters           = $Filters
                         limit             = $Limit
                         performAsyncTotal = if ($EntityType -eq "Resource") { $true } else { $false }
@@ -514,6 +496,23 @@
                     }
 
                     $Body = $bodyObj | ConvertTo-Json -Compress -Depth 10
+                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Post -Uri $Uri -Body $Body
+                    $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
+                    if (-not $Force -and ($null -eq $Filters -or $Filters.Count -eq 0)) {
+                        if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
+                            Write-Verbose "Using cached Cloud Apps discovery $EntityType entities for stream '$currentStreamName'"
+                            $cachedResult = $currentCacheValue.Value
+                            Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
+                            continue
+                        }
+                    }
+                    if ($Force) {
+                        Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
+                        Clear-XdrCache -CacheKey $CacheKey
+                    } else {
+                        Write-Verbose "Cloud Apps discovery $EntityType cache is missing or expired for stream '$currentStreamName'"
+                    }
+
                     Write-Verbose "Retrieving Cloud Apps discovery ${EntityType}s for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
@@ -523,12 +522,11 @@
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, "XdrCloudAppsDiscovery$EntityType")
                             }
-                            Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             if ($null -eq $Filters -or $Filters.Count -eq 0) {
                                 Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                             }
                         }
-                        $result
+                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                     } catch {
                         Write-Error "Failed to retrieve Cloud Apps discovery ${EntityType}s for stream '$currentStreamName': $_"
                     }
@@ -536,7 +534,8 @@
             }
 
             "Location" {
-                $CacheKey = "XdrCloudAppsDiscoveryLocation_${LocationType}_${Search}"
+                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/get_locations/?locationId=$([uri]::EscapeDataString($LocationId))&locationType=$LocationType&search=$([uri]::EscapeDataString($Search))"
+                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                     Write-Verbose "Using cached Cloud Apps discovery locations"
@@ -548,7 +547,6 @@
                     Write-Verbose "Cloud Apps discovery locations cache is missing or expired"
                 }
 
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/get_locations/?locationId=$LocationId&locationType=$LocationType&search=$Search"
                 Write-Verbose "Retrieving Cloud Apps discovery locations"
 
                 try {
@@ -588,13 +586,13 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $CacheKey = "XdrCloudAppsDiscoveryTopApp_${currentStreamId}_${Timeframe}_${CategoryFilter}_${Metric}_${Limit}_${Offset}"
+                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
+                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                                 Write-Verbose "Using cached Cloud Apps discovery top apps for stream '$currentStreamName'"
                                 $cachedResult = $currentCacheValue.Value
                                 Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                $cachedResult
                                 continue
                             } elseif ($Force) {
                                 Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
@@ -603,7 +601,6 @@
                                 Write-Verbose "Cloud Apps discovery top apps cache is missing or expired for stream '$currentStreamName'"
                             }
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
                             Write-Verbose "Retrieving Cloud Apps discovery top apps for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
@@ -613,10 +610,9 @@
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopApp')
                                     }
-                                    Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                                     Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                                 }
-                                $result
+                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             } catch {
                                 Write-Error "Failed to retrieve Cloud Apps discovery top apps for stream '$currentStreamName': $_"
                             }
@@ -634,13 +630,13 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $CacheKey = "XdrCloudAppsDiscoveryTopCategory_${currentStreamId}_${Timeframe}_${Metric}_${Limit}_${Offset}"
+                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
+                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                                 Write-Verbose "Using cached Cloud Apps discovery top categories for stream '$currentStreamName'"
                                 $cachedResult = $currentCacheValue.Value
                                 Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                $cachedResult
                                 continue
                             } elseif ($Force) {
                                 Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
@@ -649,7 +645,6 @@
                                 Write-Verbose "Cloud Apps discovery top categories cache is missing or expired for stream '$currentStreamName'"
                             }
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
                             Write-Verbose "Retrieving Cloud Apps discovery top categories for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
@@ -659,10 +654,9 @@
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopCategory')
                                     }
-                                    Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                                     Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                                 }
-                                $result
+                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             } catch {
                                 Write-Error "Failed to retrieve Cloud Apps discovery top categories for stream '$currentStreamName': $_"
                             }
@@ -674,13 +668,13 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $CacheKey = "XdrCloudAppsDiscoveryTopEntity_${currentStreamId}_${TopEntityField}_${Timeframe}"
+                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
+                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                                 Write-Verbose "Using cached Cloud Apps discovery top entities ($TopEntityField) for stream '$currentStreamName'"
                                 $cachedResult = $currentCacheValue.Value
                                 Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                $cachedResult
                                 continue
                             } elseif ($Force) {
                                 Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
@@ -689,7 +683,6 @@
                                 Write-Verbose "Cloud Apps discovery top entities cache is missing or expired for stream '$currentStreamName'"
                             }
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
                             Write-Verbose "Retrieving Cloud Apps discovery top entities ($TopEntityField) for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
@@ -699,10 +692,9 @@
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopEntity')
                                     }
-                                    Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                                     Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                                 }
-                                $result
+                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             } catch {
                                 Write-Error "Failed to retrieve Cloud Apps discovery top entities for stream '$currentStreamName': $_"
                             }
@@ -729,13 +721,13 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $CacheKey = "XdrCloudAppsDiscoveryUnsanctionedApp_${currentStreamId}_${Timeframe}"
+                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                     $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                     if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                         Write-Verbose "Using cached Cloud Apps discovery unsanctioned apps for stream '$currentStreamName'"
                         $cachedResult = $currentCacheValue.Value
                         Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                        $cachedResult
                         continue
                     } elseif ($Force) {
                         Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
@@ -744,7 +736,6 @@
                         Write-Verbose "Cloud Apps discovery unsanctioned apps cache is missing or expired for stream '$currentStreamName'"
                     }
 
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
                     Write-Verbose "Retrieving Cloud Apps discovery unsanctioned apps for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
@@ -754,10 +745,9 @@
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryUnsanctionedApp')
                             }
-                            Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                             Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                         }
-                        $result
+                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
                     } catch {
                         Write-Error "Failed to retrieve Cloud Apps discovery unsanctioned apps for stream '$currentStreamName': $_"
                     }

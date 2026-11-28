@@ -44,6 +44,12 @@ Describe 'Xdr.TestHelpers live scenario generation' -Tag 'Functions', 'Live' {
         $scenario | Should -Not -BeNullOrEmpty
         @($scenario).Count | Should -Be 1
         $scenario[0].Parameters.Command | Should -Be 'processes'
+        $script:XdrTestSettings['execution']['enableMutationTests'] = $false
+        Mock Test-XdrScenarioShouldSkip { $null }
+        Mock Invoke-RestMethod { throw 'Unexpected transport' } -ModuleName XDRInternals
+        $execution = Invoke-XdrLiveScenario -Scenario $scenario[0]
+        $execution.Status | Should -Be 'Skipped'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'previews configured and auto <Name> scenarios with mutations disabled' -ForEach @(
@@ -95,6 +101,12 @@ Describe 'Xdr.TestHelpers live scenario generation' -Tag 'Functions', 'Live' {
             @{ name = 'Fixture'; parameters = @{ SessionId = 'CLR-fixture'; WhatIf = $false; Confirm = $false } }
         )
         $scenario = @(Get-XdrConfiguredScenarios -Command $command)[0]
+        $script:XdrTestSettings['execution']['enableMutationTests'] = $false
+        $preview = Invoke-XdrLiveScenario -Scenario $scenario
+        $preview.Status | Should -Be 'Passed'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+        $scenario.Parameters.WhatIf | Should -BeFalse
+        $script:XdrTestSettings['execution']['enableMutationTests'] = $true
         $execution = Invoke-XdrLiveScenario -Scenario $scenario
         $execution.Result.Closed | Should -BeTrue
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {

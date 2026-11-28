@@ -73,9 +73,12 @@
             Mock Invoke-XdrRateLimitedBatch { throw 'unexpected batch' } -ModuleName XDRInternals
         }
 
-        It 'previews a wrapper action without dispatching' {
+        It 'previews a bound wrapper action without dispatching (LiveResponse=<Selector>)' -ForEach @(
+            @{ Selector = $true }
+            @{ Selector = $false }
+        ) {
             Mock Connect-XdrEndpointDeviceLiveResponse {} -ModuleName XDRInternals
-            Invoke-XdrEndpointDeviceAction -LiveResponse -DeviceId ('a' * 40) -WhatIf
+            Invoke-XdrEndpointDeviceAction -LiveResponse:$Selector -DeviceId ('a' * 40) -WhatIf
             Should -Invoke Connect-XdrEndpointDeviceLiveResponse -ModuleName XDRInternals -Times 0 -Exactly
             Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
         }

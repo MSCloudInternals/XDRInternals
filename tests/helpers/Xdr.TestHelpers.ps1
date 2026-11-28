@@ -1115,6 +1115,16 @@ function Invoke-XdrLiveScenario {
 
     $command = Get-Command $Scenario.CommandName -ErrorAction Stop
     $parameters = [hashtable]$Scenario.Parameters
+    $settings = Get-XdrTestSettings
+    if (-not $settings['execution']['enableMutationTests'] -and (Test-XdrCommandRequiresMutationOptIn -Command $command)) {
+        if (-not $command.Parameters.ContainsKey('WhatIf')) {
+            return [pscustomobject]@{ Status = 'Skipped'; Reason = 'Mutation tests disabled'; Result = $null }
+        }
+        # A scenario may have been prepared with different opt-in settings during discovery.
+        $parameters = $parameters.Clone()
+        $parameters['WhatIf'] = $true
+        $parameters['Confirm'] = $false
+    }
     $result = & $command @parameters -ErrorAction Stop
 
     return [pscustomobject]@{

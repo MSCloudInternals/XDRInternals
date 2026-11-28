@@ -239,7 +239,7 @@
     )
 
     begin {
-        if (-not $LiveResponse) { Update-XdrConnectionSettings }
+        if (-not $PSBoundParameters.ContainsKey('LiveResponse')) { Update-XdrConnectionSettings }
     }
 
     process {

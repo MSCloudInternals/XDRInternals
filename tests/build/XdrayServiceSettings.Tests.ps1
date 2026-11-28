@@ -82,8 +82,8 @@ Describe 'XDRay service-settings generator and replay' {
     }
 
     It 'runs real Chromium and Firefox panel matching and command regressions offline' {
-        $node = Get-Command node -CommandType Application -ErrorAction Stop
-        $output = & $node.Source --test --test-reporter=tap (Join-Path $script:RepoRoot 'tests/build/XdrayServiceSettings.Tests.js') 2>&1
+        $node = Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $output = & $node.Source --test-reporter=tap (Join-Path $script:RepoRoot 'tests/build/XdrayServiceSettings.Tests.js') 2>&1
         $nodeExitCode = $LASTEXITCODE
         $nodeExitCode | Should -Be 0 -Because ($output -join "`n")
         ($output -join "`n") | Should -Match '# tests 83'

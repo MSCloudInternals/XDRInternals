@@ -22,6 +22,22 @@
             }
         }
 
+        It 'signs the exact UTF-8 byte sequence it submits' {
+            Mock Invoke-WebRequest {
+                ($Body -is [byte[]]) | Should -BeTrue
+                $wire = [Text.Encoding]::UTF8.GetString($Body)
+                ($wire | ConvertFrom-Json)[0].label | Should -BeExactly 'é'
+                $signed = "POST`n$($Body.Length)`napplication/json`nx-ms-date:$($Headers['x-ms-date'])`n/api/logs"
+                $hmac = [Security.Cryptography.HMACSHA256]::new([Convert]::FromBase64String('AQID'))
+                try { $signature = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($signed))) }
+                finally { $hmac.Dispose() }
+                $Headers.Authorization | Should -BeExactly "SharedKey synthetic:$signature"
+                [pscustomobject]@{StatusCode = 200}
+            }
+            Export-XdrToSentinel -Data @{label='é'} -LogType Example
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
         It 'retains an unconfirmed batch and emits only previously accepted pipeline records' -ForEach @(
             @{failure='exception'}
             @{failure='HTTP 500'}
@@ -85,9 +101,12 @@
             $script:received[0] | Should -Match '"id":"leaf"'
         }
 
-        It 'rejects JSON depth truncation and retains the original nested record' {
+        It 'rejects <levels>-level JSON nesting and retains the original record' -ForEach @(
+            @{levels=11}
+            @{levels=12}
+        ) {
             $record = @{id='leaf'}
-            1..12 | ForEach-Object { $record = @{child=$record} }
+            1..$levels | ForEach-Object { $record = @{child=$record} }
 
             $passed = [System.Collections.Generic.List[object]]::new()
             $caught = $null
@@ -112,7 +131,7 @@
         }
 
         It 'rejects a nested field one UTF-8 byte over the limit and retains the complete batch' {
-            $records = @(@{id=1}, @{details=@{items=@(('é' * 16KB) + 'a')}})
+            $records = @(@{id=1}, @{Values='short'; details=@{items=@(('é' * 16KB) + 'a')}})
             $caught = $null
             try { Export-XdrToSentinel -LogType Example -Data $records -PassThru }
             catch { $caught = $_ }

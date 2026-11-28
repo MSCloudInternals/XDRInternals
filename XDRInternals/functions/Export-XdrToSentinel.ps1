@@ -12,7 +12,7 @@
         Accepts pipeline input from any XDRInternals Get-* cmdlet or any PowerShell object array.
         Objects are serialized to JSON and posted in batches (max 30 MB per batch).
         String field values larger than 32 KB of UTF-8 text exceed the workspace field limit.
-        Those values and JSON depth warnings stop the batch before posting.
+        Those values and records nested beyond ten levels stop the batch before posting.
         If a batch cannot be prepared or its submission cannot be confirmed, the export stops.
         The terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
         If transport fails after sending, confirm ingestion before retrying to avoid duplicates.
@@ -124,8 +124,9 @@ function Send-XdrSentinelBatch {
     $errorId = 'XdrSentinelBatchPreparationFailed'
     $category = 'InvalidData'
     try {
-        # The batch array adds one level around records that allow ten levels of JSON depth.
-        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 11 -Compress -ErrorAction Stop -WarningAction Stop
+        # Include one extra level to detect overflow even on PowerShell editions that
+        # silently stringify values beyond ConvertTo-Json's requested depth.
+        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 12 -Compress -ErrorAction Stop -WarningAction Stop
         $body = [System.Text.Encoding]::UTF8.GetBytes($json)
         if ($body.Length -gt 30MB) {
             $errorId = 'XdrSentinelBatchTooLarge'
@@ -133,23 +134,21 @@ function Send-XdrSentinelBatch {
             throw "Batch exceeds the 30 MB limit."
         }
 
-        if ($body.Length -gt 32KB) {
-            # Measure decoded string values on the actual wire payload. Escaping is JSON syntax.
-            $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($json))
-            $reader.DateParseHandling = 'None'
-            $reader.CloseInput = $true
-            try {
-                while ($reader.Read()) {
-                    if ($reader.TokenType -eq 'String' -and [Text.Encoding]::UTF8.GetByteCount([string]$reader.Value) -gt 32KB) {
-                        $errorId = 'XdrSentinelFieldTooLarge'
-                        $category = 'LimitsExceeded'
-                        throw "String field '$($reader.Path)' exceeds the 32 KB UTF-8 field limit."
-                    }
-                }
-            }
-            finally {
-                $reader.Close()
-            }
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+            $parser = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+            $parser.MaxJsonLength = $json.Length
+            $parsed = $parser.DeserializeObject($json)
+        }
+        else {
+            $parsed = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
+        }
+
+        $validationError = Get-XdrSentinelPayloadError -Value $parsed -Depth 0
+        if ($validationError) {
+            $errorId = $validationError.Id
+            $category = 'LimitsExceeded'
+            throw $validationError.Message
         }
 
         # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
@@ -201,4 +200,31 @@ function Send-XdrSentinelBatch {
 
     Write-Verbose "Sent $($Records.Count) records to ${LogType}_CL"
     return $Records.Count
+}
+
+function Get-XdrSentinelPayloadError {
+    param ($Value, [int]$Depth)
+
+    if ($Value -is [System.Collections.IDictionary]) {
+        $children = $Value.get_Values()
+    }
+    elseif ($Value -is [array]) {
+        $children = $Value
+    }
+    else {
+        # The parser has removed JSON escapes, so this counts bytes of the field itself.
+        if ($Value -is [string] -and [Text.Encoding]::UTF8.GetByteCount($Value) -gt 32KB) {
+            return @{Id = 'XdrSentinelFieldTooLarge'; Message = 'String field exceeds the 32 KB UTF-8 field limit.'}
+        }
+        return
+    }
+
+    # The batch array has depth zero. The record at depth one allows ten nested levels.
+    if ($Depth -gt 11) {
+        return @{Id = 'XdrSentinelBatchPreparationFailed'; Message = 'Record exceeds the ten-level JSON depth limit.'}
+    }
+    foreach ($child in $children) {
+        $failure = Get-XdrSentinelPayloadError -Value $child -Depth ($Depth + 1)
+        if ($failure) { return $failure }
+    }
 }

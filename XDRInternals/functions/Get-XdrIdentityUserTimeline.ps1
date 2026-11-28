@@ -772,11 +772,24 @@
                                 throw "Chunk $chunkIndex : Invalid identity timeline page."
                             }
                             $responseData = $response.data
+                            $pageErrors = $response.errors
+                            $hasErrors = if ($null -eq $pageErrors) {
+                                $false
+                            } elseif ($pageErrors -is [string]) {
+                                -not [string]::IsNullOrWhiteSpace($pageErrors)
+                            } elseif ($pageErrors -is [System.Collections.ICollection]) {
+                                $pageErrors.Count -gt 0
+                            } elseif ($pageErrors -is [pscustomobject]) {
+                                @($pageErrors.PSObject.Properties).Count -gt 0
+                            } else {
+                                $true
+                            }
                             [int]$pageCount = 0
-                            if (-not [int]::TryParse([string]$response.count, [ref]$pageCount) -or
+                            if (($response.count -isnot [int] -and $response.count -isnot [long] -and $response.count -isnot [string]) -or
+                                -not [int]::TryParse([string]$response.count, [ref]$pageCount) -or
                                 $pageCount -ne $responseData.Count -or
                                 ($null -ne $responseData -and $responseData -isnot [array]) -or
-                                ($null -ne $response.errors -and @($response.errors.PSObject.Properties).Count -gt 0)) {
+                                $hasErrors) {
                                 throw "Chunk $chunkIndex : Identity timeline page was incomplete."
                             }
                             if ($responseData.Count -eq 0) {

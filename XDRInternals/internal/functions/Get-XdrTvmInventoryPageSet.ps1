@@ -15,6 +15,8 @@
         Maximum number of items requested. Zero selects the whole inventory.
     .PARAMETER DisplayName
         Name of the inventory used in progress and error output.
+    .PARAMETER CountOnly
+        Returns only the validated count from the first page.
     .PARAMETER WarnLargeInventory
         Emits the vulnerability inventory warning for requests exceeding 10,000 rows.
     .EXAMPLE
@@ -29,6 +31,7 @@
         [string]$FilterString = "",
         [int]$MaxResults = 0,
         [string]$DisplayName = "items",
+        [switch]$CountOnly,
         [switch]$WarnLargeInventory
     )
 
@@ -47,15 +50,18 @@
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }
 
-        if ($null -eq $response -or $response.results -isnot [array]) {
+        if ($null -eq $response -or (-not $CountOnly -and $response.results -isnot [array])) {
             throw "Missing results array for $DisplayName (page $pageIndex)."
         }
 
         if ($pageIndex -eq 1) {
             [long]$reportedCount = 0
-            if (-not [long]::TryParse([string]$response.numOfResults, [ref]$reportedCount) -or $reportedCount -lt 0) {
+            $countValue = $response.numOfResults
+            if (($countValue -isnot [int] -and $countValue -isnot [long] -and $countValue -isnot [string]) -or
+                -not [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)) {
                 throw "Invalid total count for $DisplayName."
             }
+            if ($CountOnly) { return @{ TotalCount = $reportedCount } }
             $totalResults = $reportedCount
             $metadata = $response.meta
             $targetCount = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }

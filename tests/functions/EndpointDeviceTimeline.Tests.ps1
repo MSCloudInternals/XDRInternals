@@ -227,14 +227,15 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
             @{ Path = $empty; Count = 0; Index = 0 }, @{ Path = $mixed; Count = 3; Index = 1 }
         )) {
             [pscustomobject]@{
-                ChunkIndex = $chunk.Index; Success = $true; FilePath = $chunk.Path
+                ChunkIndex = $chunk.Index; Success = $true; FilePath = (Resolve-Path -LiteralPath $chunk.Path -Relative)
                 EventCount = $chunk.Count; FromDate = $script:FromDate; ToDate = $script:ToDate
                 ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
             }
         }
         $dest = Join-Path $TestDrive 'export.json'
         Set-Content -LiteralPath $dest -Value 'old export'
-        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -ExportPath $dest
+        $relativeOutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
+        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $relativeOutputPath -ExportPath $dest
         $unfiltered.TotalEvents | Should -Be 3
         (Get-Content $dest -Raw | ConvertFrom-Json).Count | Should -Be 3
         $result = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -EventType 'B*' -ExportPath $dest

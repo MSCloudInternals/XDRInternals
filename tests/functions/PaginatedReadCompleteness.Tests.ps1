@@ -6,6 +6,62 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
+    It 'refreshes an unverified empty cache for <LegacyKey>' -ForEach @(
+        @{Cmdlet='Get-XdrVulnerabilityManagementProducts'; LegacyKey='XdrVulnerabilityManagementProducts'; Options=@{}}
+        @{Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; LegacyKey='XdrVulnerabilityManagementVulnerabilities_Filtered'; Options=@{}}
+        @{Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; LegacyKey='XdrVulnerabilityManagementVulnerabilities_All'; Options=@{AllVulnerabilities=$true}}
+    ) {
+        $script:legacyKey = $LegacyKey
+        Mock Get-XdrCache -ModuleName XDRInternals {
+            if ($CacheKey -eq $script:legacyKey) {
+                return [pscustomobject]@{NotValidAfter=(Get-Date).AddHours(1);Value=[pscustomobject]@{results=@();numOfResults=0}}
+            }
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{results=@('verified');numOfResults=1} }
+        @(& $Cmdlet @Options) | Should -Be @('verified')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'reuses a verified empty inventory for <Case>' -ForEach @(
+        @{Case='products'; Cmdlet='Get-XdrVulnerabilityManagementProducts'; Options=@{}}
+        @{Case='filtered vulnerabilities'; Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; Options=@{}}
+        @{Case='all vulnerabilities'; Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; Options=@{AllVulnerabilities=$true}}
+    ) {
+        $script:verifiedEntries = @{}
+        Mock Get-XdrCache -ModuleName XDRInternals { $script:verifiedEntries[$CacheKey] }
+        Mock Set-XdrCache -ModuleName XDRInternals {
+            $script:verifiedEntries[$CacheKey] = [pscustomobject]@{NotValidAfter=(Get-Date).AddHours(1);Value=$Value}
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{results=@();numOfResults='0'} }
+        @(& $Cmdlet @Options) | Should -HaveCount 0
+        @(& $Cmdlet @Options) | Should -HaveCount 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It '<Cmdlet> ignores a cached count that can coerce to zero' -ForEach @(
+        @{Cmdlet='Get-XdrVulnerabilityManagementProducts'}
+        @{Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'}
+    ) {
+        Mock Get-XdrCache -ModuleName XDRInternals {
+            [pscustomobject]@{NotValidAfter=(Get-Date).AddHours(1);Value=[pscustomobject]@{results=@();numOfResults=$false}}
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{results=@('verified');numOfResults=1} }
+        & $Cmdlet -CountOnly | Should -Be 1
+    }
+
+    It '<Cmdlet> rejects a non-scalar count from the service in <Mode> mode' -ForEach @(
+        foreach ($name in 'Get-XdrVulnerabilityManagementProducts','Get-XdrVulnerabilityManagementVulnerabilities') {
+            foreach ($mode in 'enumerate','count') { @{Cmdlet=$name; Mode=$mode} }
+        }
+    ) {
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{results=@();numOfResults=@(0)} }
+        $options = @{ErrorAction='Stop'}
+        if ($Mode -eq 'count') { $options.CountOnly = $true }
+        { & $Cmdlet @options } | Should -Throw
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It '<Cmdlet> rejects a failed second page without caching any rows' -ForEach @(
         @{ Cmdlet = 'Get-XdrVulnerabilityManagementProducts' }
         @{ Cmdlet = 'Get-XdrVulnerabilityManagementVulnerabilities' }
@@ -83,7 +139,9 @@ Describe 'Timeline page failure propagation' {
                 @{ Cmdlet = $name; Scenario = $case }
             }
         }
-        @{ Cmdlet = 'Get-XdrIdentityUserTimeline'; Scenario = 'dense' }
+        foreach ($shape in 'dense','emptyArrayErrors','emptyStringErrors','emptyObjectErrors','populatedArrayErrors','populatedStringErrors','populatedObjectErrors','invalidScalarErrors') {
+            @{ Cmdlet = 'Get-XdrIdentityUserTimeline'; Scenario = $shape }
+        }
     ) {
         # The workers run in separate runspaces. Replace only their HTTP call so the
         # real retry loop, result publication and caller error handling all execute.
@@ -95,6 +153,13 @@ Describe 'Timeline page failure propagation' {
         }
         $definition.Contains($call) | Should -BeTrue
         $replacement = switch ($Scenario) {
+            'emptyArrayErrors'      { '$response = [pscustomobject]@{data=@();count=0;errors=@()}' }
+            'emptyStringErrors'     { '$response = [pscustomobject]@{data=@();count=0;errors=""}' }
+            'emptyObjectErrors'     { '$response = [pscustomobject]@{data=@();count=0;errors=[pscustomobject]@{}}' }
+            'populatedArrayErrors'  { '$response = [pscustomobject]@{data=@();count=0;errors=@("failure")}' }
+            'populatedStringErrors' { '$response = [pscustomobject]@{data=@();count=0;errors="failure"}' }
+            'populatedObjectErrors' { '$response = [pscustomobject]@{data=@();count=0;errors=[pscustomobject]@{code="failure"}}' }
+            'invalidScalarErrors'   { '$response = [pscustomobject]@{data=@();count=0;errors=7}' }
             'dense' {
                 # Exercise a full page at one indivisible second without 9,000 fixture requests.
                 '$maxSkip = 0; $events = @(if ($currentToUnix -ge 1767227400) { [pscustomobject]@{Timestamp="2026-01-01T00:30:00Z"; Id="fixture"} }); $response = [pscustomobject]@{data=$events; count=$events.Count; errors=$null}'
@@ -123,7 +188,7 @@ Describe 'Timeline page failure propagation' {
                 Set-Item "Function:script:$Name" ([scriptblock]::Create($Source))
             }
             $invoke = { & (Get-Module XDRInternals) { param($name,$parameters) & $name @parameters } $Cmdlet $arguments 6>$null }
-            if ($Scenario -in 'empty','recovered') { @(& $invoke) | Should -HaveCount 0 }
+            if ($Scenario -in 'empty','recovered','emptyArrayErrors','emptyStringErrors','emptyObjectErrors') { @(& $invoke) | Should -HaveCount 0 }
             else { $invoke | Should -Throw -ExpectedMessage '*timeline*' }
         } finally {
             InModuleScope XDRInternals -Parameters @{ Name = $Cmdlet; Source = $definition } {

@@ -277,7 +277,7 @@
 
         # Set up output directory using cross-platform temp path
         $baseTempPath = if ($OutputPath) {
-            $OutputPath
+            $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } else {
             Join-Path ([System.IO.Path]::GetTempPath()) 'XdrTimeline'
         }
@@ -1007,6 +1007,7 @@
             Write-Progress -Activity "Processing Results" -Status "Merging chunk files..." -PercentComplete 0 -Id 2
             Write-Verbose "Merging results from $($results.Count) chunk(s)..."
 
+            $resultByFilePath = @{}
             $jsonFiles = @(foreach ($result in $results) {
                 if (-not $result.Success) { continue }
                 if (-not $result.FilePath -or -not (Test-Path -LiteralPath $result.FilePath -PathType Leaf)) {
@@ -1014,7 +1015,9 @@
                     Write-Warning "Skipping missing output file for chunk $($result.ChunkIndex)."
                     continue
                 }
-                Get-Item -LiteralPath $result.FilePath -ErrorAction Stop
+                $chunkFile = Get-Item -LiteralPath $result.FilePath -ErrorAction Stop
+                $resultByFilePath[$chunkFile.FullName] = $result
+                $chunkFile
             })
             $jsonFiles = @($jsonFiles | Sort-Object Name)
 
@@ -1033,13 +1036,6 @@
                 $exportDir = Split-Path -Parent $ExportPath
                 if ($exportDir -and -not (Test-Path $exportDir)) {
                     New-Item -Path $exportDir -ItemType Directory -Force | Out-Null
-                }
-
-                $resultByFilePath = @{}
-                foreach ($result in $results) {
-                    if ($result.FilePath) {
-                        $resultByFilePath[$result.FilePath] = $result
-                    }
                 }
 
                 # Stream merge directly to export file without loading into memory

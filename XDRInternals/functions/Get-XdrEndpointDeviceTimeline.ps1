@@ -1021,11 +1021,7 @@
             $matchesEventType = {
                 param($eventItem)
                 foreach ($field in 'ActionType', 'Type', 'EventType') {
-                    $name = if ($eventItem -is [Newtonsoft.Json.Linq.JObject]) {
-                        [string]$eventItem.GetValue($field, [StringComparison]::OrdinalIgnoreCase)
-                    } else {
-                        [string]$eventItem.$field
-                    }
+                    $name = [string]$eventItem.$field
                     if ($name) { return $name -like $EventType }
                 }
                 return $false
@@ -1065,20 +1061,28 @@
                         try {
                             $rawContent = [System.IO.File]::ReadAllText($file.FullName)
                             if ($PSBoundParameters.ContainsKey('EventType')) {
-                                $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($rawContent))
-                                try {
-                                    $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
-                                    $chunk = [Newtonsoft.Json.Linq.JObject]::Load($reader)
-                                } finally {
-                                    $reader.Close()
-                                }
-                                $events = $chunk.GetValue('Events')
-                                if ($events -isnot [Newtonsoft.Json.Linq.JArray]) { throw "Invalid Events payload." }
+                                $chunk = ConvertFrom-Json -InputObject $rawContent -ErrorAction Stop
+                                if ($chunk.Events -isnot [array]) { throw "Invalid Events payload." }
                                 $matched = [System.Collections.Generic.List[string]]::new()
-                                foreach ($item in $events) {
-                                    if (& $matchesEventType $item) {
-                                        $matched.Add($item.ToString([Newtonsoft.Json.Formatting]::None))
+                                $document = $null
+                                try {
+                                    # Modern .NET can copy a matched event's original JSON, including timestamp and numeric literals.
+                                    if ('System.Text.Json.JsonDocument' -as [type]) {
+                                        $document = [System.Text.Json.JsonDocument]::Parse($rawContent)
+                                        $rawEvents = $document.RootElement.GetProperty('Events')
                                     }
+                                    for ($eventIndex = 0; $eventIndex -lt $chunk.Events.Count; $eventIndex++) {
+                                        $item = $chunk.Events[$eventIndex]
+                                        if (& $matchesEventType $item) {
+                                            if ($document) {
+                                                $matched.Add($rawEvents[$eventIndex].GetRawText())
+                                            } else {
+                                                $matched.Add((ConvertTo-Json -InputObject $item -Depth 20 -Compress))
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if ($document) { $document.Dispose() }
                                 }
                                 $eventsJson = $matched -join ','
                                 $chunkCount = $matched.Count

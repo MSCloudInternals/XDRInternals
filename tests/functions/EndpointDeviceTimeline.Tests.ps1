@@ -222,7 +222,7 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $empty = Join-Path $TestDrive 'chunk-a.json'
         $mixed = Join-Path $TestDrive 'chunk-b.json'
         Set-Content $empty '{"Events":[],"EventCount":0}'
-        Set-Content $mixed '{"Events":[{"ActionType":"A"},{"Type":"B1"},{"EventType":"B2"}],"EventCount":3}'
+        Set-Content $mixed '{"Events":[{"ActionType":"A"},{"Type":"B1","Time":"2026-01-01T12:00:00.0000000+02:00","Value":0.1234567890123456789},{"EventType":"B2"}],"EventCount":3}'
         $script:FakeTimelineResults = foreach ($chunk in @(
             @{ Path = $empty; Count = 0; Index = 0 }, @{ Path = $mixed; Count = 3; Index = 1 }
         )) {
@@ -243,5 +243,10 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $events.Count | Should -Be 2
         $events[0].Type | Should -Be 'B1'
         $events[1].EventType | Should -Be 'B2'
+        if ('System.Text.Json.JsonDocument' -as [type]) {
+            $rawExport = Get-Content -LiteralPath $dest -Raw
+            $rawExport | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
+            $rawExport | Should -Match ([regex]::Escape('0.1234567890123456789'))
+        }
     }
 }

@@ -11,7 +11,8 @@
 
         Accepts pipeline input from any XDRInternals Get-* cmdlet or any PowerShell object array.
         Objects are serialized to JSON and posted in batches (max 30 MB per batch).
-        A JSON depth warning for a record deeper than 10 levels stops the batch before posting.
+        String field values larger than 32 KB of UTF-8 text exceed the workspace field limit.
+        Those values and JSON depth warnings stop the batch before posting.
         If a batch cannot be prepared or its submission cannot be confirmed, the export stops.
         The terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
         If transport fails after sending, confirm ingestion before retrying to avoid duplicates.
@@ -130,6 +131,25 @@ function Send-XdrSentinelBatch {
             $errorId = 'XdrSentinelBatchTooLarge'
             $category = 'LimitsExceeded'
             throw "Batch exceeds the 30 MB limit."
+        }
+
+        if ($body.Length -gt 32KB) {
+            # Measure decoded string values on the actual wire payload. Escaping is JSON syntax.
+            $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($json))
+            $reader.DateParseHandling = 'None'
+            $reader.CloseInput = $true
+            try {
+                while ($reader.Read()) {
+                    if ($reader.TokenType -eq 'String' -and [Text.Encoding]::UTF8.GetByteCount([string]$reader.Value) -gt 32KB) {
+                        $errorId = 'XdrSentinelFieldTooLarge'
+                        $category = 'LimitsExceeded'
+                        throw "String field '$($reader.Path)' exceeds the 32 KB UTF-8 field limit."
+                    }
+                }
+            }
+            finally {
+                $reader.Close()
+            }
         }
 
         # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api

@@ -102,14 +102,50 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
-        It 'rejects a batch over the UTF-8 byte limit before making a request' {
-            $inputRecord = @{value=('é' * 15MB)}
+        It 'checks field value bytes after JSON unescaping' {
+            $record = @{quoted='"' * 32KB; unicode='é' * 16KB}
+            Export-XdrToSentinel -Data $record -LogType Example
+            $script:received.Count | Should -Be 1
+            $readback = ($script:received[0] | ConvertFrom-Json)[0]
+            $readback.quoted | Should -BeExactly $record.quoted
+            $readback.unicode | Should -BeExactly $record.unicode
+        }
+
+        It 'rejects a nested field one UTF-8 byte over the limit and retains the complete batch' {
+            $records = @(@{id=1}, @{details=@{items=@(('é' * 16KB) + 'a')}})
             $caught = $null
-            try { Export-XdrToSentinel -LogType Example -Data $inputRecord -PassThru }
+            try { Export-XdrToSentinel -LogType Example -Data $records -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelFieldTooLarge'
+            $caught.TargetObject.Count | Should -Be 2
+            [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'enforces the batch byte boundary with records whose individual fields fit' {
+            # Make two equal-shape batches. The first is exactly 30 MiB, the second is one byte over.
+            $sample = [ordered]@{first='a' * 32KB; second='b' * 32KB}
+            $jsonLength = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json $sample -Compress))
+            $recordCount = [int][math]::Floor((30MB - 2) / (1 + $jsonLength))
+            $records = [Collections.Generic.List[object]]::new()
+            for ($i = 0; $i -lt $recordCount; $i++) { $records.Add($sample) }
+            $last = [ordered]@{first='';second=''}
+            $emptyLength = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json $last -Compress))
+            $remaining = 30MB - 2 - $recordCount * ($jsonLength + 1) - $emptyLength
+            $last.first = 'a' * [math]::Min(32KB, $remaining)
+            $last.second = 'b' * ($remaining - $last.first.Length)
+            $records.Add($last)
+            Export-XdrToSentinel -Data $records.ToArray() -BatchSize $records.Count -LogType Example
+            $script:received.Count | Should -Be 1
+            [Text.Encoding]::UTF8.GetByteCount($script:received[0]) | Should -Be 30MB
+
+            $last.second += 'c'
+            $caught = $null
+            try { Export-XdrToSentinel -Data $records.ToArray() -BatchSize $records.Count -LogType Example }
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchTooLarge'
-            [object]::ReferenceEquals($caught.TargetObject[0], $inputRecord) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            $caught.TargetObject.Count | Should -Be $records.Count
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         }
 
         It 'warns about deprecated DCE routing and keeps the legacy workspace destination' {

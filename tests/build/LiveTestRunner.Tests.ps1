@@ -24,9 +24,15 @@ if ($Mode -eq 'switch') {
     $arguments.EnableLiveTests = $true
     $arguments.EnableMutationTests = $true
 }
+if ($Mode -eq 'environment') {
+    $env:XDRINTERNALS_ENABLE_LIVE_TESTS = 'yes'
+    $env:XDRINTERNALS_ENABLE_MUTATION_TESTS = 'on'
+    $arguments.EnableMutationTests = $true
+}
 if ($Mode -eq 'settings') {
     $env:XDRINTERNALS_ENABLE_LIVE_TESTS = $null
 }
+$previousMutation = $env:XDRINTERNALS_ENABLE_MUTATION_TESTS
 $previousLive = $env:XDRINTERNALS_ENABLE_LIVE_TESTS
 try {
     & "$PSScriptRoot/tests/pester.live.ps1" @arguments
@@ -36,7 +42,7 @@ try {
 } finally {
     if ($env:XDRINTERNALS_TEST_CONFIG_PATH -cne 'previous.json' -or
         $env:XDRINTERNALS_ENABLE_LIVE_TESTS -cne $previousLive -or
-        (Test-Path Env:XDRINTERNALS_ENABLE_MUTATION_TESTS)) {
+        $env:XDRINTERNALS_ENABLE_MUTATION_TESTS -cne $previousMutation) {
         Write-Host 'The runner leaked its environment changes.'
         exit 2
     }
@@ -46,6 +52,7 @@ try {
 
     It '<Name>' -ForEach @(
         @{ Name = 'passes an executed test with active opt-ins'; TestBody = 'Describe "checks" { It "runs" { $env:XDRINTERNALS_ENABLE_MUTATION_TESTS | Should -Be true } }'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 0; Message = '1 passed' }
+        @{ Name = 'honors existing live opt-in and restores an overridden mutation opt-in'; TestBody = 'Describe "checks" { It "runs" { $env:XDRINTERNALS_ENABLE_MUTATION_TESTS | Should -Be true } }'; Mode = 'environment'; Include = 'Fixture.Tests.ps1'; Code = 0; Message = '1 passed' }
         @{ Name = 'reports disabled mode separately'; TestBody = ''; Mode = 'disabled'; Include = 'Fixture.Tests.ps1'; Code = 0; Message = 'Live validation is disabled' }
         @{ Name = 'rejects unmatched include with settings opt-in'; TestBody = ''; Mode = 'settings'; Include = 'unmatched'; Code = 1; Message = 'No live tests passed' }
         @{ Name = 'rejects an empty container'; TestBody = ''; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = 'No live tests passed' }

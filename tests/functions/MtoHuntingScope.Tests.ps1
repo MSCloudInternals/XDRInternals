@@ -30,11 +30,12 @@
             $context = $Headers['mto-context'] | ConvertFrom-Json
             @{
                 result = @{
-                    Schema = @(@{ Name = 'BodyIds' }, @{ Name = 'LowerIds' }, @{ Name = 'HeaderIds' })
+                    Schema = @(@{ Name = 'BodyIds' }, @{ Name = 'LowerIds' }, @{ Name = 'HeaderIds' }, @{ Name = 'Workspaces' })
                     Results = @(@{
                         BodyIds = $request['TenantIds']
                         LowerIds = $request['tenantIds']
                         HeaderIds = $context.targetTenantIds
+                        Workspaces = $request['selectedWorkspaces']
                     })
                 }
             }
@@ -67,6 +68,17 @@
         $r.BodyIds | Should -Be @($other, $current)
         $r.LowerIds | Should -Be @($other, $current)
         $r.HeaderIds | Should -Be @($other, $current)
+    }
+
+    It 'keeps a workspace for the requested tenant and isolates piped scopes' {
+        $scoped = Invoke-XdrMtoAdvancedHunting -QueryText 'print n=1' -MinutesAgo 1 -SelectedWorkspaces @{ $current = @('fixture') }
+        $scoped.Workspaces[$current] | Should -Be @('fixture')
+        $results = @(
+            [pscustomobject]@{ TenantId = $other }
+            [pscustomobject]@{ TenantId = $current }
+        ) | Invoke-XdrMtoAdvancedHunting -QueryText 'print n=1'
+        $results[0].BodyIds | Should -Be @($other)
+        $results[1].HeaderIds | Should -Be @($current)
     }
 
     It 'sends no hunting request for invalid scope: <Case>' -ForEach @(

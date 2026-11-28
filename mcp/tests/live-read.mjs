@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+import { createCoverage, huntingTables } from "./live-coverage.mjs";
+
+const qualify = process.argv.includes("--qualify");
 const authMode = process.env.XDR_MCP_AUTH || "software-passkey";
 const passkeyPath = process.env.XDR_MCP_PASSKEY_FILE;
 if (!["browser", "software-passkey"].includes(authMode)) {
@@ -56,6 +59,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         }
         console.log("live status=pass phase=handshake");
 
+        const coverage = createCoverage(expected);
         const call = async (name, args, timeout) => {
             phase = name;
             const response = await client.callTool({ name, arguments: args }, undefined, { timeout });
@@ -63,7 +67,9 @@ if (!["browser", "software-passkey"].includes(authMode)) {
                 const code = response.content?.[0]?.text;
                 throw new Error(["not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out"].includes(code) ? code : "tool_error");
             }
-            return response.structuredContent?.items;
+            const items = response.structuredContent?.items;
+            if (qualify) coverage.record(name, args, items);
+            return items;
         };
 
         const incidents = await call("xdr_list_incidents", { days: 7, page: 1, pageSize: 1 }, 390_000);
@@ -82,15 +88,17 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         const schema = await call("xdr_get_hunting_table_schema", { table: "DeviceEvents" }, 70_000);
         if (schema?.table !== "DeviceEvents" || !Array.isArray(schema.columns) || schema.columns.length > 50) throw new Error("invalid_schema_result");
         console.log(`live status=pass phase=hunting_schema columns=${schema.columns.length} truncated=${schema.truncated}`);
-        const recent = await call("xdr_hunt_recent", { table: "DeviceEvents", pageSize: 1 }, 70_000);
-        if (!Array.isArray(recent) || recent.length > 1 || recent.some((item) => item.table !== "DeviceEvents")) throw new Error("invalid_recent_hunt");
-        console.log(`live status=pass phase=recent_hunt count=${recent.length}`);
-        const sha256 = targets?.files.find((item) => /^[0-9a-f]{64}$/i.test(item.SHA256 ?? ""))?.SHA256 ?? "f".repeat(64);
+        for (const table of qualify ? huntingTables : ["DeviceEvents"]) {
+            const recent = await call("xdr_hunt_recent", { table, pageSize: 1 }, 70_000);
+            if (!Array.isArray(recent) || recent.length > 1 || recent.some((item) => item.table !== table)) throw new Error("invalid_recent_hunt");
+            console.log(`live status=pass phase=recent_hunt table=${table} count=${recent.length}`);
+        }
+        const sha256 = process.env.XDR_MCP_TEST_SHA256 ?? targets?.files.find((item) => /^[0-9a-f]{64}$/i.test(item.SHA256 ?? ""))?.SHA256 ?? "f".repeat(64);
         const files = await call("xdr_list_file_events", { sha256, pageSize: 1 }, 70_000);
         if (!Array.isArray(files) || files.length > 1 || files.some((item) => item.sha256.toLowerCase() !== sha256.toLowerCase())) throw new Error("invalid_file_events");
         console.log(`live status=pass phase=file_events count=${files.length}`);
-        const ip = targets?.network.find((item) => /^[0-9a-f:.]{3,45}$/i.test(item.RemoteIP ?? ""))?.RemoteIP ?? "192.0.2.1";
-        const domain = targets?.domains.map((item) => {
+        const ip = process.env.XDR_MCP_TEST_IP ?? targets?.network.find((item) => /^[0-9a-f:.]{3,45}$/i.test(item.RemoteIP ?? ""))?.RemoteIP ?? "192.0.2.1";
+        const domain = process.env.XDR_MCP_TEST_DOMAIN ?? targets?.domains.map((item) => {
             try { return new URL(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(item.RemoteUrl) ? item.RemoteUrl : `https://${item.RemoteUrl}`).hostname; } catch { return ""; }
         }).find((host) => /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/.test(host)) ?? "example.com";
         for (const { kind, value } of [{ kind: "ip", value: ip }, { kind: "domain", value: domain }]) {
@@ -103,6 +111,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         console.log(`live status=pass phase=devices count=${devices.length}`);
         devices.sort((first, second) => (Date.parse(second.lastSeen ?? "") || 0) - (Date.parse(first.lastSeen ?? "") || 0));
         const activeIds = targets?.devices.map((item) => item.DeviceId).filter((id) => /^[0-9a-f]{40}$/i.test(id)) ?? [];
+        if (process.env.XDR_MCP_TEST_DEVICE_ID) activeIds.unshift(process.env.XDR_MCP_TEST_DEVICE_ID);
         if (activeIds.length) devices.splice(0, devices.length, ...activeIds.map((deviceId) => ({ deviceId })));
         if (devices.length) {
             const device = await call("xdr_get_device", { deviceId: devices[0].deviceId }, 70_000);
@@ -118,7 +127,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
                 if (timeline.length) break;
             }
             console.log(`live status=pass phase=device_timeline count=${timelineCount} attempted=${attempted} coverage=${timelineCount ? "populated" : "empty"}`);
-            const evidenceId = targets?.evidence.find((item) => /^[0-9a-f]{40}$/i.test(item.DeviceId ?? ""))?.DeviceId ?? devices[0].deviceId;
+            const evidenceId = process.env.XDR_MCP_TEST_EVIDENCE_DEVICE_ID ?? targets?.evidence.find((item) => /^[0-9a-f]{40}$/i.test(item.DeviceId ?? ""))?.DeviceId ?? devices[0].deviceId;
             const evidence = await call("xdr_list_device_alert_evidence", { deviceId: evidenceId, pageSize: 1 }, 70_000);
             if (!Array.isArray(evidence) || evidence.length > 1 || evidence.some((item) => item.deviceId.toLowerCase() !== evidenceId.toLowerCase())) throw new Error("invalid_device_alert_evidence");
             console.log(`live status=pass phase=device_alert_evidence count=${evidence.length}`);
@@ -136,7 +145,16 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         let pivotUpn = process.env.XDR_MCP_TEST_UPN ?? byUpn?.upn;
         const byObjectId = identities.find((item) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(item.objectId ?? ""));
         const bySid = identities.find((item) => /^S-1-[0-9]{1,15}(?:-[0-9]{1,10}){1,15}$/.test(item.sid ?? ""));
-        if (pivotUpn) {
+        const objectId = process.env.XDR_MCP_TEST_OBJECT_ID ?? byObjectId?.objectId;
+        const sid = process.env.XDR_MCP_TEST_SID ?? bySid?.sid;
+        if (qualify) {
+            for (const [key, value] of Object.entries({ upn: pivotUpn, objectId, sid })) {
+                if (!value) continue;
+                const identity = await call("xdr_get_identity", { [key]: value }, 70_000);
+                if (identity?.[key]?.toLowerCase() !== value.toLowerCase()) throw new Error("invalid_identity_detail");
+                console.log(`live status=pass phase=identity_detail selector=${key}`);
+            }
+        } else if (pivotUpn) {
             const identity = await call("xdr_get_identity", { upn: pivotUpn }, 70_000);
             if (!identity || (!identity.name && !identity.objectId)) throw new Error("invalid_identity_detail");
             console.log("live status=pass phase=identity_detail");
@@ -183,6 +201,8 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         if (!Array.isArray(nextIncidents) || nextIncidents.length > 1 || !Array.isArray(nextAlerts) || nextAlerts.length > 1) {
             throw new Error("invalid_page_result");
         }
+        if (qualify && ((nextAlerts.length && alerts[0]?.alertId === nextAlerts[0].alertId) ||
+            (nextIncidents.length && incidents[0]?.incidentId === nextIncidents[0].incidentId))) throw new Error("invalid_page_result");
         console.log(`live status=pass phase=paging incident_count=${nextIncidents.length} alert_count=${nextAlerts.length}`);
         if (incidents.length && Number.isInteger(incidents[0].incidentId) && incidents[0].incidentId > 0) {
             const incident = await call("xdr_get_incident", { incidentId: incidents[0].incidentId }, 70_000);
@@ -201,8 +221,15 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         const denied = await client.callTool({ name: "xdr_list_incidents", arguments: { days: 7, page: 1, pageSize: 1, OutputPath: "/tmp/forbidden" } });
         if (!denied.isError) throw new Error("invalid_arguments_accepted");
         console.log("live status=pass phase=invalid_arguments");
+        if (qualify) {
+            phase = "coverage";
+            for (const scenario of coverage.missing()) console.error(`live status=missing scenario=${scenario}`);
+            if (coverage.missing().length) throw new Error("incomplete_coverage");
+            console.log("live status=pass phase=coverage");
+        }
     } catch (error) {
         const known = new Set(["unsafe_passkey_file", "unexpected_tool_inventory", "not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out", "tool_error", "invalid_incident_result", "invalid_alert_result", "invalid_alert_detail", "invalid_schema_result", "invalid_recent_hunt", "invalid_file_events", "invalid_network_observations", "invalid_device_result", "invalid_device_detail", "invalid_timeline_result", "invalid_device_alert_evidence", "invalid_identity_result", "invalid_identity_detail", "invalid_user_alert_evidence", "invalid_user_devices", "invalid_user_timeline", "invalid_pending_result", "invalid_history_result", "invalid_policy_result", "invalid_page_result", "invalid_detail_result", "invalid_related_alert_result", "invalid_arguments_accepted"]);
+        known.add("incomplete_coverage");
         known.add("target_discovery_failed");
         known.add("discovery_requires_passkey");
         const reason = known.has(error?.message) ? error.message : "connection_or_transport_failed";

@@ -76,6 +76,23 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'rejects JSON depth truncation and retains the original nested record' {
+            $record = @{id='leaf'}
+            1..12 | ForEach-Object { $record = @{child=$record} }
+
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                Export-XdrToSentinel -Data $record -LogType Example -PassThru |
+                    ForEach-Object { $passed.Add($_) }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+            $passed.Count | Should -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
         It 'rejects a batch over the UTF-8 byte limit before making a request' {
             $inputRecord = @{value=('é' * 15MB)}
             $caught = $null

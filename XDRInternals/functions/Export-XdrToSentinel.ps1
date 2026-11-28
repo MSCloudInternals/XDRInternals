@@ -11,6 +11,7 @@
 
         Accepts pipeline input from any XDRInternals Get-* cmdlet or any PowerShell object array.
         Objects are serialized to JSON and posted in batches (max 30 MB per batch).
+        A JSON depth warning (more than 10 levels) stops the batch before posting.
         If a batch cannot be prepared or its submission cannot be confirmed, the export stops.
         The terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
         If transport fails after sending, confirm ingestion before retrying to avoid duplicates.
@@ -122,7 +123,7 @@ function Send-XdrSentinelBatch {
     $errorId = 'XdrSentinelBatchPreparationFailed'
     $category = 'InvalidData'
     try {
-        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 10 -Compress -ErrorAction Stop
+        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 10 -Compress -ErrorAction Stop -WarningAction Stop
         $body = [System.Text.Encoding]::UTF8.GetBytes($json)
         if ($body.Length -gt 30MB) {
             $errorId = 'XdrSentinelBatchTooLarge'

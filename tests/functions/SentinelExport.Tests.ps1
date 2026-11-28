@@ -130,6 +130,24 @@
             $readback.unicode | Should -BeExactly $record.unicode
         }
 
+        It 'preserves ordinary __type fields, adjacent keys and quoted field-like text in the wire payload' {
+            $original = [ordered]@{__type='example';__type_='other';__type__='third';note='"__type":'}
+            $result = Export-XdrToSentinel -Data $original -LogType Example -PassThru
+            [object]::ReferenceEquals($result, $original) | Should -BeTrue
+            $script:received[0] | Should -BeExactly (ConvertTo-Json -InputObject @($original) -Compress)
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'enforces the field limit on a property named __type even when an adjacent key exists' {
+            $record = [ordered]@{__type='x' * (32KB + 1);__type_='small'}
+            $caught = $null
+            try { Export-XdrToSentinel -Data $record -LogType Example }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelFieldTooLarge'
+            [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
         It 'rejects a nested field one UTF-8 byte over the limit and retains the complete batch' {
             $records = @(@{id=1}, @{Values='short'; details=@{items=@(('é' * 16KB) + 'a')}})
             $caught = $null

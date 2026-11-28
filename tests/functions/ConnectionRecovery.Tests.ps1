@@ -22,6 +22,8 @@
         $original.Headers['X-Fixture'] = 'original'
         Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
         $originalCache = & $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }
+        $originalTenant = & $module { Get-XdrCache -CacheKey XdrTenantId }
+        $originalXsrf = & $module { Get-XdrCache -CacheKey XsrfToken }
     }
 
     Context 'When replacement is rejected' {
@@ -35,6 +37,10 @@
             $originalHeaders['tenant-id'] | Should -Be 'fixture-a'
             $originalHeaders['X-XSRF-TOKEN'] | Should -Be 'token-a'
             [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $originalCache) |
+                Should -BeTrue
+            [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrTenantId }), $originalTenant) |
+                Should -BeTrue
+            [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XsrfToken }), $originalXsrf) |
                 Should -BeTrue
             Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
             Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
@@ -51,6 +57,23 @@
         It 'keeps the original connection when independent XSRF bootstrap fails' {
             { Set-XdrConnectionSettings -SccAuth rejected -TenantId fixture-b -ErrorAction Stop } |
                 Should -Throw '*Failed to obtain XSRF-TOKEN*'
+        }
+
+        It 'rejects a successful tenant lookup with <Case>' -ForEach @(
+            @{ Case = 'missing AuthInfo'; Response = @{} }
+            @{ Case = 'missing TenantId'; Response = @{ AuthInfo = @{} } }
+            @{ Case = 'an empty TenantId'; Response = @{ AuthInfo = @{ TenantId = '' } } }
+            @{ Case = 'a whitespace TenantId'; Response = @{ AuthInfo = @{ TenantId = '  ' } } }
+        ) {
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/TenantContext?*'
+            } -MockWith { $Response }
+
+            { Set-XdrConnectionSettings -SccAuth account-b -Xsrf token-b -ErrorAction Stop } |
+                Should -Throw '*TenantContext did not return a tenant ID*'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/TenantContext?*' -and $Headers['X-XSRF-TOKEN'] -eq 'token-b'
+            }
         }
 
         It 'isolates setup mutations when the candidate reuses the active session' {

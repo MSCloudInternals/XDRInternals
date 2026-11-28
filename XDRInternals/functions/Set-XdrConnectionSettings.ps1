@@ -161,6 +161,9 @@
         Write-Verbose "Retrieving TenantId from XDR portal"
         $XdrTenantContext = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -ContentType "application/json" -WebSession $candidateSession -Headers $candidateHeaders -ErrorAction Stop
         $TenantId = $XdrTenantContext.AuthInfo.TenantId
+        if ([string]::IsNullOrWhiteSpace($TenantId)) {
+            throw 'TenantContext did not return a tenant ID. The XDR connection could not be established.'
+        }
     }
     if (-not [string]::IsNullOrWhiteSpace($TenantId)) {
         $candidateHeaders["x-tid"] = $TenantId

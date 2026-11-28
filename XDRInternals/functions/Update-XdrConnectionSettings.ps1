@@ -43,29 +43,36 @@
     # Check if script variables exist
     if (Test-Path variable:script:session) {
         # Update session and headers in script scope
-        $PreviousXSRFValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
         $PreviousSccAuthValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['sccauth'].Value
         if ($TenantId) {
             $SecurityPortalUri = "https://security.microsoft.com/" + "?tid=$TenantId"
         } else {
             $SecurityPortalUri = "https://security.microsoft.com/"
         }
-        $null = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $script:session -Method Get -Uri $SecurityPortalUri -Verbose:$false
+        try {
+            $null = Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -WebSession $script:session -Method Get -Uri $SecurityPortalUri -Verbose:$false
+        } catch {
+            Write-Verbose "XDR portal session refresh failed."
+            return
+        }
     } else {
         throw "Not connected to XDR. Please run Connect-XdrByEstsCookie or Set-XdrConnectionSettings first."
     }
 
-    if ($PreviousXSRFValue -ne $script:session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value) {
-        Write-Verbose "XSRF token has been updated."
-        [Hashtable]$script:headers = @{}
-        $script:headers["X-XSRF-TOKEN"] = [System.Net.WebUtility]::UrlDecode($session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value)
-
-        # Cache the updated XSRF token with 5 minute TTL
-        Write-Verbose "Caching updated XSRF token with 5 minute TTL"
-        Set-XdrCache -CacheKey "XsrfToken" -Value $script:headers["X-XSRF-TOKEN"] -TTLMinutes 5
-    } else {
-        Write-Verbose "XSRF token remains unchanged."
+    $xsrfCookie = $script:session.Cookies.GetCookies("https://security.microsoft.com")['xsrf-token']
+    $xsrfToken = [System.Net.WebUtility]::UrlDecode($xsrfCookie.Value)
+    if ([string]::IsNullOrWhiteSpace($xsrfToken) -or $xsrfToken -match '[\r\n]') {
+        Write-Verbose "XDR portal session refresh returned an invalid XSRF cookie."
+        return
     }
+
+    if ($null -eq $script:headers) {
+        [Hashtable]$script:headers = @{}
+    }
+    $script:headers["X-XSRF-TOKEN"] = $xsrfToken
+    Write-Verbose "Caching validated XSRF token with 5 minute TTL"
+    Set-XdrCache -CacheKey "XsrfToken" -Value $xsrfToken -TTLMinutes 5
+
     if ($PreviousSccAuthValue -ne $script:session.cookies.GetCookies("https://security.microsoft.com")['sccauth'].Value) {
         Write-Verbose "sccauth cookie has been updated."
     } else {

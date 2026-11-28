@@ -2370,6 +2370,12 @@
         }
 
         It 'waits for ingestion for each typed table when WaitForIngestion is specified' {
+            $script:contexts = [Collections.Generic.List[object]]::new()
+            Mock Wait-XdrAzureDataExplorerQueuedIngestion {
+                param($RequestContext)
+                $script:contexts.Add($RequestContext)
+                [pscustomobject]@{ HasFailures = $false }
+            } -ModuleName XDRInternals
             $records = @(
                 [pscustomobject]@{ ActionType = 'ProcessCreated'; Machine = @{ MachineId = 'm1' } },
                 [pscustomobject]@{ ActionType = 'FileCreated'; Machine = @{ MachineId = 'm2' } }
@@ -2381,6 +2387,8 @@
                 $TrackIngestion
             }
             Should -Invoke Wait-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 2 -Exactly
+            $script:contexts[0].Limit | Should -Be ([timespan]::FromMinutes(30))
+            [object]::ReferenceEquals($script:contexts[0], $script:contexts[1]) | Should -BeTrue
         }
     }
 
@@ -2506,7 +2514,8 @@
                 Mock Get-XdrAzureAccessToken { return 'mock-token' }
                 Mock Invoke-XdrAzureDataExplorerRestRequest {
                     return @(
-                        @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(); Rows = @() }
+                        @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(); Rows = @() },
+                        @{ FrameType = 'DataSetCompletion'; HasErrors = $false }
                     )
                 }
 
@@ -2523,7 +2532,8 @@
                 Mock Get-XdrAzureAccessToken { return 'mock-token' }
                 Mock Invoke-XdrAzureDataExplorerRestRequest {
                     return @(
-                        @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(); Rows = @() }
+                        @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(); Rows = @() },
+                        @{ FrameType = 'DataSetCompletion'; HasErrors = $false }
                     )
                 }
 

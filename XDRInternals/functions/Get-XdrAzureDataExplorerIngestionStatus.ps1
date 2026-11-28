@@ -68,12 +68,9 @@
 
     begin {
         $connection = Get-XdrAzureDataExplorerConnection
-        $token = Get-XdrAzureAccessToken -Resource 'https://api.kusto.windows.net' `
-            -Scope ("$($connection.ClusterUri.AbsoluteUri.TrimEnd('/'))/.default") `
-            -TenantId $connection.TenantId `
-            -ManagedIdentityClientId $connection.ManagedIdentityClientId `
-            -AccessToken $connection.AccessToken `
-            -ResourceDisplayName 'Azure Data Explorer'
+        $timeout = if ($WaitForCompletion) { $TimeoutMinutes } else { 0 }
+        $requestContext = New-XdrAzureDataExplorerRequestContext -Connection $connection -TimeoutMinutes $timeout
+        $token = $requestContext.Token
 
         $operationIds = [System.Collections.Generic.List[string]]::new()
     }
@@ -96,7 +93,7 @@
                 -Database $connection.Database `
                 -TableName $TableName `
                 -OperationId ($operationIds.ToArray()) `
-                -Token $token `
+                -Token $token -RequestContext $requestContext `
                 -TimeoutMinutes $TimeoutMinutes `
                 -PollingIntervalSeconds $PollingIntervalSeconds `
                 -Details:$Details
@@ -108,7 +105,7 @@
                 -Database $connection.Database `
                 -TableName $TableName `
                 -OperationId $currentOperationId `
-                -Token $token `
+                -Token $token -RequestContext $requestContext `
                 -Details:$Details
         }
     }

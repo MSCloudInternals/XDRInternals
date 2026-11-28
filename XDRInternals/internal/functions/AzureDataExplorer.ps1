@@ -314,6 +314,125 @@ function Test-XdrAzureDataExplorerTransientRestError {
     )
 }
 
+function New-XdrAzureDataExplorerRequestContext {
+    [OutputType([hashtable])]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Constructs private invocation state only')]
+    [CmdletBinding()]
+    param($Connection, [int]$TimeoutMinutes)
+
+    $parameters = @{
+        Resource = 'https://api.kusto.windows.net'
+        Scope = "$($Connection.ClusterUri.AbsoluteUri.TrimEnd('/'))/.default"
+        TenantId = $Connection.TenantId
+        ManagedIdentityClientId = $Connection.ManagedIdentityClientId
+        AccessToken = $Connection.AccessToken
+        ResourceDisplayName = 'Azure Data Explorer'
+    }
+    $context = @{
+        TokenParameters = $parameters
+        Clock = [Diagnostics.Stopwatch]::StartNew()
+        Limit = [timespan]::FromMinutes($TimeoutMinutes)
+        Token = $null
+        Expires = $null
+    }
+    Update-XdrAzureDataExplorerRequestToken -Context $context
+    $null = Get-XdrAzureDataExplorerRemainingTime -Context $context
+    return $context
+}
+
+function Update-XdrAzureDataExplorerRequestToken {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Updates the token in private invocation state only')]
+    [CmdletBinding()]
+    param([hashtable]$Context)
+
+    $parameters = $Context.TokenParameters
+    $Context.Token = Get-XdrAzureAccessToken @parameters
+    $Context.Expires = $null
+    # Expiration is only a refresh hint. Opaque tokens use the service's 401 response.
+    $parts = $Context.Token.Split('.')
+    if ($parts.Count -eq 3) {
+        try {
+            $claims = [Text.Encoding]::UTF8.GetString((ConvertFrom-XdrBase64Url $parts[1])) | ConvertFrom-Json -ErrorAction Stop
+            if ($null -ne $claims.exp) {
+                $Context.Expires = [DateTimeOffset]::FromUnixTimeSeconds([long]$claims.exp)
+            }
+        } catch {
+            Write-Verbose 'Token expiration is unavailable.'
+        }
+    }
+}
+
+function Get-XdrAzureDataExplorerRemainingTime {
+    [CmdletBinding()]
+    param([hashtable]$Context)
+
+    if ($Context -and $Context.Limit -gt [timespan]::Zero) {
+        $remaining = $Context.Limit - $Context.Clock.Elapsed
+        if ($remaining -le [timespan]::Zero) {
+            throw [TimeoutException]::new('Timed out waiting for Azure Data Explorer ingestion.')
+        }
+        return $remaining
+    }
+}
+
+function Wait-XdrAzureDataExplorerPollingInterval {
+    [CmdletBinding()]
+    param([hashtable]$Context, [int]$Seconds)
+
+    $remaining = Get-XdrAzureDataExplorerRemainingTime -Context $Context
+    if ($remaining -and $remaining.TotalSeconds -le $Seconds) {
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling($remaining.TotalMilliseconds))
+        throw [TimeoutException]::new('Timed out waiting for Azure Data Explorer ingestion.')
+    }
+    Start-Sleep -Seconds $Seconds
+}
+
+function Invoke-XdrAzureDataExplorerTimedRequest {
+    [CmdletBinding()]
+    param([hashtable]$RequestParams, [timespan]$Remaining)
+
+    # Use a single cancellation token for DNS, connect, upload, headers and response body.
+    $cancel = [Threading.CancellationTokenSource]::new($Remaining)
+    $client = [Net.Http.HttpClient]::new()
+    $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+    $message = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($RequestParams.Method.ToUpperInvariant()), [uri]$RequestParams.Uri)
+    $response = $null
+    try {
+        if ($RequestParams.InFile) {
+            $message.Content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($RequestParams.InFile))
+        } elseif ($RequestParams.ContainsKey('Body')) {
+            $message.Content = [Net.Http.StringContent]::new([string]$RequestParams.Body, [Text.Encoding]::UTF8)
+        }
+        if ($message.Content -and $RequestParams.ContentType) {
+            $message.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::Parse($RequestParams.ContentType)
+        }
+        foreach ($header in $RequestParams.Headers.GetEnumerator()) {
+            $null = $message.Headers.TryAddWithoutValidation($header.Key, [string]$header.Value)
+        }
+        $response = $client.SendAsync($message, $cancel.Token).GetAwaiter().GetResult()
+        $text = $response.Content.ReadAsStringAsync($cancel.Token).GetAwaiter().GetResult()
+        if (-not $response.IsSuccessStatusCode) {
+            $exception = [Net.Http.HttpRequestException]::new("Azure Data Explorer returned HTTP $([int]$response.StatusCode).", $null, $response.StatusCode)
+            $errorRecord = [System.Management.Automation.ErrorRecord]::new($exception, 'XdrAdxHttpError', 'InvalidResult', $null)
+            if ($text -and -not $RequestParams.InFile) { $errorRecord.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($text) }
+            $PSCmdlet.ThrowTerminatingError($errorRecord)
+        }
+        if ($text -and -not $RequestParams.InFile) {
+            return ConvertFrom-Json -InputObject $text -Depth 100
+        }
+    } catch {
+        if ($cancel.IsCancellationRequested) {
+            throw [TimeoutException]::new('Timed out waiting for Azure Data Explorer ingestion.')
+        }
+        throw
+    } finally {
+        if ($response) { $response.Dispose() }
+        $message.Dispose()
+        $client.Dispose()
+        $cancel.Dispose()
+    }
+}
+
 function Invoke-XdrRetryingAzureRestMethod {
     [CmdletBinding()]
     param(
@@ -327,21 +446,44 @@ function Invoke-XdrRetryingAzureRestMethod {
         [string]$RequestDescription,
 
         [ValidateRange(1, 10)]
-        [int]$RetryCount = 10
+        [int]$RetryCount = 10,
+
+        [hashtable]$RequestContext
     )
 
+    $refreshedAfterUnauthorized = $false
     for ($attempt = 1; $attempt -le $RetryCount; $attempt++) {
+        $remaining = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
+        if ($RequestContext -and $RequestContext.TokenParameters) {
+            if ($RequestContext.Expires -and $RequestContext.Expires -le [DateTimeOffset]::UtcNow) {
+                if ($RequestContext.TokenParameters.AccessToken) { throw 'The supplied Azure Data Explorer access token has expired.' }
+                Update-XdrAzureDataExplorerRequestToken -Context $RequestContext
+            }
+            $RequestParams.Headers.Authorization = "Bearer $($RequestContext.Token)"
+            $remaining = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
+        }
         try {
+            if ($remaining) {
+                return Invoke-XdrAzureDataExplorerTimedRequest -RequestParams $RequestParams -Remaining $remaining
+            }
             return Invoke-RestMethod @RequestParams
         }
         catch {
+            $statusCode = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $_.Exception.StatusCode }
+            if ([int]$statusCode -eq 401 -and $RequestContext.TokenParameters -and -not $RequestContext.TokenParameters.AccessToken -and -not $refreshedAfterUnauthorized) {
+                $refreshedAfterUnauthorized = $true
+                $null = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
+                Update-XdrAzureDataExplorerRequestToken -Context $RequestContext
+                $attempt--
+                continue
+            }
             if (-not (Test-XdrAzureDataExplorerTransientRestError -ErrorRecord $_) -or $attempt -ge $RetryCount) {
                 throw
             }
 
             $delaySeconds = [math]::Min([math]::Pow(2, $attempt - 1), 8)
             Write-Verbose "$RequestDescription to '$requestUri' failed with a transient transport error on attempt $attempt of $RetryCount. Retrying in $delaySeconds second(s)."
-            Start-Sleep -Seconds $delaySeconds
+            Wait-XdrAzureDataExplorerPollingInterval -Context $RequestContext -Seconds $delaySeconds
         }
     }
 }
@@ -349,6 +491,8 @@ function Invoke-XdrRetryingAzureRestMethod {
 function Invoke-XdrAzureDataExplorerRestRequest {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$BaseUri,
 
@@ -404,7 +548,11 @@ function Invoke-XdrAzureDataExplorerRestRequest {
         $requestParams['Body'] = $requestBody
     }
 
-    Invoke-XdrRetryingAzureRestMethod -RequestParams $requestParams -RequestUri $requestUri -RequestDescription 'Azure Data Explorer REST request' -RetryCount $RetryCount
+    # A management command can modify state, including when its response was lost.
+    if ($Method -eq 'POST' -and $Path -notin '/v1/rest/query','/v2/rest/query') {
+        $RetryCount = 1
+    }
+    Invoke-XdrRetryingAzureRestMethod -RequestParams $requestParams -RequestUri $requestUri -RequestDescription 'Azure Data Explorer REST request' -RetryCount $RetryCount -RequestContext $RequestContext
 }
 
 function Invoke-XdrAzureResourceManagerRequest {
@@ -506,6 +654,8 @@ function Get-XdrAzureResourceManagerCollection {
 function Invoke-XdrAzureDataExplorerManagementCommand {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -524,7 +674,7 @@ function Invoke-XdrAzureDataExplorerManagementCommand {
         csl = $Command
     }
 
-    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $ClusterUri -Path '/v1/rest/mgmt' -Method POST -Token $Token -Body $body
+    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $ClusterUri -Path '/v1/rest/mgmt' -Method POST -Token $Token -RequestContext $RequestContext -Body $body
 }
 
 function Test-XdrAzureDataExplorerNotFound {
@@ -567,6 +717,8 @@ function Test-XdrAzureDataExplorerTable {
     [CmdletBinding()]
     [OutputType([bool])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -585,7 +737,7 @@ function Test-XdrAzureDataExplorerTable {
         -ClusterUri $ClusterUri `
         -Database $Database `
         -Command ".show tables | where TableName == '$escapedTableName'" `
-        -Token $Token
+        -Token $Token -RequestContext $RequestContext
 
     return (@(ConvertFrom-XdrAzureDataExplorerResponseTable -Response $response).Count -gt 0)
 }
@@ -594,6 +746,8 @@ function Get-XdrAzureDataExplorerTableSchema {
     [CmdletBinding()]
     [OutputType([hashtable])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -612,7 +766,7 @@ function Get-XdrAzureDataExplorerTableSchema {
             -ClusterUri $ClusterUri `
             -Database $Database `
             -Command ".show table $TableName schema as json" `
-            -Token $Token
+            -Token $Token -RequestContext $RequestContext
         $schemaRow = @(ConvertFrom-XdrAzureDataExplorerResponseTable -Response $response) | Select-Object -First 1
         if (-not $schemaRow -or [string]::IsNullOrWhiteSpace([string]$schemaRow.Schema)) {
             return $null
@@ -640,6 +794,8 @@ function Get-XdrAzureDataExplorerTableSchema {
 function Get-XdrAzureDataExplorerMapping {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -662,7 +818,7 @@ function Get-XdrAzureDataExplorerMapping {
             -ClusterUri $ClusterUri `
             -Database $Database `
             -Command ".show table $TableName ingestion json mappings | where Name == '$escapedMappingName'" `
-            -Token $Token
+            -Token $Token -RequestContext $RequestContext
         return @(ConvertFrom-XdrAzureDataExplorerResponseTable -Response $response) | Select-Object -First 1
     }
     catch {
@@ -678,6 +834,8 @@ function Test-XdrAzureDataExplorerMapping {
     [CmdletBinding()]
     [OutputType([bool])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -694,12 +852,14 @@ function Test-XdrAzureDataExplorerMapping {
         [string]$Token
     )
 
-    return $null -ne (Get-XdrAzureDataExplorerMapping -ClusterUri $ClusterUri -Database $Database -TableName $TableName -MappingName $MappingName -Token $Token)
+    return $null -ne (Get-XdrAzureDataExplorerMapping -ClusterUri $ClusterUri -Database $Database -TableName $TableName -MappingName $MappingName -Token $Token -RequestContext $RequestContext)
 }
 
 function Initialize-XdrAzureDataExplorerTable {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$ClusterUri,
 
@@ -727,7 +887,7 @@ function Initialize-XdrAzureDataExplorerTable {
         @(@{ Name = 'Event'; Type = 'dynamic' })
     }
     $columnSpec = ($desiredColumns | ForEach-Object { "$($_.Name):$($_.Type)" }) -join ', '
-    $existingColumns = Get-XdrAzureDataExplorerTableSchema -ClusterUri $ClusterUri -Database $Database -TableName $TableName -Token $Token
+    $existingColumns = Get-XdrAzureDataExplorerTableSchema -ClusterUri $ClusterUri -Database $Database -TableName $TableName -Token $Token -RequestContext $RequestContext
     $missingColumns = [System.Collections.Generic.List[string]]::new()
     $incompatibleColumns = [System.Collections.Generic.List[string]]::new()
 
@@ -752,7 +912,7 @@ function Initialize-XdrAzureDataExplorerTable {
     if ($null -eq $existingColumns -or $missingColumns.Count -gt 0) {
         $schemaAction = if ($null -eq $existingColumns) { 'Creating' } else { "Adding missing columns ($($missingColumns -join ', ')) to" }
         Write-Verbose "$schemaAction Azure Data Explorer table '$TableName' in database '$Database' with schema ($columnSpec)"
-        $null = Invoke-XdrAzureDataExplorerManagementCommand -ClusterUri $ClusterUri -Database $Database -Command ".create-merge tables $TableName ($columnSpec)" -Token $Token
+        $null = Invoke-XdrAzureDataExplorerManagementCommand -ClusterUri $ClusterUri -Database $Database -Command ".create-merge tables $TableName ($columnSpec)" -Token $Token -RequestContext $RequestContext
     }
 
     $mappingEntries = if ($TableProfile) {
@@ -764,7 +924,7 @@ function Initialize-XdrAzureDataExplorerTable {
         @(@{ column = 'Event'; Properties = @{ path = '$' } })
     }
     $mapping = ConvertTo-Json -InputObject @($mappingEntries) -Depth 4 -Compress
-    $existingMapping = Get-XdrAzureDataExplorerMapping -ClusterUri $ClusterUri -Database $Database -TableName $TableName -MappingName $MappingName -Token $Token
+    $existingMapping = Get-XdrAzureDataExplorerMapping -ClusterUri $ClusterUri -Database $Database -TableName $TableName -MappingName $MappingName -Token $Token -RequestContext $RequestContext
 
     if ($PreserveExistingMapping -and $existingMapping) {
         Write-Verbose "Preserving existing caller-owned Azure Data Explorer JSON mapping '$MappingName' on table '$TableName'."
@@ -790,7 +950,7 @@ function Initialize-XdrAzureDataExplorerTable {
 
     if (-not $mappingMatches) {
         Write-Verbose "Converging Azure Data Explorer JSON mapping '$MappingName' on table '$TableName'"
-        $null = Invoke-XdrAzureDataExplorerManagementCommand -ClusterUri $ClusterUri -Database $Database -Command ".create-or-alter table $TableName ingestion json mapping '$MappingName' '$mapping'" -Token $Token
+        $null = Invoke-XdrAzureDataExplorerManagementCommand -ClusterUri $ClusterUri -Database $Database -Command ".create-or-alter table $TableName ingestion json mapping '$MappingName' '$mapping'" -Token $Token -RequestContext $RequestContext
     }
 }
 
@@ -839,6 +999,8 @@ function Clear-XdrAzureDataExplorerExportState {
 function Get-XdrAzureDataExplorerIngestionConfiguration {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -846,13 +1008,15 @@ function Get-XdrAzureDataExplorerIngestionConfiguration {
         [string]$Token
     )
 
-    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path '/v1/rest/ingestion/configuration' -Method GET -Token $Token
+    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path '/v1/rest/ingestion/configuration' -Method GET -Token $Token -RequestContext $RequestContext
 }
 
 function Get-XdrAzureDataExplorerIngestionRuntimeConfiguration {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -863,7 +1027,7 @@ function Get-XdrAzureDataExplorerIngestionRuntimeConfiguration {
         [int]$MaxBlobSizeMB
     )
 
-    $ingestionConfig = Get-XdrAzureDataExplorerIngestionConfiguration -IngestionUri $IngestionUri -Token $Token
+    $ingestionConfig = Get-XdrAzureDataExplorerIngestionConfiguration -IngestionUri $IngestionUri -Token $Token -RequestContext $RequestContext
     if ($ingestionConfig.containerSettings.preferredUploadMethod -and $ingestionConfig.containerSettings.preferredUploadMethod -ne 'Storage') {
         throw "Azure Data Explorer returned preferred upload method '$($ingestionConfig.containerSettings.preferredUploadMethod)'. This cmdlet currently supports only Storage-based queued ingestion."
     }
@@ -964,6 +1128,8 @@ function Compress-XdrFileToGzip {
 function Send-XdrAzureDataExplorerBlobUpload {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [string]$BlobUri,
 
@@ -980,12 +1146,20 @@ function Send-XdrAzureDataExplorerBlobUpload {
 
     $contentType = if ($Compressed) { 'application/gzip' } else { 'application/json' }
 
+    $remaining = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
+    if ($remaining) {
+        $request = @{ Uri = $BlobUri; Method = 'Put'; InFile = $FilePath; Headers = $headers; ContentType = $contentType }
+        $null = Invoke-XdrAzureDataExplorerTimedRequest -RequestParams $request -Remaining $remaining
+        return
+    }
     $null = Invoke-WebRequest -UseBasicParsing -Uri $BlobUri -Method Put -InFile $FilePath -Headers $headers -ContentType $contentType -ErrorAction Stop -Verbose:$false
 }
 
 function Send-XdrAzureDataExplorerQueuedIngestion {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -1023,12 +1197,14 @@ function Send-XdrAzureDataExplorerQueuedIngestion {
         properties = $properties
     }
 
-    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path "/v1/rest/ingestion/queued/$Database/$TableName" -Method POST -Token $Token -Body $body
+    Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path "/v1/rest/ingestion/queued/$Database/$TableName" -Method POST -Token $Token -RequestContext $RequestContext -Body $body
 }
 
 function Submit-XdrAzureDataExplorerQueuedIngestionBatch {
     [CmdletBinding()]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -1065,12 +1241,16 @@ function Submit-XdrAzureDataExplorerQueuedIngestionBatch {
         -Database $Database `
         -TableName $TableName `
         -MappingName $MappingName `
-        -Token $Token `
+        -Token $Token -RequestContext $RequestContext `
         -Blobs ($PendingBlobs.ToArray()) `
         -TrackIngestion:$TrackIngestion
 
     if ($response.ingestionOperationId) {
         $QueuedOperationIds.Add([string]$response.ingestionOperationId) | Out-Null
+    }
+
+    if ($TrackIngestion -and [string]::IsNullOrWhiteSpace($response.ingestionOperationId)) {
+        throw 'Azure Data Explorer accepted no verifiable tracking ID for the ingestion batch.'
     }
 
     $PendingBlobs.Clear()
@@ -1083,6 +1263,8 @@ function Get-XdrAzureDataExplorerQueuedIngestionStatus {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -1106,7 +1288,7 @@ function Get-XdrAzureDataExplorerQueuedIngestionStatus {
         $path += '?details=true'
     }
 
-    $response = Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path $path -Method GET -Token $Token
+    $response = Invoke-XdrAzureDataExplorerRestRequest -BaseUri $IngestionUri -Path $path -Method GET -Token $Token -RequestContext $RequestContext
     $status = $response.status
     $succeeded = if ($null -ne $status.Succeeded) { [int]$status.Succeeded } else { 0 }
     $failed = if ($null -ne $status.Failed) { [int]$status.Failed } else { 0 }
@@ -1167,6 +1349,8 @@ function Wait-XdrAzureDataExplorerQueuedIngestion {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
     param(
+        [hashtable]$RequestContext,
+
         [Parameter(Mandatory)]
         [uri]$IngestionUri,
 
@@ -1191,41 +1375,40 @@ function Wait-XdrAzureDataExplorerQueuedIngestion {
         [switch]$Details
     )
 
-    $deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMinutes)
+    if (-not $RequestContext) {
+        $RequestContext = @{ Clock = [Diagnostics.Stopwatch]::StartNew(); Limit = [timespan]::FromMinutes($TimeoutMinutes) }
+    }
     do {
+        $null = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
         try {
             [pscustomobject[]]$statuses = @(
                 foreach ($currentOperationId in $OperationId) {
+                    $null = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
                     Get-XdrAzureDataExplorerQueuedIngestionStatus -IngestionUri $IngestionUri `
                         -Database $Database `
                         -TableName $TableName `
                         -OperationId $currentOperationId `
-                        -Token $Token `
+                        -Token $Token -RequestContext $RequestContext `
                         -Details:$Details
                 }
             )
         }
         catch {
-            if (-not (Test-XdrAzureDataExplorerTransientRestError -ErrorRecord $_) -or [DateTime]::UtcNow -ge $deadline) {
+            if (-not (Test-XdrAzureDataExplorerTransientRestError -ErrorRecord $_)) {
                 throw
             }
 
             Write-Verbose "Azure Data Explorer ingestion status polling for table '$TableName' hit a transient transport error. Retrying after $PollingIntervalSeconds second(s)."
-            Start-Sleep -Seconds $PollingIntervalSeconds
+            Wait-XdrAzureDataExplorerPollingInterval -Context $RequestContext -Seconds $PollingIntervalSeconds
             continue
         }
 
+        $null = Get-XdrAzureDataExplorerRemainingTime -Context $RequestContext
         if (@($statuses | Where-Object { -not $_.IsTerminal }).Count -eq 0) {
             return [pscustomobject[]]$statuses
         }
 
-        if ([DateTime]::UtcNow -ge $deadline) {
-            $statusSummary = $statuses | ForEach-Object {
-                "$($_.OperationId): $($_.Status) (Succeeded=$($_.Succeeded), InProgress=$($_.InProgress), Failed=$($_.Failed), Canceled=$($_.Canceled))"
-            }
-            throw "Timed out waiting for Azure Data Explorer queued ingestion to finish. Last status: $($statusSummary -join '; ')"
-        }
 
-        Start-Sleep -Seconds $PollingIntervalSeconds
+        Wait-XdrAzureDataExplorerPollingInterval -Context $RequestContext -Seconds $PollingIntervalSeconds
     } while ($true)
 }

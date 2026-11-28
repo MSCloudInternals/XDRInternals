@@ -168,11 +168,9 @@
                         Write-Verbose "Retrieved $($result.entities.Count) alert(s) from page $currentPage"
                         $allAlerts.AddRange($result.entities)
                     } else {
-                        Write-Verbose "No more alerts found on page $currentPage"
-                        $hasMorePages = $false
+                        Write-Verbose "No alerts found on page $currentPage"
                     }
 
-                    # Check if there are more pages
                     if ($result.nextPageParameters -or ($result.entities.Count -eq $PageSize)) {
                         $currentPage++
                     } else {

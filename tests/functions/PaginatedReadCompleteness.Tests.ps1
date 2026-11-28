@@ -140,7 +140,7 @@ Describe 'Timeline page failure propagation' {
             }
         }
         foreach ($mode in 'exportAll','exportFiltered') { @{Cmdlet='Get-XdrEndpointDeviceTimeline'; Scenario=$mode} }
-        foreach ($shape in 'dense','emptyArrayErrors','emptyStringErrors','emptyObjectErrors','populatedArrayErrors','populatedStringErrors','populatedObjectErrors','invalidScalarErrors') {
+        foreach ($shape in 'dense','legacyEmpty','emptyArrayErrors','emptyStringErrors','emptyObjectErrors','populatedArrayErrors','populatedStringErrors','populatedObjectErrors','invalidScalarErrors') {
             @{ Cmdlet = 'Get-XdrIdentityUserTimeline'; Scenario = $shape }
         }
     ) {
@@ -171,11 +171,16 @@ Describe 'Timeline page failure propagation' {
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
             '429'     { '$failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure' }
+            'legacyEmpty' { '$response = [pscustomobject]@{data=@();count=0;errors=$null}' }
             'empty'   { '$response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
             'partial' { '$response = [pscustomobject]@{ Items=@(); PartialResponseReasons=@("fixture"); data=@(); count=2; errors=$null }' }
         }
         $candidate = $definition.Replace($call, $replacement).Replace('https://security.microsoft.com', 'http://127.0.0.1:1')
         $candidate = $candidate.Replace('Start-Sleep -Seconds $delay', 'Start-Sleep -Milliseconds 1')
+        if ($Scenario -eq 'legacyEmpty') {
+            # Exercise the legacy worker pool on Core CI as well as Windows PowerShell.
+            $candidate = $candidate.Replace('$PSVersionTable.PSVersion.Major -ge 7', '$false')
+        }
         $arguments = @{
             FromDate = [datetime]'2026-01-01T00:00:00Z'
             ToDate = [datetime]'2026-01-01T01:00:00Z'
@@ -206,7 +211,7 @@ Describe 'Timeline page failure propagation' {
                 $expected = if ($Scenario -eq 'exportAll') { @('First','Second') } else { @('Second') }
                 $summary.TotalEvents | Should -Be @($expected).Count
                 @($rows.ActionType) | Should -Be @($expected)
-            } elseif ($Scenario -in 'empty','recovered','emptyArrayErrors','emptyStringErrors','emptyObjectErrors') { @(& $invoke) | Should -HaveCount 0 }
+            } elseif ($Scenario -in 'empty','legacyEmpty','recovered','emptyArrayErrors','emptyStringErrors','emptyObjectErrors') { @(& $invoke) | Should -HaveCount 0 }
             else { $invoke | Should -Throw -ExpectedMessage '*timeline*' }
         } finally {
             InModuleScope XDRInternals -Parameters @{ Name = $Cmdlet; Source = $definition } {

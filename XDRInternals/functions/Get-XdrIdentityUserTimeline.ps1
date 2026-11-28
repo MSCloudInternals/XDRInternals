@@ -1057,7 +1057,7 @@
                                     FromDate   = $job.Chunk.FromDate
                                     ToDate     = $job.Chunk.ToDate
                                 }
-                                $activeJobs.Remove($job)
+                                [void]$activeJobs.Remove($job)
                             }
                             $lastProgressTime.Restart()
                         }
@@ -1077,7 +1077,7 @@
                             }
                         }
                         $job.PowerShell.Dispose()
-                        $activeJobs.Remove($job)
+                        [void]$activeJobs.Remove($job)
 
                         if ($chunkQueue.Count -gt 0) {
                             $nextChunk = $chunkQueue.Dequeue()

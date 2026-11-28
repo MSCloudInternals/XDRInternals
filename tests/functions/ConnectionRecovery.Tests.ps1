@@ -76,6 +76,20 @@
             }
         }
 
+        It 'keeps the original cache routing when an explicit-tenant ESTS sign-in is rejected' {
+            Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter {
+                $Uri -eq 'https://security.microsoft.com/?tid=fixture-b' -and $Method -eq 'Get'
+            } -MockWith {
+                @{ Content = '{"sErrorCode":"50058"}' }
+            }
+
+            { Connect-XdrByEstsCookie -EstsAuthCookieValue fixture-ests -TenantId fixture-b -ErrorAction Stop } |
+                Should -Throw '*Session information is not sufficient for single-sign-on*'
+            Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -eq 'https://security.microsoft.com/?tid=fixture-b' -and $Method -eq 'Get'
+            }
+        }
+
         It 'isolates setup mutations when the candidate reuses the active session' {
             Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
                 $Uri -like '*/TenantContext?*'
@@ -106,5 +120,90 @@
         [object]::ReferenceEquals((& $module { $script:session }), $candidate) | Should -BeTrue
         (& $module { $script:headers['tenant-id'] }) | Should -Be 'fixture-b'
         Get-XdrAdvancedHuntingTableSchema -Force -ErrorAction Stop | Should -Be 'account-b'
+    }
+
+    Context 'When reading cached schema after connection changes' {
+        It 'fetches the new account schema on the first ordinary read after a same-tenant switch' {
+            $null = Set-XdrConnectionSettings -SccAuth account-b -Xsrf token-b -TenantId fixture-a
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        }
+
+        It 'invalidates prior reads only after an explicit-tenant ESTS switch succeeds' {
+            Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter {
+                $Uri -eq 'https://security.microsoft.com/?tid=fixture-a' -and $Method -eq 'Get'
+            } -MockWith {
+                @{
+                    InputFields = @('code', 'id_token', 'state', 'session_state', 'correlation_id') |
+                        ForEach-Object { @{ name = $_; value = "fixture-$_" } }
+                }
+            }
+            Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter {
+                $Uri -eq 'https://security.microsoft.com/?tid=fixture-a' -and $Method -eq 'Post'
+            } -MockWith {
+                $WebSession.Cookies.Add([Net.Cookie]::new('sccauth', 'account-b', '/', 'security.microsoft.com'))
+                $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'token-b', '/', 'security.microsoft.com'))
+            }
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/TenantContext?*'
+            } -MockWith {
+                [object]::ReferenceEquals((& $module { $script:session }), $original) | Should -BeTrue
+                [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrTenantId }), $originalTenant) |
+                    Should -BeTrue
+                [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $originalCache) |
+                    Should -BeTrue
+                $Headers['X-XSRF-TOKEN'] | Should -Be 'token-b'
+                @{ AuthInfo = @{ TenantId = 'fixture-a' } }
+            }
+
+            $null = Connect-XdrByEstsCookie -EstsAuthCookieValue fixture-ests -TenantId fixture-a -ErrorAction Stop
+            (& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }) | Should -BeNullOrEmpty
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+                $Uri -like '*/huntingService/schema' -and $Headers['tenant-id'] -eq 'fixture-a'
+            }
+        }
+
+        It 'reuses the schema cache across same-account XSRF refresh and web session reset' {
+            Mock Invoke-WebRequest -ModuleName XDRInternals {
+                $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'refreshed', '/', 'security.microsoft.com'))
+            }
+            & $module { Clear-XdrCache -CacheKey XsrfToken }
+            Update-XdrConnectionSettings
+            (& $module { (Get-XdrCache -CacheKey XsrfToken).Value }) | Should -Be 'refreshed'
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+
+            # Complete the reset before testing the cache again. Tenant discovery is
+            # needed on builds that replace the routing headers during XSRF refresh.
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/TenantContext?*'
+            } -MockWith {
+                @{ AuthInfo = @{ TenantId = 'fixture-a' } }
+            }
+            Set-XdrConnectionSettings -ResetWebSession
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/huntingService/schema'
+            }
+        }
+
+        It 'keeps tenant partitions separate when the same account changes tenants' {
+            Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
+                $Uri -like '*/huntingService/schema' -and $Headers['tenant-id'] -eq 'fixture-b'
+            } -MockWith {
+                @{ Tables = @('destination-schema') }
+            }
+
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-b
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'destination-schema'
+
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-a
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
+            $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-b
+            Get-XdrAdvancedHuntingTableSchema | Should -Be 'destination-schema'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        }
     }
 }

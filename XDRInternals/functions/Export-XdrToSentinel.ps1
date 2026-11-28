@@ -11,6 +11,9 @@
 
         Accepts pipeline input from any XDRInternals Get-* cmdlet or any PowerShell object array.
         Objects are serialized to JSON and posted in batches (max 30 MB per batch).
+        An unconfirmed HTTP submission or an oversized payload stops the export. The
+        terminating error's TargetObject contains the records in that batch. Earlier accepted batches remain submitted.
+        If transport fails after sending, confirm ingestion before retrying to avoid duplicates.
 
     .PARAMETER Data
         The data to export. Accepts pipeline input or an explicit array of objects.
@@ -25,7 +28,7 @@
         Log Analytics uses this as the TimeGenerated field instead of ingestion time.
 
     .PARAMETER BatchSize
-        Maximum number of records per API call. Defaults to 500.
+        Maximum number of records per API call. Defaults to 500. Reduce it if a batch exceeds 30 MB.
 
     .PARAMETER PassThru
         When specified, outputs the original data to the pipeline after exporting.
@@ -76,19 +79,20 @@
     }
 
     process {
-        $collected.Add($Data)
-
-        if ($collected.Count -ge $BatchSize) {
-            $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
-            $collected.Clear()
+        foreach ($record in $Data) {
+            $collected.Add($record)
+            if ($collected.Count -ge $BatchSize) {
+                $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
+                if ($PassThru) { $collected }
+                $collected.Clear()
+            }
         }
-
-        if ($PassThru) { $Data }
     }
 
     end {
         if ($collected.Count -gt 0) {
             $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
+            if ($PassThru) { $collected }
         }
 
         Write-Verbose "Exported $totalSent records to ${LogType}_CL"
@@ -115,14 +119,15 @@ function Send-XdrSentinelBatch {
     $workspaceId = $script:SentinelWorkspaceId
     $sharedKey = $script:SentinelSharedKey
 
-    # Serialize to JSON
-    $json = $Records | ConvertTo-Json -Depth 10 -Compress
-    if ($Records.Count -eq 1) {
-        # Wrap single object in array
-        $json = "[$json]"
-    }
-
+    $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 10 -Compress -ErrorAction Stop
     $body = [System.Text.Encoding]::UTF8.GetBytes($json)
+    if ($body.Length -gt 30MB) {
+        $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+            [System.ArgumentException]::new("Batch of $($Records.Count) records exceeds the 30 MB limit for ${LogType}_CL."),
+            'XdrSentinelBatchTooLarge', 'LimitsExceeded', $Records.ToArray()
+        )
+        $PSCmdlet.ThrowTerminatingError($errorRecord)
+    }
 
     # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
     $rfc1123Date = [DateTime]::UtcNow.ToString("r")
@@ -157,18 +162,19 @@ function Send-XdrSentinelBatch {
     $uri = "https://${workspaceId}.ods.opinsights.azure.com/api/logs?api-version=2016-04-01"
 
     try {
-        $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Headers $headers -Body $body -ContentType $contentType -Verbose:$false
+        $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Headers $headers -Body $body -ContentType $contentType -Verbose:$false -ErrorAction Stop
         if ($response.StatusCode -ne 200) {
-            Write-Warning "Sentinel API returned status $($response.StatusCode) for $LogType batch ($($Records.Count) records)"
-        }
-        else {
-            Write-Verbose "Sent $($Records.Count) records to ${LogType}_CL"
+            throw "Sentinel returned HTTP $($response.StatusCode)."
         }
     }
     catch {
-        Write-Warning "Failed to send $($Records.Count) records to ${LogType}_CL: $($_.Exception.Message)"
-        return 0
+        $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+            [System.InvalidOperationException]::new("Ingestion of $($Records.Count) records into ${LogType}_CL was not confirmed: $($_.Exception.Message)", $_.Exception),
+            'XdrSentinelBatchUnconfirmed', 'WriteError', $Records.ToArray()
+        )
+        $PSCmdlet.ThrowTerminatingError($errorRecord)
     }
 
+    Write-Verbose "Sent $($Records.Count) records to ${LogType}_CL"
     return $Records.Count
 }

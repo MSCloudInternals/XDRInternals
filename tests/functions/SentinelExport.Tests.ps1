@@ -1,0 +1,72 @@
+Describe 'Sentinel HTTP Data Collector export' {
+    InModuleScope XDRInternals {
+        BeforeEach {
+            Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -Confirm:$false
+            $script:received = [System.Collections.Generic.List[string]]::new()
+            Mock Invoke-WebRequest {
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
+                [pscustomobject]@{StatusCode = 200}
+            }
+        }
+
+        It 'sends explicit records as flat JSON arrays and passes through accepted originals' {
+            $records = @([pscustomobject]@{id=1}, [pscustomobject]@{id=2}, [pscustomobject]@{id=3})
+            $passed = Export-XdrToSentinel -Data $records -LogType Example -BatchSize 2 -PassThru -TimestampField time
+            $script:received.Count | Should -Be 2
+            $script:received[0] | Should -Be '[{"id":1},{"id":2}]'
+            $script:received[1] | Should -Be '[{"id":3}]'
+            $passed.Count | Should -Be 3
+            [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 2 -Exactly -ParameterFilter {
+                $Headers['time-generated-field'] -eq 'time' -and $Headers['Log-Type'] -eq 'Example'
+            }
+        }
+
+        It 'retains an unconfirmed batch and emits only previously accepted pipeline records' -ForEach @(
+            @{failure='exception'}
+            @{failure='HTTP 500'}
+        ) {
+            $script:failureMode = $failure
+            Mock Invoke-WebRequest {
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
+                if ($script:received.Count -eq 1) { return [pscustomobject]@{StatusCode = 200} }
+                if ($script:failureMode -eq 'exception') { throw 'simulated transport failure' }
+                [pscustomobject]@{StatusCode = 500}
+            }
+
+            $passed = [System.Collections.Generic.List[int]]::new()
+            $caught = $null
+            try {
+                1..5 | ForEach-Object { @{id=$_} } |
+                    Export-XdrToSentinel -LogType Example -BatchSize 2 -PassThru |
+                    ForEach-Object { $passed.Add($_.id) }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchUnconfirmed'
+            $caught.TargetObject.Count | Should -Be 2
+            $caught.TargetObject[0].id | Should -Be 3
+            $caught.TargetObject[1].id | Should -Be 4
+            $passed.ToArray() -join ',' | Should -Be '1,2'
+            Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+        }
+
+        It 'rejects a batch over the UTF-8 byte limit before making a request' {
+            $inputRecord = @{value=('é' * 15MB)}
+            $caught = $null
+            try { Export-XdrToSentinel -LogType Example -Data $inputRecord -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchTooLarge'
+            [object]::ReferenceEquals($caught.TargetObject[0], $inputRecord) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'warns about deprecated DCE routing and keeps the legacy workspace destination' {
+            Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -DceEndpoint 'https://unused.invalid' -WarningVariable warnings -WarningAction SilentlyContinue -Confirm:$false
+            "$warnings" | Should -Match 'deprecated and ignored'
+            Export-XdrToSentinel -Data @{id=1} -LogType Example | Should -BeNullOrEmpty
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                $Uri -eq 'https://synthetic.ods.opinsights.azure.com/api/logs?api-version=2016-04-01'
+            }
+        }
+    }
+}

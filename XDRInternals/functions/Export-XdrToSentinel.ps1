@@ -104,17 +104,32 @@
     }
 
     process {
-        if (-not $FlattenInput) {
-            $collected.Add($Data)
+        # Collections with a custom enumerator may be consumable only once. Replay the
+        # captured items for the native serializer without consuming the input a second time.
+        $snapshot = $null
+        if (-not $FlattenInput -and $Data -is [System.Collections.IEnumerable] -and
+            $Data -isnot [System.Collections.IList] -and $Data -isnot [System.Collections.IDictionary] -and $Data -isnot [string]) {
+            $snapshot = [System.Collections.Generic.List[object]]::new()
         }
-        # Keep the original references and positions for acknowledgement or recovery.
         if ($null -eq $Data) { $items = ,$null } else { $items = $Data }
         foreach ($item in $items) {
             $originals.Add($item)
+            if ($null -ne $snapshot) { $snapshot.Add($item) }
             if ($FlattenInput) {
                 $collected.Add($item)
                 if ($BatchSize -gt 0 -and $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
             }
+        }
+        if (-not $FlattenInput) {
+            if ($null -ne $snapshot) {
+                foreach ($property in $Data.PSObject.Properties) {
+                    if ($property.IsInstance -and $property.IsGettable -and $property.MemberType -ne 'Property') {
+                        $snapshot = Add-Member -InputObject $snapshot -NotePropertyName $property.Name -NotePropertyValue $property.Value -PassThru -Force
+                    }
+                }
+                $collected.Add($snapshot)
+            }
+            else { $collected.Add($Data) }
         }
         if ($BatchSize -le 0 -or $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
     }
@@ -157,8 +172,23 @@ function Send-XdrSentinelBatch {
     $errorId = 'XdrSentinelBatchPreparationFailed'
     $category = 'InvalidData'
     try {
-        if ($Originals.Contains($null)) {
+        if ($Records.Contains($null)) {
             throw 'A batch contains a null record. Supply one object per record.'
+        }
+        # Inspect stored data before conversion, including ETS cycles on Desktop. Computed
+        # properties are inspected later using the values the serializer actually obtained.
+        $deferred = [System.Collections.Generic.List[object]]::new()
+        for ($index = 0; $index -lt $Records.Count; $index++) {
+            $source = $Records[$index]
+            $sourceDepth = 0
+            if (-not $FlattenInput -and $source -is [System.Collections.IEnumerable] -and
+                $source -isnot [string] -and $source -isnot [System.Collections.IDictionary]) {
+                $sourceDepth = -1
+            }
+            if (-not (Test-XdrSentinelRecordDepth -Value $source -Depth $sourceDepth -Path @($index) -Deferred $deferred)) {
+                $category = 'LimitsExceeded'
+                throw 'Record exceeds the ten-level JSON depth limit.'
+            }
         }
         # Preserve the published edition-specific projection of each bound input, including
         # Desktop's ETS wrapper around explicit arrays. Leave room for those wrappers.
@@ -171,6 +201,7 @@ function Send-XdrSentinelBatch {
             throw "Batch exceeds the 30 MB limit."
         }
 
+        $shiftedKeys = $false
         if ($PSVersionTable.PSEdition -eq 'Desktop') {
             Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
             $parser = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
@@ -178,6 +209,7 @@ function Send-XdrSentinelBatch {
             # validation copy so adjacent names stay distinct. The posted bytes stay intact.
             $parserInput = $json
             if ($json.Contains('"__type":')) {
+                $shiftedKeys = $true
                 $parserInput = [regex]::Replace($json, '(?<=[{,])"(__type_*)":', '"${1}_":')
             }
             $parser.MaxJsonLength = $parserInput.Length
@@ -187,31 +219,30 @@ function Send-XdrSentinelBatch {
             $parsed = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
         }
 
-        for ($index = 0; $index -lt $Records.Count; $index++) {
-            $nearDepthLimit = $false
-            $validationError = Get-XdrSentinelPayloadError -Value $parsed[$index] -Depth 1 -NearDepthLimit ([ref]$nearDepthLimit)
-            if ($validationError) {
-                $errorId = $validationError.Id
-                $category = 'LimitsExceeded'
-                throw $validationError.Message
-            }
-            if ($nearDepthLimit) {
-                # A scalar's ETS properties can add a JSON object without adding a data
-                # container. Check only this bound input against the logical record limit.
-                $source = $Records[$index]
-                if (-not $FlattenInput -and $source -is [System.Collections.IList]) {
-                    $sourceRecords = $source
+        $validationError = Get-XdrSentinelPayloadError -Value $parsed
+        foreach ($pending in $deferred) {
+            if ($validationError) { break }
+            $node = $parsed
+            foreach ($part in $pending.Path) {
+                if ($part -is [int]) {
+                    # Desktop exposes an ETS-decorated array under its native value field.
+                    if ($node -is [System.Collections.IDictionary]) { $node = $node['value'] }
+                    if ($node -isnot [array] -or $part -ge $node.Length) { $node = $null; break }
+                    $node = $node[$part]
                 }
                 else {
-                    $sourceRecords = ,$source
-                }
-                foreach ($record in $sourceRecords) {
-                    if (-not (Test-XdrSentinelRecordDepth -Value $record -Depth 0)) {
-                        $category = 'LimitsExceeded'
-                        throw 'Record exceeds the ten-level JSON depth limit.'
-                    }
+                    if ($node -isnot [System.Collections.IDictionary]) { $node = $null; break }
+                    $name = $part
+                    if ($shiftedKeys -and $name -cmatch '^__type_*$') { $name += '_' }
+                    $node = $node[$name]
                 }
             }
+            $validationError = Get-XdrSentinelPayloadError -Value $node -Depth $pending.Depth -CheckDepth
+        }
+        if ($validationError) {
+            $errorId = $validationError.Id
+            $category = 'LimitsExceeded'
+            throw $validationError.Message
         }
 
         # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
@@ -272,9 +303,8 @@ function Send-XdrSentinelBatch {
 }
 
 function Get-XdrSentinelPayloadError {
-    param ($Value, [int]$Depth, [ref]$NearDepthLimit)
+    param ($Value, [int]$Depth, [switch]$CheckDepth)
 
-    if ($Depth -ge 11) { $NearDepthLimit.Value = $true }
     if ($Value -is [System.Collections.IDictionary]) {
         $children = $Value.get_Values()
     }
@@ -289,41 +319,55 @@ function Get-XdrSentinelPayloadError {
         return
     }
 
+    if ($CheckDepth -and $Depth -gt 10) {
+        return @{Id = 'XdrSentinelBatchPreparationFailed'; Message = 'Record exceeds the ten-level JSON depth limit.'}
+    }
     foreach ($child in $children) {
-        $failure = Get-XdrSentinelPayloadError -Value $child -Depth ($Depth + 1) -NearDepthLimit $NearDepthLimit
+        $failure = Get-XdrSentinelPayloadError -Value $child -Depth ($Depth + 1) -CheckDepth:$CheckDepth
         if ($failure) { return $failure }
     }
 }
 
 function Test-XdrSentinelRecordDepth {
-    param ($Value, [int]$Depth)
+    param ($Value, [int]$Depth, [object[]]$Path, $Deferred)
 
     if ($null -eq $Value) { return $true }
+    $type = $Value.GetType()
+    $isDictionary = $Value -is [System.Collections.IDictionary]
+    $isList = $Value -is [System.Collections.IList]
+    $isCustomObject = $type -eq [System.Management.Automation.PSCustomObject]
+    if (($isDictionary -or $isList -or $isCustomObject) -and $Depth -gt 10) { return $false }
 
-    if ($Value -is [System.Collections.IDictionary]) {
-        $children = $Value.get_Values()
-    }
-    elseif ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
-        $children = $Value
-    }
-    else {
-        $type = $Value.GetType()
-        $scalar = $type.IsPrimitive -or $type.IsEnum -or $Value -is [string] -or $Value -is [datetime] -or
-            $Value -is [datetimeoffset] -or $Value -is [timespan] -or $Value -is [decimal] -or $Value -is [guid]
-        if (-not $scalar -and $Depth -gt 10) { return $false }
-        foreach ($property in $Value.PSObject.Properties) {
-            if (-not $property.IsGettable) { continue }
-            # Built-in scalar properties (such as DateTime.Date) are not child records.
-            # Instance members can carry caller data, including an object-valued ETS note.
-            if ($scalar -and ($property.MemberType -eq 'Property' -or -not $property.IsInstance)) { continue }
-            if (-not (Test-XdrSentinelRecordDepth -Value $property.Value -Depth ($Depth + 1))) { return $false }
+    if ($isDictionary) {
+        foreach ($key in $Value.get_Keys()) {
+            if (-not (Test-XdrSentinelRecordDepth -Value $Value[$key] -Depth ($Depth + 1) -Path ($Path + [string]$key) -Deferred $Deferred)) { return $false }
         }
-        return $true
+    }
+    elseif ($isList) {
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            if (-not (Test-XdrSentinelRecordDepth -Value $Value[$i] -Depth ($Depth + 1) -Path ($Path + $i) -Deferred $Deferred)) { return $false }
+        }
+    }
+    elseif (-not $isCustomObject -and -not $type.IsPrimitive -and -not $type.IsEnum -and
+        $Value -isnot [string] -and $Value -isnot [datetime] -and $Value -isnot [decimal]) {
+        # A CLR projection can be either a string (Uri) or an object (IPAddress).
+        # Inspect its actual wire value without reading reflected getters or enumerating again.
+        $Deferred.Add(@{Path=$Path; Depth=$Depth})
     }
 
-    if ($Depth -gt 10) { return $false }
-    foreach ($child in $children) {
-        if (-not (Test-XdrSentinelRecordDepth -Value $child -Depth ($Depth + 1))) { return $false }
+    foreach ($property in $Value.PSObject.Properties) {
+        if (-not $property.IsGettable -or -not $property.IsInstance -or $property.MemberType -eq 'Property') { continue }
+        if ($isDictionary -and $Value.Contains($property.Name)) { continue }
+        if ($Depth -gt 11) { return $false }
+        $propertyPath = $Path + $property.Name
+        if ($property.MemberType -eq 'NoteProperty') {
+            if (-not (Test-XdrSentinelRecordDepth -Value $property.Value -Depth ($Depth + 1) -Path $propertyPath -Deferred $Deferred)) { return $false }
+        }
+        else {
+            # The native serializer owns getter execution, including ScriptProperty and
+            # AliasProperty. It may have side effects or return a new value every time.
+            $Deferred.Add(@{Path=$propertyPath; Depth=$Depth + 1})
+        }
     }
     return $true
 }

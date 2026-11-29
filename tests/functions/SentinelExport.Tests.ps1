@@ -131,17 +131,36 @@
             [object]::ReferenceEquals($passed[1], $records[1]) | Should -BeTrue
         }
 
-        It 'recovers all constituent originals when a legacy collection contains a null record' {
+        It 'keeps a null element in a valid default explicit <kind> and acknowledges its elements once' -ForEach @(
+            @{kind='array'}
+            @{kind='list'}
+        ) {
             $records = @(@{id=1}, $null, @{id=2})
-            $caught = $null
-            try { Export-XdrToSentinel -Data $records -LogType Example -PassThru }
-            catch { $caught = $_ }
-            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
-            $caught.TargetObject.Count | Should -Be 3
-            [object]::ReferenceEquals($caught.TargetObject[0], $records[0]) | Should -BeTrue
-            ($null -eq $caught.TargetObject[1]) | Should -BeTrue
-            [object]::ReferenceEquals($caught.TargetObject[2], $records[2]) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            if ($kind -eq 'list') {
+                $collection = [System.Collections.Generic.List[object]]::new()
+                foreach ($item in $records) { $collection.Add($item) }
+            } else { $collection = $records }
+            $legacy = [System.Collections.Generic.List[object]]::new()
+            $legacy.Add($collection)
+            $expected = '[' + ($legacy | ConvertTo-Json -Depth 10 -Compress) + ']'
+            $passed = @(Export-XdrToSentinel -Data $collection -LogType Example -PassThru)
+            $passed.Count | Should -Be 3
+            [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
+            ($null -eq $passed[1]) | Should -BeTrue
+            [object]::ReferenceEquals($passed[2], $records[2]) | Should -BeTrue
+            $script:received[0] | Should -BeExactly $expected
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'preserves empty default collections and sends zero records with flattening' {
+            $empty = [object[]]@()
+            $group = [System.Collections.Generic.List[object]]::new()
+            $group.Add($empty)
+            $expected = '[' + ($group | ConvertTo-Json -Depth 10 -Compress) + ']'
+            @(Export-XdrToSentinel -Data $empty -LogType Example -PassThru).Count | Should -Be 0
+            @(Export-XdrToSentinel -Data $empty -FlattenInput -LogType Example -PassThru).Count | Should -Be 0
+            $script:received[0] | Should -BeExactly $expected
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         }
 
         It 'retains each original from an unconfirmed legacy collection without acknowledging it' {
@@ -245,6 +264,128 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'checks ETS members on dictionary records at the depth boundary' {
+            $extended = @{id=1} | Add-Member -NotePropertyName Ext -NotePropertyValue 'valid' -PassThru
+            $deep = $extended
+            1..10 | ForEach-Object { $deep = @{child=$deep} }
+            $passed = Export-XdrToSentinel -Data $deep -LogType Example -PassThru
+            [object]::ReferenceEquals($passed, $deep) | Should -BeTrue
+            $script:received[0] | Should -Match '"Ext":"valid"'
+
+            $extended.PSObject.Properties['Ext'].Value = @{marker='too deep'}
+            $caught = $null
+            try { Export-XdrToSentinel -Data $deep -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'validates attached list notes without changing the published grouping of valid values' {
+            $items = [System.Collections.Generic.List[object]]::new()
+            $items.Add(@{id=1})
+            $decorated = Add-Member -InputObject $items -NotePropertyName Label -NotePropertyValue 'good' -PassThru
+            $legacy = [System.Collections.Generic.List[object]]::new()
+            $legacy.Add($decorated)
+            $expected = '[' + ($legacy | ConvertTo-Json -Depth 10 -Compress) + ']'
+            Export-XdrToSentinel -Data $decorated -LogType Example
+            $script:received[0] | Should -BeExactly $expected
+
+            $decorated.PSObject.Properties['Label'].Value = @{marker='too deep'}
+            $record = $decorated
+            1..10 | ForEach-Object { $record = @{child=$record} }
+            $caught = $null
+            try { Export-XdrToSentinel -Data $record -LogType Example }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'preserves ordinary shared subobjects in multiple independent paths' {
+            $shared = [pscustomobject]@{marker='shared'}
+            $record = [ordered]@{first=$shared; second=$shared}
+            $passed = Export-XdrToSentinel -Data $record -LogType Example -PassThru
+            $script:received[0] | Should -BeExactly '[{"first":{"marker":"shared"},"second":{"marker":"shared"}}]'
+            [object]::ReferenceEquals($passed, $record) | Should -BeTrue
+        }
+
+        It 'serializes URI leaves at valid logical depth <levels>' -ForEach @(@{levels=9}, @{levels=10}) {
+            $record = @{u=[uri]'https://example.invalid/path'}
+            1..$levels | ForEach-Object { $record = @{child=$record} }
+            Export-XdrToSentinel -Data $record -LogType Example
+            $script:received[0] | Should -Match '"u":"https://example.invalid/path"'
+        }
+
+        It 'preserves a depth-ten record in a default non-list collection' {
+            $record = @{id='leaf'}
+            1..10 | ForEach-Object { $record = @{child=$record} }
+            $queue = [System.Collections.Queue]::new()
+            $queue.Enqueue($record)
+            $passed = Export-XdrToSentinel -Data $queue -LogType Example -PassThru
+            [object]::ReferenceEquals($passed, $record) | Should -BeTrue
+            $script:received[0] | Should -Match '"id":"leaf"'
+        }
+
+        It 'uses each computed value once when a legacy collection also includes a deep record' {
+            $script:readCount = 0
+            $shallow = [pscustomobject]@{id=1}
+            $shallow | Add-Member ScriptProperty Tick { $script:readCount++; $script:readCount }
+            $deep = @{id='leaf'}
+            1..10 | ForEach-Object { $deep = @{child=$deep} }
+            $passed = Export-XdrToSentinel -Data @($deep,$shallow) -LogType Example -PassThru
+            $script:readCount | Should -Be 1
+            $script:received[0] | Should -Match '"Tick":1'
+            [object]::ReferenceEquals($passed[1], $shallow) | Should -BeTrue
+        }
+
+        It 'uses the actual computed wire value to reject an over-depth getter without rereading it' {
+            $script:readCount = 0
+            $record = [pscustomobject]@{id=1}
+            $record | Add-Member ScriptProperty Detail { $script:readCount++; @{marker='deeper'} }
+            1..10 | ForEach-Object { $record = @{child=$record} }
+            $caught = $null
+            try { Export-XdrToSentinel -Data $record -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $script:readCount | Should -Be 1
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'enumerates an explicitly bound stateful input once to capture and send the same originals' {
+            $script:readCount = 0
+            $records = [object[]]@([pscustomobject]@{id=1}, [pscustomobject]@{id=2})
+            $keep = [System.Func[object,bool]]{param($item) $script:readCount++; return $true}
+            $source = [System.Linq.Enumerable]::Where($records, $keep)
+            $passed = @(Export-XdrToSentinel -Data $source -LogType Example -PassThru)
+            $script:readCount | Should -Be 2
+            $script:received[0] | Should -Be '[[{"id":1},{"id":2}]]'
+            [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
+            [object]::ReferenceEquals($passed[1], $records[1]) | Should -BeTrue
+        }
+
+        It 'stops a <kind> string ETS graph during preparation with the original intact' -ForEach @(
+            @{kind='chain'}
+            @{kind='cycle'}
+        ) {
+            if ($kind -eq 'chain') {
+                $text = 'leaf'
+                1..20 | ForEach-Object { $text = "level$_" | Add-Member -NotePropertyName Next -NotePropertyValue $text -PassThru }
+            }
+            else {
+                $text = 'loop' | Add-Member -NotePropertyName Next -NotePropertyValue $null -PassThru
+                $text.Next = $text
+            }
+            $record = @{chain=$text}
+            $caught = $null
+            try { Export-XdrToSentinel -Data $record -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 

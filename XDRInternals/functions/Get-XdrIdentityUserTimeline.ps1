@@ -701,6 +701,10 @@
                     $chunkAttempt++
                     $chunkEvents = [System.Collections.Generic.List[object]]::new()
                     $currentToUnix = $toUnix
+                    $requestPageSize = $pageSize
+                    $probeSecond = $null
+                    $pendingPage = $null
+                    $minimumReplayRows = 0
                     $progressFile = Join-Path $tempPath "progress_$chunkIndex.txt"
                     $lastProgressWriteUtc = [datetime]::MinValue
 
@@ -711,8 +715,8 @@
                         do {
                             # Build request body
                             $requestBody = @{
-                                count           = $pageSize
-                                skip            = 0
+                                count           = if ($null -ne $probeSecond) { 1 } else { $requestPageSize }
+                                skip            = if ($null -ne $probeSecond) { $requestPageSize } else { 0 }
                                 userIdentifiers = $userIds
                                 filters         = @{
                                     Timeframe = @{
@@ -789,12 +793,15 @@
                             [int]$pageCount = 0
                             if (($response.count -isnot [int] -and $response.count -isnot [long] -and $response.count -isnot [string]) -or
                                 -not [int]::TryParse([string]$response.count, [ref]$pageCount) -or
-                                $pageCount -ne $responseData.Count -or $pageCount -gt $pageSize -or
+                                $pageCount -ne $responseData.Count -or $pageCount -gt $requestBody.count -or
                                 ($null -ne $responseData -and $responseData -isnot [array]) -or
                                 $hasErrors) {
                                 throw "Chunk $chunkIndex : Identity timeline page was incomplete."
                             }
-                            if ($responseData.Count -eq 0) {
+                            if ($null -eq $probeSecond -and $pageCount -lt $minimumReplayRows) {
+                                throw "Chunk $chunkIndex : Timeline replay returned fewer rows than were already observed at its boundary."
+                            }
+                            if ($responseData.Count -eq 0 -and $null -eq $probeSecond) {
                                 break
                             }
 
@@ -804,6 +811,7 @@
                             $pageOldestTimestamp = $null
                             $pageNewestUnixSecond = $null
                             $pageOldestUnixSecond = $null
+                            $oldestSecondRows = 0
                             $pageEvents = [System.Collections.Generic.List[object]]::new()
                             foreach ($timelineEvent in $responseData) {
                                 if (-not $timelineEvent.PSObject.Properties['Timestamp'] -or
@@ -812,6 +820,11 @@
                                 }
                                 $value = $timelineEvent.Timestamp
                                 if ($value -is [datetime]) {
+                                    if ($value.Kind -eq [DateTimeKind]::Unspecified) {
+                                        # Offsetless source timestamps are UTC, as on the textual API path.
+                                        $value = [datetime]::SpecifyKind($value, [DateTimeKind]::Utc)
+                                        $timelineEvent.Timestamp = $value
+                                    }
                                     $eventTimestamp = $value.ToUniversalTime()
                                 } elseif ($value -is [datetimeoffset]) {
                                     $eventTimestamp = $value.UtcDateTime
@@ -838,7 +851,9 @@
                                     $pageNewestUnixSecond = $eventUnixSecond
                                 }
                                 $pageOldestTimestamp = $eventTimestamp
+                                if ($pageOldestUnixSecond -ne $eventUnixSecond) { $oldestSecondRows = 0 }
                                 $pageOldestUnixSecond = $eventUnixSecond
+                                $oldestSecondRows++
 
                                 # Padding rows still determine raw ordering and pagination,
                                 # but only the exact logical half-open interval is returned.
@@ -855,9 +870,35 @@
                             # Equal timestamps have no stable secondary ordering at the service.
                             # Defer the entire oldest API second on a full page and replay it
                             # from offset zero; every older request then owns disjoint seconds.
-                            $pageIsFull = $responseData.Count -eq $pageSize
+                            if ($null -ne $probeSecond) {
+                                # Offset is used only as an existence check at the API limit. Never
+                                # assemble a tied second from multiple, independently ordered pages.
+                                if ($null -ne $pageNewestUnixSecond -and $pageNewestUnixSecond -gt $probeSecond) {
+                                    throw "Chunk $chunkIndex : Timeline order changed while checking the tied timestamp second."
+                                }
+                                if ($null -ne $pageNewestUnixSecond -and $pageNewestUnixSecond -eq $probeSecond) {
+                                    throw "Chunk $chunkIndex : UnpageableBoundary - more than 1000 rows occupy one API timestamp second."
+                                }
+                                foreach ($pageEvent in $pendingPage) { $chunkEvents.Add($pageEvent.Event) }
+                                if ($responseData.Count -eq 0 -or $probeSecond -le $fromUnix) { break }
+                                $currentToUnix = $probeSecond
+                                $probeSecond = $null
+                                $pendingPage = $null
+                                $minimumReplayRows = 0
+                                $requestPageSize = $pageSize
+                                continue
+                            }
+
+                            $pageIsFull = $responseData.Count -eq $requestPageSize
                             if ($pageIsFull -and $pageNewestUnixSecond -eq $pageOldestUnixSecond) {
-                                throw "Chunk $chunkIndex : UnpageableBoundary - one API timestamp second filled a complete $pageSize-row page at $($pageOldestTimestamp.ToString('o'))"
+                                if ($requestPageSize -lt 1000) {
+                                    $minimumReplayRows = $pageCount
+                                    $requestPageSize = [Math]::Min(1000, 2 * $requestPageSize)
+                                } else {
+                                    $probeSecond = $pageOldestUnixSecond
+                                    $pendingPage = $pageEvents
+                                }
+                                continue
                             }
                             foreach ($pageEvent in $pageEvents) {
                                 if (-not $pageIsFull -or $pageEvent.UnixSecond -gt $pageOldestUnixSecond) {
@@ -873,6 +914,8 @@
                                 throw "Chunk $chunkIndex : UnpageableBoundary - cannot advance beyond timestamp $($pageOldestTimestamp.ToString('o'))"
                             }
                             $currentToUnix = $nextToUnix
+                            $minimumReplayRows = [Math]::Min($pageSize, $oldestSecondRows)
+                            $requestPageSize = $pageSize
                         } while ($true)
 
                         $chunkStopwatch.Stop()
@@ -1212,32 +1255,31 @@
             $addDedupedEvent = {
                 param([PSObject]$eventObject)
 
-                $eventTimestampUtc = $null
-
-                if ($eventObject.PSObject.Properties['Timestamp'] -and $null -ne $eventObject.Timestamp -and -not [string]::IsNullOrWhiteSpace([string]$eventObject.Timestamp)) {
-                    try {
-                        $eventTimestampUtc = ([datetime]$eventObject.Timestamp).ToUniversalTime()
-                    } catch {
-                        $mergeCounters['TimestampParseErrors']++
-                        return
+                $timestampValue = $null
+                foreach ($field in 'Timestamp','ActionTimeIsoString','TimeGenerated') {
+                    if (-not [string]::IsNullOrWhiteSpace([string]$eventObject.$field)) {
+                        $timestampValue = $eventObject.$field
+                        break
                     }
-                } elseif ($eventObject.PSObject.Properties['ActionTimeIsoString'] -and -not [string]::IsNullOrWhiteSpace([string]$eventObject.ActionTimeIsoString)) {
-                    try {
-                        $eventTimestampUtc = ([datetime]$eventObject.ActionTimeIsoString).ToUniversalTime()
-                    } catch {
-                        $mergeCounters['TimestampParseErrors']++
-                        return
-                    }
-                } elseif ($eventObject.PSObject.Properties['TimeGenerated'] -and -not [string]::IsNullOrWhiteSpace([string]$eventObject.TimeGenerated)) {
-                    try {
-                        $eventTimestampUtc = ([datetime]$eventObject.TimeGenerated).ToUniversalTime()
-                    } catch {
-                        $mergeCounters['TimestampParseErrors']++
-                        return
-                    }
-                } else {
+                }
+                if ($null -eq $timestampValue) {
                     $mergeCounters['MissingTimestamp']++
                     return
+                }
+                if ($timestampValue -is [datetime]) {
+                    $eventTimestampUtc = if ($timestampValue.Kind -eq [DateTimeKind]::Unspecified) {
+                        [datetime]::SpecifyKind($timestampValue, [DateTimeKind]::Utc)
+                    } else { $timestampValue.ToUniversalTime() }
+                } elseif ($timestampValue -is [datetimeoffset]) {
+                    $eventTimestampUtc = $timestampValue.UtcDateTime
+                } else {
+                    $parsed = [datetimeoffset]::MinValue
+                    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+                    if (-not [datetimeoffset]::TryParse([string]$timestampValue, [cultureinfo]::InvariantCulture, $styles, [ref]$parsed)) {
+                        $mergeCounters['TimestampParseErrors']++
+                        return
+                    }
+                    $eventTimestampUtc = $parsed.UtcDateTime
                 }
 
                 if ($eventTimestampUtc -lt $fromUtcInclusive -or $eventTimestampUtc -ge $toUtcExclusive) {

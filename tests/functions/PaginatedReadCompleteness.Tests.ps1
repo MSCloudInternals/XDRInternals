@@ -165,8 +165,9 @@ Describe 'Timeline page failure propagation' {
             'populatedObjectErrors' { '$response = [pscustomobject]@{data=@();count=0;errors=[pscustomobject]@{code="failure"}}' }
             'invalidScalarErrors'   { '$response = [pscustomobject]@{data=@();count=0;errors=7}' }
             'dense' {
-                # Exercise a full page at one indivisible second without 9,000 fixture requests.
-                '$maxSkip = 0; $events = @(if ($currentToUnix -ge 1767227400) { [pscustomobject]@{Timestamp="2026-01-01T00:30:00Z"; Id="fixture"} }); $response = [pscustomobject]@{data=$events; count=$events.Count; errors=$null}'
+                # The old offset paginator uses a smaller fixture cap; the candidate
+                # sees a genuine 1,001-row second even with maximum-sized lookahead.
+                '$maxSkip = 0; $available = [Math]::Min($requestBody.count, 1001 - $requestBody.skip); $events = @(if ($currentToUnix -ge 1767227400) { for ($i = 0; $i -lt $available; $i++) { [pscustomobject]@{Timestamp="2026-01-01T00:30:00Z"; Id="fixture-$i"} } }); $response = [pscustomobject]@{data=$events; count=$events.Count; errors=$null}'
             }
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }

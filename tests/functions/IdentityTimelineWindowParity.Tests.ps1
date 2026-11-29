@@ -22,7 +22,7 @@
             $fixture = Get-Content -LiteralPath '__FIXTURE_FILE__' -Raw | ConvertFrom-Json
             if ($null -ne $fixture.LegacyMaxSkip) {
                 # Shorten the historical 9,000-row rollover only for this control fixture.
-                Set-Variable -Scope 1 -Name maxSkip -Value $fixture.LegacyMaxSkip
+                $maxSkip = $fixture.LegacyMaxSkip
             }
             if ($fixture.TimestampMode) {
                 foreach ($item in $fixture.Events) {
@@ -33,22 +33,28 @@
                         'Utc' { $instant.UtcDateTime }
                         'Local' { $instant.LocalDateTime }
                         'Text' { $wire }
+                        'Unspecified' { [datetime]::SpecifyKind($instant.UtcDateTime, [DateTimeKind]::Unspecified) }
+                        'TextNoOffset' { $instant.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffffff') }
                     }
                 }
             }
             $descendingTie = (($query.skip / $query.count + $bounds[0]) % 2 -ne 0)
             $sorted = @($fixture.Events | Where-Object {
-                $timestamp = ([datetime]$_.Timestamp).ToUniversalTime()
+                # Select by original UTC wire instant independently of how the runtime represents it.
+                $timestamp = if ($fixture.TimestampMode) {
+                    ([datetimeoffset]::Parse($_.Wire.Substring(4), [cultureinfo]::InvariantCulture)).UtcDateTime
+                } else { ([datetime]$_.Timestamp).ToUniversalTime() }
                 $timestamp -gt $start -and $timestamp -lt $end
             } | Sort-Object -Property @{Expression={ ([datetime]$_.Timestamp).Ticks };Descending=$true},
                 @{Expression={ $_.RowNumber };Descending=$descendingTie})
             $data = @($sorted | Select-Object -Skip $query.skip -First $query.count)
+            if ($fixture.ShrinkOnReplay -and $query.count -gt 1) { $data = @() }
             if ($fixture.TypedTimestamps) { foreach ($item in $data) { $item.Timestamp = [datetime]$item.Timestamp } }
             [pscustomobject]@{count=$data.Count;data=$data;errors=$null}
         }
         $line = '$response = Invoke-RestMethod -Uri $Uri -Method POST -ContentType "application/json" -Body $bodyJson -WebSession $webSession -Headers $headerInfo -TimeoutSec $requestTimeout -ErrorAction Stop'
         $script:originalDefinition.Contains($line) | Should -BeTrue
-        $source = $script:originalDefinition.Replace($line, '$response = & {' + $transport.ToString().Replace('__FIXTURE_FILE__', $script:fixtureFile.Replace("'", "''")) + '}')
+        $source = $script:originalDefinition.Replace($line, '$response = . {' + $transport.ToString().Replace('__FIXTURE_FILE__', $script:fixtureFile.Replace("'", "''")) + '}')
         InModuleScope XDRInternals -Parameters @{Source=$source} {
             param($Source)
             Set-Item Function:script:Get-XdrIdentityUserTimeline ([scriptblock]::Create($Source))
@@ -96,6 +102,31 @@
         @($result.Name) | Should -Be @(12..1 | ForEach-Object { [string]$_ })
     }
 
+    It 'proves the complete tied second for PageSize=<Size> and <Count> rows' -ForEach @(
+        @{Size=1;Count=1}, @{Size=1;Count=4}, @{Size=250;Count=251}, @{Size=250;Count=1000},
+        @{Size=1000;Count=1000}, @{Size=1000;Count=1000;NoOlder=$true}, @{Size=250;Count=1001}
+    ) {
+        $at = $script:epoch.AddSeconds(2)
+        $events = @(foreach ($i in 1..$Count) {
+            [pscustomobject]@{Timestamp=$at;RowNumber=$i;Name="tie-$i"}
+        })
+        # An older row proves both page ordering and continued progress below the tied second.
+        if (-not $NoOlder) { $events += [pscustomobject]@{Timestamp=$script:epoch.AddSeconds(1);RowNumber=0;Name='older'} }
+        @{Events=$events} | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        if ($Count -gt 1000) {
+            { & $script:readWindow 0 3 $Size } | Should -Throw '*failed*'
+        } else {
+            $result = @(& $script:readWindow 0 3 $Size)
+            @($result.Name | Sort-Object) | Should -Be @($events.Name | Sort-Object)
+        }
+    }
+
+    It 'rejects a lookahead replay that loses the already observed tied rows' {
+        $events = @([pscustomobject]@{Timestamp=$script:epoch.AddSeconds(1);Name='observed'})
+        @{Events=$events;ShrinkOnReplay=$true} | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        { & $script:readWindow 0 3 1 } | Should -Throw '*failed*'
+    }
+
     It 'preserves distinct identifiers and payloads while coalescing volatile representations' {
         $at = $script:epoch.AddSeconds(1)
         $events = @(
@@ -115,7 +146,8 @@
 
     It 'owns exact half-second boundaries for <Mode> timestamps originating with <Suffix>' -ForEach @(
         @{Mode='Utc';Suffix='Z'}, @{Mode='Local';Suffix='+09:00'},
-        @{Mode='Text';Suffix='Z'}, @{Mode='Text';Suffix='+09:00'}
+        @{Mode='Text';Suffix='Z'}, @{Mode='Text';Suffix='+09:00'},
+        @{Mode='Unspecified';Suffix='Z'}, @{Mode='TextNoOffset';Suffix='Z'}
     ) {
         $points = @(4999999L,5000000L,5000001L,7500000L)
         $events = @(foreach ($ticks in $points) {

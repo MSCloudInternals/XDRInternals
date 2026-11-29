@@ -32,6 +32,7 @@
                     $item.Timestamp = switch ($fixture.TimestampMode) {
                         'Utc' { $instant.UtcDateTime }
                         'Local' { $instant.LocalDateTime }
+                        'Offset' { $instant }
                         'Text' { $wire }
                         'Unspecified' { [datetime]::SpecifyKind($instant.UtcDateTime, [DateTimeKind]::Unspecified) }
                         'TextNoOffset' { $instant.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffffff') }
@@ -45,7 +46,7 @@
                     ([datetimeoffset]::Parse($_.Wire.Substring(4), [cultureinfo]::InvariantCulture)).UtcDateTime
                 } else { ([datetime]$_.Timestamp).ToUniversalTime() }
                 $timestamp -gt $start -and $timestamp -lt $end
-            } | Sort-Object -Property @{Expression={ ([datetime]$_.Timestamp).Ticks };Descending=$true},
+            } | Sort-Object -Property @{Expression={ if ($fixture.TimestampMode) { ([datetimeoffset]::Parse($_.Wire.Substring(4), [cultureinfo]::InvariantCulture)).UtcTicks } else { ([datetime]$_.Timestamp).Ticks } };Descending=$true},
                 @{Expression={ $_.RowNumber };Descending=$descendingTie})
             $data = @($sorted | Select-Object -Skip $query.skip -First $query.count)
             if ($fixture.ShrinkOnReplay -and $query.count -gt 1) { $data = @() }
@@ -61,11 +62,12 @@
         }
         $script:epoch = [datetimeoffset]::FromUnixTimeSeconds(1767225600).UtcDateTime
         $script:readWindow = {
-            param([double]$Start, [double]$End, [int]$PageSize)
+            param([double]$Start, [double]$End, [int]$PageSize, [string]$ExportPath)
             $params = @{
                 Upn='fixture@example.invalid';FromDate=$script:epoch.AddTicks([long]($Start * [timespan]::TicksPerSecond));ToDate=$script:epoch.AddTicks([long]($End * [timespan]::TicksPerSecond))
                 PageSize=$PageSize;MaxRetries=1;OutputPath=$TestDrive;ErrorAction='Stop'
             }
+            if ($ExportPath) { $params.ExportPath = $ExportPath }
             & (Get-Module XDRInternals) { param($p) Get-XdrIdentityUserTimeline @p } $params 6>$null
         }
     }
@@ -145,7 +147,7 @@
     }
 
     It 'owns exact half-second boundaries for <Mode> timestamps originating with <Suffix>' -ForEach @(
-        @{Mode='Utc';Suffix='Z'}, @{Mode='Local';Suffix='+09:00'},
+        @{Mode='Utc';Suffix='Z'}, @{Mode='Local';Suffix='+09:00'}, @{Mode='Offset';Suffix='+09:00'},
         @{Mode='Text';Suffix='Z'}, @{Mode='Text';Suffix='+09:00'},
         @{Mode='Unspecified';Suffix='Z'}, @{Mode='TextNoOffset';Suffix='Z'}
     ) {
@@ -159,9 +161,24 @@
         })
         @{Events=$events;TimestampMode=$Mode} | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
         $before = @(& $script:readWindow 0.4999999 0.5 10)
-        $after = @(& $script:readWindow 0.5 0.75 10)
+        $exportFile = Join-Path $TestDrive 'precise-events.json'
+        $after = @(& $script:readWindow 0.5 0.75 10 $exportFile)
         @($before.Name) | Should -Be @('4999999')
         @($after.Name) | Should -Be @('5000001','5000000')
+        $onDisk = @(Get-Content -LiteralPath $exportFile -Raw | ConvertFrom-Json)
+        $onDisk.Count | Should -Be 2
+        foreach ($row in @($before + $after + $onDisk)) {
+            $stamp = $row.Timestamp
+            $utc = if ($stamp -is [datetime]) {
+                if ($stamp.Kind -eq [DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($stamp, 'Utc') } else { $stamp.ToUniversalTime() }
+            } else {
+                [datetimeoffset]::Parse($stamp, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal).UtcDateTime
+            }
+            ($utc.Ticks - $script:epoch.Ticks) | Should -Be ([long]$row.Name)
+        }
+        if ($Mode -in 'Utc', 'Local', 'Unspecified', 'Offset') {
+            foreach ($row in @($before + $after)) { $row.Timestamp | Should -BeOfType ([datetime]) }
+        }
     }
 
     It 'preserves integer and fractional half-open boundaries and typed subsecond timestamps' {

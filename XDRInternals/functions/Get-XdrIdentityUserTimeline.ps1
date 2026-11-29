@@ -53,7 +53,7 @@
         If no user identifier is supplied, returns global event types for the selected time range.
 
     .PARAMETER PageSize
-        The number of events to return per page. Defaults to 1000.
+        The initial number of events to request per page. Defaults to 1000. A full page in one timestamp second is replayed with a larger page, up to 1000, to verify completeness.
 
     .PARAMETER IncludeSentinelEvents
         Include Microsoft Sentinel UEBA anomaly events in the timeline results.
@@ -925,13 +925,29 @@
                         $fileName = "chunk_{0:D4}_{1:yyyyMMdd}_{2:yyyyMMdd}.json" -f $chunkIndex, $chunkFromDate, $chunkToDate
                         $filePath = Join-Path $tempPath $fileName
 
-                        $jsonContent = @{
+                        $chunkData = @{
                             ChunkIndex = $chunkIndex
                             FromDate   = $chunkFromDate.ToString('o')
                             ToDate     = $chunkToDate.ToString('o')
                             EventCount = $chunkEvents.Count
                             Events     = $chunkEvents
-                        } | ConvertTo-Json -Depth 10 -Compress
+                        }
+                        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                            # Desktop JSON stores DateTime as milliseconds and expands DateTimeOffset as an object.
+                            # Keep exact instants in the file and record which event properties were typed.
+                            $typedRows = [Collections.Generic.List[int]]::new()
+                            for ($i = 0; $i -lt $chunkEvents.Count; $i++) {
+                                $stamp = $chunkEvents[$i].Timestamp
+                                if ($stamp -is [datetimeoffset] -or
+                                    ($stamp -is [datetime] -and $stamp.Ticks % [timespan]::TicksPerMillisecond -ne 0)) {
+                                    $instant = if ($stamp -is [datetimeoffset]) { $stamp.UtcDateTime } else { $stamp.ToUniversalTime() }
+                                    $chunkEvents[$i].Timestamp = $instant.ToString('o', [cultureinfo]::InvariantCulture)
+                                    $typedRows.Add($i)
+                                }
+                            }
+                            if ($typedRows.Count) { $chunkData.TypedTimestampRows = $typedRows }
+                        }
+                        $jsonContent = $chunkData | ConvertTo-Json -Depth 10 -Compress
 
                         $jsonContent | Out-File -FilePath $filePath -Encoding utf8 -ErrorAction Stop
                         $chunkSuccess = $true
@@ -1317,8 +1333,12 @@
                 }
             }
 
+            $typedTimestampEvents = [Collections.Generic.List[object]]::new()
             foreach ($file in $chunkFiles) {
                 $chunkData = Get-Content -Path $file.FullName -Raw | ConvertFrom-Json
+                foreach ($rowIndex in $chunkData.TypedTimestampRows) {
+                    $typedTimestampEvents.Add($chunkData.Events[$rowIndex])
+                }
                 if ($null -ne $chunkData.Events -and $chunkData.Events.Count -gt 0) {
                     foreach ($timelineEvent in $chunkData.Events) {
                         $timelineEvent.PSObject.TypeNames.Insert(0, 'XdrIdentityUserTimelineEvent')
@@ -1424,6 +1444,12 @@
                 Write-Information "Temporary files preserved in: $runTempPath" -InformationAction Continue
             }
 
+            # Finish JSON export before restoring the Desktop pipeline's native timestamp type.
+            foreach ($eventObject in $typedTimestampEvents) {
+                if ($eventObject.Timestamp -is [string]) {
+                    $eventObject.Timestamp = [datetimeoffset]::Parse($eventObject.Timestamp, [cultureinfo]::InvariantCulture).UtcDateTime
+                }
+            }
             return $sortedEvents
 
         } catch {

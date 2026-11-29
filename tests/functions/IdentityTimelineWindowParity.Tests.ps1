@@ -165,7 +165,7 @@
         $after = @(& $script:readWindow 0.5 0.75 10 $exportFile)
         @($before.Name) | Should -Be @('4999999')
         @($after.Name) | Should -Be @('5000001','5000000')
-        $onDisk = @(Get-Content -LiteralPath $exportFile -Raw | ConvertFrom-Json)
+        $onDisk = Get-Content -LiteralPath $exportFile -Raw | ConvertFrom-Json
         $onDisk.Count | Should -Be 2
         foreach ($row in @($before + $after + $onDisk)) {
             $stamp = $row.Timestamp

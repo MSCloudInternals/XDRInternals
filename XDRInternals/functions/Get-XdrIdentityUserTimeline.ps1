@@ -271,7 +271,6 @@
         $UnixEpoch = [datetime]'1970-01-01'
         $StallTimeoutSeconds = 120           # Stall detection: no progress for this duration kills the job
         $RecentProgressSeconds = 30          # Progress files updated within this window reset stall timer
-        $IdentityMaxSkip = 9000            # Identity API skip values above 9000 are rejected
 
         # Build headers required for MDI identity APIs
         $mdiHeaders = Get-XdrIdentityHeaders
@@ -569,7 +568,6 @@
             RetryDelaySeconds = $RetryDelaySeconds
             EventType         = if ($PSBoundParameters.ContainsKey('EventType')) { $EventType } else { $null }
             RequestTimeoutSec = $RequestTimeoutSeconds
-            MaxSkip           = $IdentityMaxSkip
         }
 
         # Generate date chunks.
@@ -675,15 +673,23 @@
                 }
 
                 # Convert dates to Unix timestamps (seconds)
-                $unixEpoch = [datetime]'1970-01-01'
-                $fromUnix = [int]($chunkFromDate.ToUniversalTime() - $unixEpoch).TotalSeconds
-                $toUnix = [int]($chunkToDate.ToUniversalTime() - $unixEpoch).TotalSeconds
+                # The identity API treats both Unix-second bounds as exclusive. Expand
+                # the lower bound by one second so the logical interval remains
+                # [chunkFromDate, chunkToDate), including subsecond caller ranges.
+                $chunkFromUtc = $chunkFromDate.ToUniversalTime()
+                $chunkToUtc = $chunkToDate.ToUniversalTime()
+                $fromOffset = [datetimeoffset]::new($chunkFromUtc)
+                $toOffset = [datetimeoffset]::new($chunkToUtc)
+                $fromUnix = $fromOffset.ToUnixTimeSeconds()
+                if (($chunkFromUtc.Ticks % [timespan]::TicksPerSecond) -ne 0) { $fromUnix++ }
+                $fromUnix--
+                $toUnix = $toOffset.ToUnixTimeSeconds()
+                if (($chunkToUtc.Ticks % [timespan]::TicksPerSecond) -ne 0) { $toUnix++ }
 
                 $Uri = "$baseUrl/apiproxy/mdi/identity/userapiservice/timeline/mtp"
                 $maxRetries = $baseParams.MaxRetries
                 $baseDelay = $baseParams.RetryDelaySeconds
                 $requestTimeout = $baseParams.RequestTimeoutSec
-                $maxSkip = $baseParams.MaxSkip
                 $pageSize = $baseParams.PageSize
 
                 # Chunk-level retry loop
@@ -694,23 +700,19 @@
                 while (-not $chunkSuccess -and $chunkAttempt -lt $maxRetries) {
                     $chunkAttempt++
                     $chunkEvents = [System.Collections.Generic.List[object]]::new()
-                    $skip = 0
                     $currentToUnix = $toUnix
-                    $previousBoundaryTimestamp = $null
                     $progressFile = Join-Path $tempPath "progress_$chunkIndex.txt"
                     $lastProgressWriteUtc = [datetime]::MinValue
 
                     try {
                         $chunkStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
                         $pagesRetrieved = 0
-                        $boundaryTimestamp = $null
-                        $boundaryCount = 0
 
                         do {
                             # Build request body
                             $requestBody = @{
                                 count           = $pageSize
-                                skip            = $skip
+                                skip            = 0
                                 userIdentifiers = $userIds
                                 filters         = @{
                                     Timeframe = @{
@@ -787,7 +789,7 @@
                             [int]$pageCount = 0
                             if (($response.count -isnot [int] -and $response.count -isnot [long] -and $response.count -isnot [string]) -or
                                 -not [int]::TryParse([string]$response.count, [ref]$pageCount) -or
-                                $pageCount -ne $responseData.Count -or
+                                $pageCount -ne $responseData.Count -or $pageCount -gt $pageSize -or
                                 ($null -ne $responseData -and $responseData -isnot [array]) -or
                                 $hasErrors) {
                                 throw "Chunk $chunkIndex : Identity timeline page was incomplete."
@@ -796,52 +798,81 @@
                                 break
                             }
 
+                            $requestFromDate = [datetimeoffset]::FromUnixTimeSeconds($fromUnix).UtcDateTime
+                            $requestToDate = [datetimeoffset]::FromUnixTimeSeconds($currentToUnix).UtcDateTime
+                            $previousTimestamp = $null
+                            $pageOldestTimestamp = $null
+                            $pageNewestUnixSecond = $null
+                            $pageOldestUnixSecond = $null
+                            $pageEvents = [System.Collections.Generic.List[object]]::new()
                             foreach ($timelineEvent in $responseData) {
-                                $chunkEvents.Add($timelineEvent)
-
-                                # Track the oldest timestamp and count events at that boundary.
-                                if ($timelineEvent.PSObject.Properties['Timestamp'] -and $timelineEvent.Timestamp) {
-                                    try {
-                                        $eventTimestamp = [datetime]::Parse($timelineEvent.Timestamp).ToUniversalTime()
-                                        if ($null -eq $boundaryTimestamp -or $eventTimestamp -lt $boundaryTimestamp) {
-                                            $boundaryTimestamp = $eventTimestamp
-                                            $boundaryCount = 1
-                                        } elseif ($eventTimestamp -eq $boundaryTimestamp) {
-                                            $boundaryCount++
-                                        }
-                                    } catch {
-                                        Write-Verbose "Ignoring timestamp parse errors for boundary tracking."
+                                if (-not $timelineEvent.PSObject.Properties['Timestamp'] -or
+                                    [string]::IsNullOrWhiteSpace([string]$timelineEvent.Timestamp)) {
+                                    throw "Chunk $chunkIndex : Timeline event did not contain a Timestamp"
+                                }
+                                $value = $timelineEvent.Timestamp
+                                if ($value -is [datetime]) {
+                                    $eventTimestamp = $value.ToUniversalTime()
+                                } elseif ($value -is [datetimeoffset]) {
+                                    $eventTimestamp = $value.UtcDateTime
+                                } else {
+                                    $parsedTimestamp = [datetimeoffset]::MinValue
+                                    $parseStyles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+                                    if (-not [datetimeoffset]::TryParse([string]$value, [cultureinfo]::InvariantCulture, $parseStyles, [ref]$parsedTimestamp)) {
+                                        throw "Chunk $chunkIndex : Timeline event Timestamp could not be parsed"
                                     }
+                                    $eventTimestamp = $parsedTimestamp.UtcDateTime
+                                }
+                                # The portal may echo its exact lower bound. Accept that echo only
+                                # as padding below the logical interval; retain every raw paging check.
+                                if ($eventTimestamp -lt $requestFromDate -or $eventTimestamp -ge $requestToDate -or
+                                    ($eventTimestamp -eq $requestFromDate -and $eventTimestamp -ge $chunkFromUtc)) {
+                                    throw "Chunk $chunkIndex : Timeline event fell outside the API's exclusive interval"
+                                }
+                                if ($null -ne $previousTimestamp -and $eventTimestamp -gt $previousTimestamp) {
+                                    throw "Chunk $chunkIndex : Timeline response was not in descending timestamp order"
+                                }
+                                $previousTimestamp = $eventTimestamp
+                                $eventUnixSecond = [datetimeoffset]::new($eventTimestamp).ToUnixTimeSeconds()
+                                if ($null -eq $pageNewestUnixSecond) {
+                                    $pageNewestUnixSecond = $eventUnixSecond
+                                }
+                                $pageOldestTimestamp = $eventTimestamp
+                                $pageOldestUnixSecond = $eventUnixSecond
+
+                                # Padding rows still determine raw ordering and pagination,
+                                # but only the exact logical half-open interval is returned.
+                                if ($eventTimestamp -lt $chunkFromUtc -or $eventTimestamp -ge $chunkToUtc) {
+                                    continue
+                                }
+
+                                $pageEvents.Add([PSCustomObject]@{
+                                        Event = $timelineEvent
+                                        UnixSecond = $eventUnixSecond
+                                    })
+                            }
+
+                            # Equal timestamps have no stable secondary ordering at the service.
+                            # Defer the entire oldest API second on a full page and replay it
+                            # from offset zero; every older request then owns disjoint seconds.
+                            $pageIsFull = $responseData.Count -eq $pageSize
+                            if ($pageIsFull -and $pageNewestUnixSecond -eq $pageOldestUnixSecond) {
+                                throw "Chunk $chunkIndex : UnpageableBoundary - one API timestamp second filled a complete $pageSize-row page at $($pageOldestTimestamp.ToString('o'))"
+                            }
+                            foreach ($pageEvent in $pageEvents) {
+                                if (-not $pageIsFull -or $pageEvent.UnixSecond -gt $pageOldestUnixSecond) {
+                                    $chunkEvents.Add($pageEvent.Event)
                                 }
                             }
 
-                            if ($responseData.Count -lt $pageSize) {
+                            if (-not $pageIsFull) {
                                 break
                             }
-
-                            $nextSkip = $skip + $responseData.Count
-                            if ($nextSkip -gt $maxSkip) {
-                                if ($null -eq $boundaryTimestamp) {
-                                    throw "Chunk $chunkIndex : Hit skip limit but no boundary timestamp was available"
-                                }
-
-                                if ($null -ne $previousBoundaryTimestamp -and $boundaryTimestamp -eq $previousBoundaryTimestamp) {
-                                    throw "Chunk $chunkIndex : Timeline cannot be completely retrieved at timestamp $($boundaryTimestamp.ToString('o')) within the API pagination limit."
-                                }
-                                # Remove the incomplete boundary second and restart at that boundary.
-                                if ($boundaryCount -gt 0 -and $boundaryCount -le $chunkEvents.Count) {
-                                    $chunkEvents.RemoveRange($chunkEvents.Count - $boundaryCount, $boundaryCount)
-                                }
-
-                                $previousBoundaryTimestamp = $boundaryTimestamp
-                                $currentToUnix = [int]($boundaryTimestamp.AddSeconds(1) - $unixEpoch).TotalSeconds
-                                $skip = 0
-                                $boundaryTimestamp = $null
-                                $boundaryCount = 0
-                                continue
+                            $nextToUnix = $pageOldestUnixSecond + 1L
+                            if ($nextToUnix -ge $currentToUnix) {
+                                throw "Chunk $chunkIndex : UnpageableBoundary - cannot advance beyond timestamp $($pageOldestTimestamp.ToString('o'))"
                             }
-
-                            $skip = $nextSkip
+                            $currentToUnix = $nextToUnix
                         } while ($true)
 
                         $chunkStopwatch.Stop()
@@ -1151,6 +1182,33 @@
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
             $chunkFiles = $successfulResults | ForEach-Object { Get-Item -LiteralPath $_.FilePath -ErrorAction Stop } | Sort-Object Name
 
+            $canonicalizePayload = {
+                param($Value)
+
+                if ($Value -is [System.Collections.IDictionary]) {
+                    $ordered = [ordered]@{}
+                    foreach ($name in @($Value.Keys | Sort-Object)) {
+                        $ordered[[string]$name] = & $canonicalizePayload $Value[$name]
+                    }
+                    return $ordered
+                }
+                if ($Value -is [System.Management.Automation.PSCustomObject]) {
+                    $ordered = [ordered]@{}
+                    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
+                        $ordered[$property.Name] = & $canonicalizePayload $property.Value
+                    }
+                    return $ordered
+                }
+                if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+                    $items = [System.Collections.Generic.List[object]]::new()
+                    foreach ($item in $Value) {
+                        $items.Add((& $canonicalizePayload $item))
+                    }
+                    return ,$items.ToArray()
+                }
+                return $Value
+            }
+
             $addDedupedEvent = {
                 param([PSObject]$eventObject)
 
@@ -1187,17 +1245,23 @@
                     return
                 }
 
-                $unstableProperties = @('Id', 'RowNumber', 'EventId', 'ReportId')
+                # Id, RowNumber and Description can be regenerated when a page is replayed.
+                # Retain EventId, ReportId and the remaining payload to distinguish real rows.
                 $stablePayload = [ordered]@{}
                 foreach ($property in ($eventObject.PSObject.Properties | Sort-Object Name)) {
-                    if ($unstableProperties -notcontains $property.Name) {
-                        $stablePayload[$property.Name] = $property.Value
+                    if ($property.Name -notin @('Id', 'RowNumber', 'Description')) {
+                        $stablePayload[$property.Name] = & $canonicalizePayload $property.Value
                     }
                 }
-
                 $stableJson = $stablePayload | ConvertTo-Json -Depth 20 -Compress
                 $stableHashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stableJson))
-                $stableKey = [System.BitConverter]::ToString($stableHashBytes).Replace('-', '')
+                $idPrefix = if ($eventObject.PSObject.Properties['EventId'] -and
+                    -not [string]::IsNullOrWhiteSpace([string]$eventObject.EventId)) {
+                    "EventId:$([string]$eventObject.EventId)"
+                } else {
+                    'NoEventId'
+                }
+                $stableKey = "$($eventTimestampUtc.ToString('o'))|$idPrefix|Payload:$([System.BitConverter]::ToString($stableHashBytes).Replace('-', ''))"
                 $mergeCounters['TotalCandidates']++
 
                 if ($stableEventKeys.Add($stableKey)) {

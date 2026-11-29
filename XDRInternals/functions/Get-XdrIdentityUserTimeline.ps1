@@ -933,13 +933,13 @@
                             Events     = $chunkEvents
                         }
                         if ($PSVersionTable.PSEdition -eq 'Desktop') {
-                            # Desktop JSON stores DateTime as milliseconds and expands DateTimeOffset as an object.
+                            # Desktop JSON encodes typed dates using integer Unix milliseconds.
                             # Keep exact instants in the file and record which event properties were typed.
                             $typedRows = [Collections.Generic.List[int]]::new()
                             for ($i = 0; $i -lt $chunkEvents.Count; $i++) {
                                 $stamp = $chunkEvents[$i].Timestamp
-                                if ($stamp -is [datetimeoffset] -or
-                                    ($stamp -is [datetime] -and $stamp.Ticks % [timespan]::TicksPerMillisecond -ne 0)) {
+                                if (($stamp -is [datetime] -or $stamp -is [datetimeoffset]) -and
+                                    $stamp.Ticks % [timespan]::TicksPerMillisecond -ne 0) {
                                     $instant = if ($stamp -is [datetimeoffset]) { $stamp.UtcDateTime } else { $stamp.ToUniversalTime() }
                                     $chunkEvents[$i].Timestamp = $instant.ToString('o', [cultureinfo]::InvariantCulture)
                                     $typedRows.Add($i)

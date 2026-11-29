@@ -11,7 +11,7 @@
 
         It 'sends explicit records as flat JSON arrays and passes through accepted originals' {
             $records = @([pscustomobject]@{id=1}, [pscustomobject]@{id=2}, [pscustomobject]@{id=3})
-            $passed = Export-XdrToSentinel -Data $records -LogType Example -BatchSize 2 -PassThru -TimestampField time
+            $passed = Export-XdrToSentinel -FlattenInput -Data $records -LogType Example -BatchSize 2 -PassThru -TimestampField time
             $script:received.Count | Should -Be 2
             $script:received[0] | Should -Be '[{"id":1},{"id":2}]'
             $script:received[1] | Should -Be '[{"id":3}]'
@@ -66,6 +66,103 @@
             Should -Invoke Invoke-WebRequest -Times 2 -Exactly
         }
 
+        It 'retains the valid buffered record and null after a confirmed batch for <inputMode> input' -ForEach @(
+            @{inputMode='explicit'}
+            @{inputMode='pipeline'}
+        ) {
+            $records = @(@{id=1}, @{id=2}, @{id=3}, $null)
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                if ($inputMode -eq 'explicit') {
+                    Export-XdrToSentinel -FlattenInput -Data $records -LogType Example -BatchSize 2 -PassThru |
+                        ForEach-Object { $passed.Add($_) }
+                }
+                else {
+                    $records | Export-XdrToSentinel -LogType Example -BatchSize 2 -PassThru -ErrorAction Stop |
+                        ForEach-Object { $passed.Add($_) }
+                }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            $caught.Exception.Message | Should -Match 'before sending'
+            $caught.TargetObject.Count | Should -Be 2
+            [object]::ReferenceEquals($caught.TargetObject[0], $records[2]) | Should -BeTrue
+            ($null -eq $caught.TargetObject[1]) | Should -BeTrue
+            $passed.Count | Should -Be 2
+            [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
+            [object]::ReferenceEquals($passed[1], $records[1]) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'preserves one flush per input binding with legacy batch size <size>' -ForEach @(
+            @{size=0}
+            @{size=-2}
+        ) {
+            $records = @(@{id=1}, @{id=2})
+            Export-XdrToSentinel -Data $records -LogType Example -BatchSize $size
+            $records | Export-XdrToSentinel -LogType Example -BatchSize $size
+            $script:received.Count | Should -Be 3
+            $legacyBatch = [System.Collections.Generic.List[object]]::new()
+            $legacyBatch.Add($records)
+            $legacyJson = $legacyBatch | ConvertTo-Json -Depth 10 -Compress
+            $script:received[0] | Should -BeExactly "[$legacyJson]"
+            $script:received[1] | Should -Be '[{"id":1}]'
+            $script:received[2] | Should -Be '[{"id":2}]'
+        }
+
+        It 'preserves published explicit <kind> grouping and the identities of confirmed inputs by default' -ForEach @(
+            @{kind='array'}
+            @{kind='list'}
+        ) {
+            $records = @(@{id=1}, @{id=2})
+            if ($kind -eq 'list') {
+                $collection = [System.Collections.Generic.List[object]]::new()
+                foreach ($r in $records) { $collection.Add($r) }
+            } else { $collection = $records }
+            $legacyBatch = [System.Collections.Generic.List[object]]::new()
+            $legacyBatch.Add($collection)
+            $publishedBody = '[' + ($legacyBatch | ConvertTo-Json -Depth 10 -Compress) + ']'
+            $passed = Export-XdrToSentinel -Data $collection -LogType Example -PassThru
+            $script:received.Count | Should -Be 1
+            $script:received[0] | Should -BeExactly $publishedBody
+            $passed.Count | Should -Be 2
+            [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
+            [object]::ReferenceEquals($passed[1], $records[1]) | Should -BeTrue
+        }
+
+        It 'recovers all constituent originals when a legacy collection contains a null record' {
+            $records = @(@{id=1}, $null, @{id=2})
+            $caught = $null
+            try { Export-XdrToSentinel -Data $records -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            $caught.TargetObject.Count | Should -Be 3
+            [object]::ReferenceEquals($caught.TargetObject[0], $records[0]) | Should -BeTrue
+            ($null -eq $caught.TargetObject[1]) | Should -BeTrue
+            [object]::ReferenceEquals($caught.TargetObject[2], $records[2]) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'retains each original from an unconfirmed legacy collection without acknowledging it' {
+            $records = @(@{id=1}, @{id=2})
+            Mock Invoke-WebRequest { throw 'simulated lost HTTP response' }
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                Export-XdrToSentinel -Data $records -LogType Example -PassThru |
+                    ForEach-Object { $passed.Add($_) }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchUnconfirmed'
+            $caught.Exception.Message | Should -Match 'was not confirmed'
+            $caught.TargetObject.Count | Should -Be 2
+            [object]::ReferenceEquals($caught.TargetObject[0], $records[0]) | Should -BeTrue
+            [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
+            $passed.Count | Should -Be 0
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
         It 'retains the batch on <failure> before transport' -ForEach @(
             @{failure='invalid signature key'}
             @{failure='serialization error'}
@@ -118,6 +215,36 @@
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
             $passed.Count | Should -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'keeps the runtime representation of <kind> leaves at depth ten in a <batch> batch' -ForEach @(
+            @{kind='Get-Date'; batch='mixed'}
+            @{kind='ETS string'; batch='mixed'}
+            @{kind='Get-Date'; batch='homogeneous'}
+            @{kind='ETS string'; batch='homogeneous'}
+        ) {
+            if ($kind -eq 'Get-Date') { $deep = @{leaf = Get-Date -Date ([datetime]'2024-02-29T12:34:56')} }
+            else { $deep = @{leaf = ('text' | Add-Member -NotePropertyName Note -NotePropertyValue 'extra' -PassThru)} }
+            1..10 | ForEach-Object { $deep = @{child=$deep} }
+            if ($batch -eq 'mixed') { $second = @{id=1} } else { $second = $deep }
+            $expected = '[' + (ConvertTo-Json -InputObject $deep -Depth 10 -Compress) + ',' +
+                (ConvertTo-Json -InputObject $second -Depth 10 -Compress) + ']'
+            $passed = @($deep, $second) | Export-XdrToSentinel -LogType Example -PassThru
+            $script:received.Count | Should -Be 1
+            $script:received[0] | Should -BeExactly $expected
+            [object]::ReferenceEquals($passed[0], $deep) | Should -BeTrue
+        }
+
+        It 'rejects a dictionary-valued ETS note beyond depth ten before submitting its batch' {
+            $text = 'text' | Add-Member -NotePropertyName Note -NotePropertyValue @{marker='extra'} -PassThru
+            $deep = @{leaf=$text}
+            1..10 | ForEach-Object { $deep = @{child=$deep} }
+            $caught = $null
+            try { Export-XdrToSentinel -Data $deep -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
@@ -179,13 +306,13 @@
             $last.first = 'a' * [math]::Min(32KB, $remaining)
             $last.second = 'b' * ($remaining - $last.first.Length)
             $records.Add($last)
-            Export-XdrToSentinel -Data $records.ToArray() -BatchSize $records.Count -LogType Example
+            Export-XdrToSentinel -FlattenInput -Data $records.ToArray() -BatchSize $records.Count -LogType Example
             $script:received.Count | Should -Be 1
             [Text.Encoding]::UTF8.GetByteCount($script:received[0]) | Should -Be 30MB
 
             $last.second += 'c'
             $caught = $null
-            try { Export-XdrToSentinel -Data $records.ToArray() -BatchSize $records.Count -LogType Example }
+            try { Export-XdrToSentinel -FlattenInput -Data $records.ToArray() -BatchSize $records.Count -LogType Example }
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchTooLarge'
             $caught.TargetObject.Count | Should -Be $records.Count

@@ -31,6 +31,13 @@
 
     .PARAMETER BatchSize
         Maximum number of records per API call. Defaults to 500. Reduce it if a batch exceeds 30 MB.
+        A nonpositive size retains legacy flushing once per input argument or pipeline item.
+        An explicit collection counts as one input argument by default.
+
+    .PARAMETER FlattenInput
+        Submits the elements of an explicitly supplied collection as individual table records.
+        Without this switch, an explicit collection retains its legacy JSON shape. Individual
+        records received from the pipeline continue to be submitted as separate records.
 
     .PARAMETER PassThru
         When specified, outputs the original data to the pipeline after exporting.
@@ -50,7 +57,9 @@
 
     .EXAMPLE
         $devices = Get-XdrEndpointDevice
-        Export-XdrToSentinel -Data $devices -LogType "XdrDevices"
+        Export-XdrToSentinel -Data $devices -LogType "XdrDevices" -FlattenInput
+
+        Writes one table record per device from the explicit array.
 
     .OUTPUTS
         None by default. With -PassThru, outputs the original input objects.
@@ -58,6 +67,7 @@
     [CmdletBinding()]
     param (
         [Parameter(Mandatory, ValueFromPipeline)]
+        [AllowNull()]
         [object]$Data,
 
         [Parameter(Mandatory)]
@@ -68,7 +78,9 @@
 
         [int]$BatchSize = 500,
 
-        [switch]$PassThru
+        [switch]$PassThru,
+
+        [switch]$FlattenInput
     )
 
     begin {
@@ -77,27 +89,40 @@
         }
 
         $collected = [System.Collections.Generic.List[object]]::new()
+        $originals = [System.Collections.Generic.List[object]]::new()
         $totalSent = 0
-    }
+        $sendCollected = {
+            param ([switch]$EmitOriginals, [string]$TimeField)
 
-    process {
-        foreach ($record in $Data) {
-            $collected.Add($record)
-            if ($collected.Count -ge $BatchSize) {
-                $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
-                if ($PassThru) { $PSCmdlet.WriteObject($collected, $true) }
+            if ($collected.Count -gt 0) {
+                $totalSent += Send-XdrSentinelBatch -Records $collected -Originals $originals -FlattenInput:$FlattenInput -LogType $LogType -TimestampField $TimeField
+                if ($EmitOriginals) { $PSCmdlet.WriteObject($originals, $true) }
                 $collected.Clear()
+                $originals.Clear()
             }
         }
     }
 
-    end {
-        if ($collected.Count -gt 0) {
-            $totalSent += Send-XdrSentinelBatch -Records $collected -LogType $LogType -TimestampField $TimestampField
-            if ($PassThru) { $PSCmdlet.WriteObject($collected, $true) }
+    process {
+        if (-not $FlattenInput) {
+            $collected.Add($Data)
         }
+        # Keep the original references and positions for acknowledgement or recovery.
+        if ($null -eq $Data) { $items = ,$null } else { $items = $Data }
+        foreach ($item in $items) {
+            $originals.Add($item)
+            if ($FlattenInput) {
+                $collected.Add($item)
+                if ($BatchSize -gt 0 -and $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
+            }
+        }
+        if ($BatchSize -le 0 -or $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
+    }
 
-        Write-Verbose "Exported $totalSent records to ${LogType}_CL"
+    end {
+        . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField
+
+        Write-Verbose "Exported $totalSent input items to ${LogType}_CL"
     }
 }
 
@@ -110,7 +135,15 @@ function Send-XdrSentinelBatch {
     [OutputType([int])]
     param (
         [Parameter(Mandatory)]
+        [AllowNull()]
         [System.Collections.Generic.List[object]]$Records,
+
+        [Parameter(Mandatory)]
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.List[object]]$Originals,
+
+        [switch]$FlattenInput,
 
         [Parameter(Mandatory)]
         [string]$LogType,
@@ -124,9 +157,13 @@ function Send-XdrSentinelBatch {
     $errorId = 'XdrSentinelBatchPreparationFailed'
     $category = 'InvalidData'
     try {
-        # Include one extra level to detect overflow even on PowerShell editions that
-        # silently stringify values beyond ConvertTo-Json's requested depth.
-        $json = ConvertTo-Json -InputObject $Records.ToArray() -Depth 12 -Compress -ErrorAction Stop -WarningAction Stop
+        if ($Originals.Contains($null)) {
+            throw 'A batch contains a null record. Supply one object per record.'
+        }
+        # Preserve the published edition-specific projection of each bound input, including
+        # Desktop's ETS wrapper around explicit arrays. Leave room for those wrappers.
+        $json = $Records | ConvertTo-Json -Depth 15 -Compress -ErrorAction Stop -WarningAction Stop
+        if ($Records.Count -eq 1) { $json = "[$json]" }
         $body = [System.Text.Encoding]::UTF8.GetBytes($json)
         if ($body.Length -gt 30MB) {
             $errorId = 'XdrSentinelBatchTooLarge'
@@ -150,11 +187,31 @@ function Send-XdrSentinelBatch {
             $parsed = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
         }
 
-        $validationError = Get-XdrSentinelPayloadError -Value $parsed -Depth 0
-        if ($validationError) {
-            $errorId = $validationError.Id
-            $category = 'LimitsExceeded'
-            throw $validationError.Message
+        for ($index = 0; $index -lt $Records.Count; $index++) {
+            $nearDepthLimit = $false
+            $validationError = Get-XdrSentinelPayloadError -Value $parsed[$index] -Depth 1 -NearDepthLimit ([ref]$nearDepthLimit)
+            if ($validationError) {
+                $errorId = $validationError.Id
+                $category = 'LimitsExceeded'
+                throw $validationError.Message
+            }
+            if ($nearDepthLimit) {
+                # A scalar's ETS properties can add a JSON object without adding a data
+                # container. Check only this bound input against the logical record limit.
+                $source = $Records[$index]
+                if (-not $FlattenInput -and $source -is [System.Collections.IList]) {
+                    $sourceRecords = $source
+                }
+                else {
+                    $sourceRecords = ,$source
+                }
+                foreach ($record in $sourceRecords) {
+                    if (-not (Test-XdrSentinelRecordDepth -Value $record -Depth 0)) {
+                        $category = 'LimitsExceeded'
+                        throw 'Record exceeds the ten-level JSON depth limit.'
+                    }
+                }
+            }
         }
 
         # Build the signature per https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api
@@ -197,20 +254,27 @@ function Send-XdrSentinelBatch {
         }
     }
     catch {
+        $detail = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
+            "Ingestion of $($Originals.Count) input items into ${LogType}_CL was not confirmed."
+        }
+        else {
+            "Preparation failed before sending $($Originals.Count) input items to ${LogType}_CL."
+        }
         $errorRecord = [System.Management.Automation.ErrorRecord]::new(
-            [System.InvalidOperationException]::new("Ingestion of $($Records.Count) records into ${LogType}_CL was not confirmed: $($_.Exception.Message)", $_.Exception),
-            $errorId, $category, $Records.ToArray()
+            [System.InvalidOperationException]::new("$detail $($_.Exception.Message)", $_.Exception),
+            $errorId, $category, $Originals.ToArray()
         )
         $PSCmdlet.ThrowTerminatingError($errorRecord)
     }
 
-    Write-Verbose "Sent $($Records.Count) records to ${LogType}_CL"
-    return $Records.Count
+    Write-Verbose "Sent $($Originals.Count) input items to ${LogType}_CL"
+    return $Originals.Count
 }
 
 function Get-XdrSentinelPayloadError {
-    param ($Value, [int]$Depth)
+    param ($Value, [int]$Depth, [ref]$NearDepthLimit)
 
+    if ($Depth -ge 11) { $NearDepthLimit.Value = $true }
     if ($Value -is [System.Collections.IDictionary]) {
         $children = $Value.get_Values()
     }
@@ -225,12 +289,41 @@ function Get-XdrSentinelPayloadError {
         return
     }
 
-    # The batch array has depth zero. The record at depth one allows ten nested levels.
-    if ($Depth -gt 11) {
-        return @{Id = 'XdrSentinelBatchPreparationFailed'; Message = 'Record exceeds the ten-level JSON depth limit.'}
-    }
     foreach ($child in $children) {
-        $failure = Get-XdrSentinelPayloadError -Value $child -Depth ($Depth + 1)
+        $failure = Get-XdrSentinelPayloadError -Value $child -Depth ($Depth + 1) -NearDepthLimit $NearDepthLimit
         if ($failure) { return $failure }
     }
+}
+
+function Test-XdrSentinelRecordDepth {
+    param ($Value, [int]$Depth)
+
+    if ($null -eq $Value) { return $true }
+
+    if ($Value -is [System.Collections.IDictionary]) {
+        $children = $Value.get_Values()
+    }
+    elseif ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+        $children = $Value
+    }
+    else {
+        $type = $Value.GetType()
+        $scalar = $type.IsPrimitive -or $type.IsEnum -or $Value -is [string] -or $Value -is [datetime] -or
+            $Value -is [datetimeoffset] -or $Value -is [timespan] -or $Value -is [decimal] -or $Value -is [guid]
+        if (-not $scalar -and $Depth -gt 10) { return $false }
+        foreach ($property in $Value.PSObject.Properties) {
+            if (-not $property.IsGettable) { continue }
+            # Built-in scalar properties (such as DateTime.Date) are not child records.
+            # Instance members can carry caller data, including an object-valued ETS note.
+            if ($scalar -and ($property.MemberType -eq 'Property' -or -not $property.IsInstance)) { continue }
+            if (-not (Test-XdrSentinelRecordDepth -Value $property.Value -Depth ($Depth + 1))) { return $false }
+        }
+        return $true
+    }
+
+    if ($Depth -gt 10) { return $false }
+    foreach ($child in $children) {
+        if (-not (Test-XdrSentinelRecordDepth -Value $child -Depth ($Depth + 1))) { return $false }
+    }
+    return $true
 }

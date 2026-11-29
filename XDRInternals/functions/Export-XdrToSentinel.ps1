@@ -370,8 +370,13 @@ function Test-XdrSentinelRecordDepth {
         $Deferred.Add(@{Path=$Path; Depth=$Depth})
     }
 
+    # A nested base collection is serialized without ETS. A retained PSObject
+    # wrapper (or a top-level pipeline binding) exposes its additional members.
+    $omitMembers = ($isDictionary -or $isList) -and $Path.Count -gt 1 -and $Value -isnot [psobject]
+    $members = @()
+    if (-not $omitMembers) { $members = $Value.PSObject.Properties }
     $changedMembers = $null
-    foreach ($property in $Value.PSObject.Properties) {
+    foreach ($property in $members) {
         if (-not $property.IsGettable -or -not $property.IsInstance -or $property.MemberType -eq 'Property') { continue }
         $shadowed = $false
         if ($isDictionary -and ([System.Collections.IDictionary]$Value).Contains($property.Name)) {
@@ -452,18 +457,19 @@ function Test-XdrSentinelRecordDepth {
 
         # Re-add instance members in their original order. Neither the input object nor
         # the order in which its getters execute changes when a member needs a proxy.
-        foreach ($member in $Value.PSObject.Properties) {
+        foreach ($member in $members) {
             if (-not $member.IsInstance -or $member.MemberType -eq 'Property') { continue }
             $copy.PSObject.Properties.Remove($member.Name)
         }
-        foreach ($member in $Value.PSObject.Properties) {
+        foreach ($member in $members) {
             if (-not $member.IsInstance -or $member.MemberType -eq 'Property') { continue }
             if ($changedMembers -and $changedMembers.ContainsKey($member.Name)) {
                 $copy.PSObject.Properties.Add($changedMembers[$member.Name])
             }
             else { $copy.PSObject.Properties.Add($member.Copy()) }
         }
-        $Projection['Value'] = [psobject]::AsPSObject($copy)
+        if ($omitMembers) { $Projection['Value'] = $copy }
+        else { $Projection['Value'] = [psobject]::AsPSObject($copy) }
     }
     return $true
 }

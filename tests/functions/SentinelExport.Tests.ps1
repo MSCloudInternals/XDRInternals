@@ -445,6 +445,61 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'matches native ETS exposure for <wrapping> <comparer> dictionaries below <parent> at depth <levels> with <collision> keys' -ForEach @(
+            foreach ($wrapping in 'base','retained') {
+                foreach ($comparer in 'ordinal','ignorecase') {
+                    foreach ($parent in 'hashtable','PSCustomObject') {
+                        foreach ($levels in 1,10) {
+                            foreach ($collision in 'exact','case-distinct') {
+                                @{wrapping=$wrapping; comparer=$comparer; parent=$parent; levels=$levels; collision=$collision}
+                            }
+                        }
+                    }
+                }
+            }
+        ) {
+            $comparison = [StringComparer]::Ordinal
+            if ($comparer -eq 'ignorecase') { $comparison = [StringComparer]::OrdinalIgnoreCase }
+            $map = [System.Collections.Generic.Dictionary[string,object]]::new($comparison)
+            if ($collision -eq 'exact') { $map.Add('Ext','input') } else { $map.Add('ext','input') }
+            $script:mapReads = 0
+            Add-Member -InputObject $map -NotePropertyName Extra -NotePropertyValue 'note'
+            $getter = { $script:mapReads++; @{marker='computed'} }
+            if ($wrapping -eq 'retained') {
+                $record = Add-Member -InputObject $map -Name Ext -MemberType ScriptProperty -Value $getter -Force -PassThru
+            }
+            else {
+                Add-Member -InputObject $map -Name Ext -MemberType ScriptProperty -Value $getter -Force
+                $record = $map
+            }
+            1..$levels | ForEach-Object {
+                if ($parent -eq 'hashtable') { $record = @{child=$record} }
+                else { $record = [pscustomobject]@{child=$record} }
+            }
+
+            $legacy = [System.Collections.Generic.List[object]]::new()
+            $legacy.Add($record)
+            $expected = '[' + ($legacy | ConvertTo-Json -Depth 10 -Compress -WarningAction SilentlyContinue) + ']'
+            $expectedReads = $script:mapReads
+            $script:mapReads = 0
+            if ($wrapping -eq 'retained' -and $levels -eq 10 -and $collision -eq 'case-distinct') {
+                $caught = $null
+                try { Export-XdrToSentinel -Data $record -LogType Example -PassThru }
+                catch { $caught = $_ }
+                $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+                [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+                Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            }
+            else {
+                $passed = Export-XdrToSentinel -Data $record -LogType Example -PassThru
+                [object]::ReferenceEquals($passed, $record) | Should -BeTrue
+                $script:received[0] | Should -BeExactly $expected
+                Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            }
+            $script:mapReads | Should -Be $expectedReads
+            if ($wrapping -eq 'base') { $script:mapReads | Should -Be 0 }
+        }
+
         It 'enumerates an explicitly bound stateful input once to capture and send the same originals' {
             $script:readCount = 0
             $records = [object[]]@([pscustomobject]@{id=1}, [pscustomobject]@{id=2})

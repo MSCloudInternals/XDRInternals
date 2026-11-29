@@ -356,6 +356,95 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'reads each original getter once in native order and preserves a computed depth-ten <kind>' -ForEach @(
+            @{kind='date'}
+            @{kind='decorated string'}
+            @{kind='dictionary'}
+        ) {
+            $script:getterTrace = [System.Collections.Generic.List[string]]::new()
+            $leaf = [pscustomobject]@{id=1}
+            $leaf | Add-Member ScriptProperty Before { $script:getterTrace.Add('before'); 'a' }
+            if ($kind -eq 'date') {
+                $leaf | Add-Member ScriptProperty Detail { $script:getterTrace.Add('detail'); Get-Date -Date ([datetime]'2024-02-29T12:34:56') }
+            }
+            elseif ($kind -eq 'decorated string') {
+                $leaf | Add-Member ScriptProperty Detail { $script:getterTrace.Add('detail'); 'text' | Add-Member -NotePropertyName Note -NotePropertyValue 'detail' -PassThru }
+            }
+            else {
+                $leaf | Add-Member ScriptProperty Detail { $script:getterTrace.Add('detail'); [ordered]@{value='text'; Note='detail'} }
+            }
+            $leaf | Add-Member ScriptProperty After { $script:getterTrace.Add('after'); 'z' }
+            $getter = $leaf.PSObject.Properties['Detail'].GetterScript
+            $record = $leaf
+            1..10 | ForEach-Object { $record = [ordered]@{child=$record} }
+
+            $expected = '[' + (ConvertTo-Json -InputObject $record -Depth 10 -Compress -WarningAction SilentlyContinue) + ']'
+            $script:getterTrace.Clear()
+            if ($kind -eq 'dictionary') {
+                $caught = $null
+                try { Export-XdrToSentinel -Data $record -LogType Example -PassThru }
+                catch { $caught = $_ }
+                $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+                [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
+                Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            }
+            else {
+                $passed = Export-XdrToSentinel -Data $record -LogType Example -PassThru
+                [object]::ReferenceEquals($passed, $record) | Should -BeTrue
+                $script:received[0] | Should -BeExactly $expected
+                Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            }
+            ($script:getterTrace -join ',') | Should -BeExactly 'before,detail,after'
+            [object]::ReferenceEquals($getter, $leaf.PSObject.Properties['Detail'].GetterScript) | Should -BeTrue
+        }
+
+        It 'retains the published projection and getter count on a generic dictionary with <collision> membership' -ForEach @(
+            @{collision='none'}
+            @{collision='exact'}
+            @{collision='case-insensitive'}
+            @{collision='case-sensitive'}
+        ) {
+            $comparer = [StringComparer]::Ordinal
+            if ($collision -eq 'case-insensitive') { $comparer = [StringComparer]::OrdinalIgnoreCase }
+            $map = [System.Collections.Generic.Dictionary[string,object]]::new($comparer)
+            $map.Add('id',1)
+            if ($collision -eq 'exact') { $map.Add('Ext','original') }
+            if ($collision -in 'case-sensitive','case-insensitive') { $map.Add('ext','original') }
+            $script:dictionaryReads = 0
+            $map = Add-Member -InputObject $map -MemberType ScriptProperty -Name Ext -Value { $script:dictionaryReads++; 'computed' } -Force -PassThru
+            $map = Add-Member -InputObject $map -NotePropertyName Ordinary -NotePropertyValue 'value' -PassThru
+            $legacy = [System.Collections.Generic.List[object]]::new()
+            $legacy.Add($map)
+            $expected = '[' + ($legacy | ConvertTo-Json -Depth 10 -Compress) + ']'
+            $expectedReads = $script:dictionaryReads
+            $script:dictionaryReads = 0
+            $passed = Export-XdrToSentinel -Data $map -LogType Example -PassThru
+            [object]::ReferenceEquals($passed, $map) | Should -BeTrue
+            $script:received[0] | Should -BeExactly $expected
+            $script:dictionaryReads | Should -Be $expectedReads
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'validates case-distinct ETS data on a case-insensitive dictionary below <parent> properties' -ForEach @(
+            @{parent='dictionary'}
+            @{parent='PSCustomObject'}
+        ) {
+            $map = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+            $map.Add('ext','original')
+            $map = Add-Member -InputObject $map -Name Ext -MemberType ScriptProperty -Value { @{value='too deep'} } -Force -PassThru
+            $deep = $map
+            1..10 | ForEach-Object {
+                if ($parent -eq 'dictionary') { $deep = @{child=$deep} }
+                else { $deep = [pscustomobject]@{child=$deep} }
+            }
+            $caught = $null
+            try { Export-XdrToSentinel -Data $deep -LogType Example -PassThru }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
         It 'enumerates an explicitly bound stateful input once to capture and send the same originals' {
             $script:readCount = 0
             $records = [object[]]@([pscustomobject]@{id=1}, [pscustomobject]@{id=2})

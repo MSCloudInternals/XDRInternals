@@ -175,9 +175,11 @@ function Send-XdrSentinelBatch {
         if ($Records.Contains($null)) {
             throw 'A batch contains a null record. Supply one object per record.'
         }
-        # Inspect stored data before conversion, including ETS cycles on Desktop. Computed
-        # properties are inspected later using the values the serializer actually obtained.
+        # Inspect stored data before conversion, including ETS cycles on Desktop.
+        # The serializer reads computed members in native order through their original getters.
         $deferred = [System.Collections.Generic.List[object]]::new()
+        $capture = @{Failure=$null}
+        $prepared = [System.Collections.Generic.List[object]]::new()
         for ($index = 0; $index -lt $Records.Count; $index++) {
             $source = $Records[$index]
             $sourceDepth = 0
@@ -185,14 +187,17 @@ function Send-XdrSentinelBatch {
                 $source -isnot [string] -and $source -isnot [System.Collections.IDictionary]) {
                 $sourceDepth = -1
             }
-            if (-not (Test-XdrSentinelRecordDepth -Value $source -Depth $sourceDepth -Path @($index) -Deferred $deferred)) {
+            $projection = @{Value=$source}
+            if (-not (Test-XdrSentinelRecordDepth -Value $source -Depth $sourceDepth -Path @($index) -Deferred $deferred -Capture $capture -Projection $projection)) {
                 $category = 'LimitsExceeded'
                 throw 'Record exceeds the ten-level JSON depth limit.'
             }
+            $prepared.Add($projection.Value)
         }
         # Preserve the published edition-specific projection of each bound input, including
         # Desktop's ETS wrapper around explicit arrays. Leave room for those wrappers.
-        $json = $Records | ConvertTo-Json -Depth 15 -Compress -ErrorAction Stop -WarningAction Stop
+        $json = $prepared | ConvertTo-Json -Depth 15 -Compress -ErrorAction Stop -WarningAction Stop
+        if ($capture.Failure) { throw $capture.Failure }
         if ($Records.Count -eq 1) { $json = "[$json]" }
         $body = [System.Text.Encoding]::UTF8.GetBytes($json)
         if ($body.Length -gt 30MB) {
@@ -329,7 +334,7 @@ function Get-XdrSentinelPayloadError {
 }
 
 function Test-XdrSentinelRecordDepth {
-    param ($Value, [int]$Depth, [object[]]$Path, $Deferred)
+    param ($Value, [int]$Depth, [object[]]$Path, $Deferred, $Capture, [hashtable]$Projection)
 
     if ($null -eq $Value) { return $true }
     $type = $Value.GetType()
@@ -338,14 +343,24 @@ function Test-XdrSentinelRecordDepth {
     $isCustomObject = $type -eq [System.Management.Automation.PSCustomObject]
     if (($isDictionary -or $isList -or $isCustomObject) -and $Depth -gt 10) { return $false }
 
-    if ($isDictionary) {
-        foreach ($key in $Value.get_Keys()) {
-            if (-not (Test-XdrSentinelRecordDepth -Value $Value[$key] -Depth ($Depth + 1) -Path ($Path + [string]$key) -Deferred $Deferred)) { return $false }
+    $changedItems = $null
+    if ($isDictionary -or $isList) {
+        if ($isDictionary) {
+            $keys = $Value.get_Keys()
         }
-    }
-    elseif ($isList) {
-        for ($i = 0; $i -lt $Value.Count; $i++) {
-            if (-not (Test-XdrSentinelRecordDepth -Value $Value[$i] -Depth ($Depth + 1) -Path ($Path + $i) -Deferred $Deferred)) { return $false }
+        else {
+            $keys = [System.Linq.Enumerable]::Range(0, $Value.Count)
+        }
+        foreach ($key in $keys) {
+            $child = $Value[$key]
+            $preparedChild = @{Value=$child}
+            $step = $key
+            if ($isDictionary) { $step = [string]$key }
+            if (-not (Test-XdrSentinelRecordDepth -Value $child -Depth ($Depth + 1) -Path ($Path + $step) -Deferred $Deferred -Capture $Capture -Projection $preparedChild)) { return $false }
+            if (-not [object]::ReferenceEquals($child, $preparedChild.Value)) {
+                if (-not $changedItems) { $changedItems = [System.Collections.Generic.Dictionary[object,object]]::new() }
+                $changedItems[$key] = $preparedChild.Value
+            }
         }
     }
     elseif (-not $isCustomObject -and -not $type.IsPrimitive -and -not $type.IsEnum -and
@@ -355,19 +370,100 @@ function Test-XdrSentinelRecordDepth {
         $Deferred.Add(@{Path=$Path; Depth=$Depth})
     }
 
+    $changedMembers = $null
     foreach ($property in $Value.PSObject.Properties) {
         if (-not $property.IsGettable -or -not $property.IsInstance -or $property.MemberType -eq 'Property') { continue }
-        if ($isDictionary -and $Value.Contains($property.Name)) { continue }
+        $shadowed = $false
+        if ($isDictionary -and ([System.Collections.IDictionary]$Value).Contains($property.Name)) {
+            # Native JSON keys are case-sensitive even when the input dictionary's
+            # comparer considers two names equal. Only an exact key hides a member.
+            foreach ($key in $Value.get_Keys()) {
+                if ([string]::Equals([string]$key, $property.Name, [StringComparison]::Ordinal)) { $shadowed = $true; break }
+            }
+        }
         if ($Depth -gt 11) { return $false }
         $propertyPath = $Path + $property.Name
         if ($property.MemberType -eq 'NoteProperty') {
-            if (-not (Test-XdrSentinelRecordDepth -Value $property.Value -Depth ($Depth + 1) -Path $propertyPath -Deferred $Deferred)) { return $false }
+            if ($shadowed) { continue }
+            $child = $property.Value
+            $preparedChild = @{Value=$child}
+            if (-not (Test-XdrSentinelRecordDepth -Value $child -Depth ($Depth + 1) -Path $propertyPath -Deferred $Deferred -Capture $Capture -Projection $preparedChild)) { return $false }
+            if ([object]::ReferenceEquals($child, $preparedChild.Value)) { continue }
+            # A PowerShell assignment preserves an ETS-decorated child here. Calling
+            # the .NET PSNoteProperty constructor directly unwraps that child.
+            $name = $property.Name
+            $carrier = [pscustomobject]@{$name=$preparedChild.Value}
+            $replacement = $carrier.PSObject.Properties[$name].Copy()
+        }
+        elseif (-not ($isCustomObject -or $isDictionary -or $isList)) {
+            $Deferred.Add(@{Path=$propertyPath; Depth=$Depth + 1})
+            continue
         }
         else {
-            # The native serializer owns getter execution, including ScriptProperty and
-            # AliasProperty. It may have side effects or return a new value every time.
-            $Deferred.Add(@{Path=$propertyPath; Depth=$Depth + 1})
+            # Let the native serializer determine when the getter runs. Its original,
+            # typed result distinguishes a decorated scalar from a real child object
+            # with identical JSON. Keep the original receiver and read the getter once.
+            $originalMember = $property
+            $childDepth = $Depth + 1
+            $inspect = ${function:Test-XdrSentinelRecordDepth}
+            $getter = {
+                try {
+                    $typed = $originalMember.Value
+                    if ($shadowed) { return ,$typed }
+                    $rendered = @{Value=$typed}
+                    if (-not (& $inspect -Value $typed -Depth $childDepth -Path $propertyPath -Deferred $Deferred -Capture $Capture -Projection $rendered)) {
+                        $Capture.Failure = 'Record exceeds the ten-level JSON depth limit.'
+                        return
+                    }
+                    return ,$rendered.Value
+                }
+                catch {
+                    $Capture.Failure = $_.Exception.Message
+                }
+            }.GetNewClosure()
+            $replacement = [System.Management.Automation.PSScriptProperty]::new($property.Name, $getter)
         }
+        if (-not $changedMembers) { $changedMembers = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase) }
+        $changedMembers[$property.Name] = $replacement
+    }
+
+    if ($changedItems -or $changedMembers) {
+        if ($isDictionary -or $isList) {
+            # Preserve key enumeration order and each edition's array/list projection.
+            if ($isDictionary) {
+                $copy = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+                foreach ($key in $Value.get_Keys()) {
+                    if ($changedItems -and $changedItems.ContainsKey($key)) { $copy[$key] = $changedItems[$key] }
+                    else { $copy[$key] = $Value[$key] }
+                }
+            }
+            else {
+                if ($Value -is [array]) { $copy = [object[]]::new($Value.Count) }
+                else { $copy = [System.Collections.Generic.List[object]]::new($Value.Count) }
+                for ($i = 0; $i -lt $Value.Count; $i++) {
+                    $item = $Value[$i]
+                    if ($changedItems -and $changedItems.ContainsKey($i)) { $item = $changedItems[$i] }
+                    if ($Value -isnot [array]) { $copy.Add($null) }
+                    $copy[$i] = $item
+                }
+            }
+        }
+        else { $copy = $Value.PSObject.Copy() }
+
+        # Re-add instance members in their original order. Neither the input object nor
+        # the order in which its getters execute changes when a member needs a proxy.
+        foreach ($member in $Value.PSObject.Properties) {
+            if (-not $member.IsInstance -or $member.MemberType -eq 'Property') { continue }
+            $copy.PSObject.Properties.Remove($member.Name)
+        }
+        foreach ($member in $Value.PSObject.Properties) {
+            if (-not $member.IsInstance -or $member.MemberType -eq 'Property') { continue }
+            if ($changedMembers -and $changedMembers.ContainsKey($member.Name)) {
+                $copy.PSObject.Properties.Add($changedMembers[$member.Name])
+            }
+            else { $copy.PSObject.Properties.Add($member.Copy()) }
+        }
+        $Projection['Value'] = [psobject]::AsPSObject($copy)
     }
     return $true
 }

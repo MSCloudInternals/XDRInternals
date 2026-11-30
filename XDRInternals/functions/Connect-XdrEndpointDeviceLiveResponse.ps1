@@ -300,7 +300,7 @@
                         }
 
                         try {
-                            Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -ErrorAction SilentlyContinue
+                            Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false -ErrorAction SilentlyContinue
                         } catch {
                             Write-Verbose "Failed to disconnect session $sessionId after connection failure: $_"
                         }
@@ -327,7 +327,7 @@
 
         if (-not $connected) {
             Write-Error "Session connection timed out after $maxWait seconds"
-            try { Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId } catch { Write-Verbose "Cleanup disconnect failed: $_" }
+            try { Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false } catch { Write-Verbose "Cleanup disconnect failed: $_" }
             return
         }
 
@@ -442,7 +442,7 @@
                 if ($trimmed -in @('disconnect', 'exit', 'quit')) {
                     Write-Host "Disconnecting..." -ForegroundColor Yellow
                     try {
-                        Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId
+                        Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false
                     } catch {
                         Write-Warning "Error closing session: $_"
                     }

@@ -102,6 +102,24 @@
             Should -Invoke Invoke-XdrRateLimitedBatch -ModuleName XDRInternals -Times 0 -Exactly
         }
 
+        It 'does not prompt again when Connect closes its own session' {
+            $command = Get-Command Connect-XdrEndpointDeviceLiveResponse
+            $disconnectCalls = $command.ScriptBlock.Ast.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -eq 'Disconnect-XdrEndpointDeviceLiveResponse'
+                }, $true)
+
+            $disconnectCalls.Count | Should -Be 3
+            foreach ($call in $disconnectCalls) {
+                $confirm = $call.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                    $_.ParameterName -eq 'Confirm'
+                }
+                $confirm.Argument.Extent.Text | Should -Be '$false'
+            }
+        }
+
         It 'previews disconnect while retaining the active session' {
             InModuleScope XDRInternals {
                 $original = $script:LiveResponseSession
@@ -1079,6 +1097,23 @@
                     session_id = $Body | ConvertFrom-Json | Select-Object -ExpandProperty session_id
                 }
             } -ModuleName XDRInternals
+        }
+
+        It 'clears the matching active session after a successful close' {
+            InModuleScope XDRInternals {
+                $original = $script:LiveResponseSession
+                try {
+                    $script:LiveResponseSession = @{ SessionId = 'CLR-fixture' }
+                    $result = Disconnect-XdrEndpointDeviceLiveResponse -SessionId 'CLR-fixture' -Confirm:$false
+                    $result.success | Should -BeTrue
+                    $script:LiveResponseSession | Should -BeNullOrEmpty
+                } finally {
+                    $script:LiveResponseSession = $original
+                }
+            }
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $Uri -like '*close_session*' -and ($Body | ConvertFrom-Json).session_id -eq 'CLR-fixture'
+            }
         }
 
         It 'accepts piped session objects by SessionId property' {

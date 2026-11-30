@@ -63,22 +63,12 @@
     }
 
     process {
-        if (-not $PSBoundParameters.ContainsKey('WebSession')) {
-            $WebSession = $script:session
-        }
-        if (-not $PSBoundParameters.ContainsKey('Headers')) {
-            $Headers = $script:headers
-        }
-
-        try {
-            if ($Body) {
-                Invoke-RestMethod -Uri $Uri -Method $Method -ContentType $ContentType -WebSession $WebSession -Headers $Headers -Body $Body
-            } else {
-                Invoke-RestMethod -Uri $Uri -Method $Method -ContentType $ContentType -WebSession $WebSession -Headers $Headers
-            }
-        } catch {
-            Write-Error "Failed to invoke XDR REST method: $_"
-            throw
+        if (-not $PSBoundParameters.ContainsKey('WebSession')) { $WebSession = $script:session }
+        if (-not $PSBoundParameters.ContainsKey('Headers')) { $Headers = $script:headers }
+        if ($Body) {
+            Invoke-RestMethod -Uri $Uri -Method $Method -ContentType $ContentType -WebSession $WebSession -Headers $Headers -Body $Body
+        } else {
+            Invoke-RestMethod -Uri $Uri -Method $Method -ContentType $ContentType -WebSession $WebSession -Headers $Headers
         }
     }
 

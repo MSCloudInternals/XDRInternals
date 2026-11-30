@@ -40,6 +40,9 @@
             $TenantId = $valueProperty.Value
         }
     }
+    if (-not $TenantId -and $script:headers) {
+        $TenantId = $script:headers['x-tid']
+    }
     # Check if script variables exist
     if (Test-Path variable:script:session) {
         # Update session and headers in script scope

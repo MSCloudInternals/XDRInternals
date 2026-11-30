@@ -77,6 +77,7 @@
         }
         # Create session and cookies
         $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = Get-XdrDefaultUserAgent
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
 
         if ($PSBoundParameters.ContainsKey('Xsrf')) {
@@ -145,6 +146,11 @@
         $XsrfValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
         # Create session and cookies
         $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = if ([string]::IsNullOrWhiteSpace($script:session.UserAgent)) {
+            Get-XdrDefaultUserAgent
+        } else {
+            $script:session.UserAgent
+        }
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
     }

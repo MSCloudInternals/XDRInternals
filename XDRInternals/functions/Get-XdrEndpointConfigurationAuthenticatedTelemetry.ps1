@@ -33,14 +33,14 @@
     }
 
     process {
-        $currentCacheValue = Get-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached GetXdrEndpointConfigurationAuthenticatedTelemetry data"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
+        if ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry"
         } else {
+            $currentCacheValue = Get-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry" -ErrorAction SilentlyContinue
+            if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
+                Write-Verbose "Using cached GetXdrEndpointConfigurationAuthenticatedTelemetry data"
+                return $currentCacheValue.Value
+            }
             Write-Verbose "GetXdrEndpointConfigurationAuthenticatedTelemetry cache is missing or expired"
         }
 

@@ -1,0 +1,112 @@
+﻿Describe 'Build prerequisite installation' {
+    BeforeAll {
+        $sourceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        $null = New-Item -ItemType Directory -Path "$TestDrive/build", "$TestDrive/XDRInternals"
+        $installer = "$TestDrive/build/vsts-prerequisites.ps1"
+        $manifest = "$TestDrive/XDRInternals/XDRInternals.psd1"
+        Copy-Item "$sourceRoot/build/vsts-prerequisites.ps1" $installer
+    }
+
+    BeforeEach {
+        $previousGitHubActions = $env:GITHUB_ACTIONS
+        $env:GITHUB_ACTIONS = 'false'
+        Set-Content -LiteralPath $manifest -Value "@{ ModuleVersion = '1.0' }"
+        Mock Install-Module {}
+        Mock Import-Module {}
+    }
+
+    AfterEach {
+        $env:GITHUB_ACTIONS = $previousGitHubActions
+    }
+
+    It 'installs and imports only the two default tools when RequiredModules is absent' {
+        & $installer
+        Should -Invoke Install-Module -Exactly 2 -Scope It
+        Should -Invoke Import-Module -Exactly 2 -Scope It
+        foreach ($tool in 'Pester', 'PSScriptAnalyzer') {
+            Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+                $Name -eq $tool -and $Repository -eq 'PSGallery' -and -not $SkipPublisherCheck
+            }
+            Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
+                $Name -eq $tool -and $PassThru
+            }
+        }
+    }
+
+    It 'installs string dependencies by name without repeating default tools' {
+        Set-Content -LiteralPath $manifest -Value "@{ RequiredModules = @('pester', 'FixtureTools', 'fixturetools') }"
+
+        & $installer -Repository FixtureRepository
+
+        Should -Invoke Install-Module -Exactly 3 -Scope It
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'FixtureTools' -and $Repository -eq 'FixtureRepository' -and
+                -not ($MinimumVersion -or $MaximumVersion -or $RequiredVersion -or $SkipPublisherCheck)
+        }
+        Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'FixtureTools' -and -not $FullyQualifiedName
+        }
+    }
+
+    It 'uses native range and exact constraints and imports by module specification with GUID' {
+        Set-Content -LiteralPath $manifest -Value @'
+@{
+    RequiredModules = @(
+        'Pester'
+        @{ ModuleName = 'pester'; ModuleVersion = '5.1'; MaximumVersion = '5.9'; GUID = '8ba46214-8190-437f-8905-255426c5bd76' }
+        @{ ModuleName = 'FixtureExact'; RequiredVersion = '2.3.4' }
+    )
+}
+'@
+
+        & $installer -Repository FixtureRepository
+
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter { $Name -eq 'Pester' }
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'Pester' -and $Repository -eq 'FixtureRepository' -and
+                $MinimumVersion -eq '5.1' -and $MaximumVersion -eq '5.9' -and
+                -not ($RequiredVersion -or $SkipPublisherCheck)
+        }
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'FixtureExact' -and $RequiredVersion -eq '2.3.4' -and
+                -not ($MinimumVersion -or $MaximumVersion -or $SkipPublisherCheck)
+        }
+        Should -Invoke Import-Module -Exactly 0 -Scope It -ParameterFilter { $Name -eq 'Pester' }
+        Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
+            $FullyQualifiedName.Name -eq 'Pester' -and $FullyQualifiedName.Version -eq [version]'5.1' -and
+                $FullyQualifiedName.MaximumVersion -eq '5.9' -and
+                $FullyQualifiedName.Guid -eq [guid]'8ba46214-8190-437f-8905-255426c5bd76'
+        }
+        Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
+            $FullyQualifiedName.Name -eq 'FixtureExact' -and $FullyQualifiedName.RequiredVersion -eq [version]'2.3.4'
+        }
+    }
+
+    It 'stops before importing or installing another module if installation fails' {
+        Mock Install-Module { Write-Error 'Fixture installation failed' }
+
+        { & $installer } | Should -Throw '*Fixture installation failed*'
+
+        Should -Invoke Install-Module -Exactly 1 -Scope It
+        Should -Invoke Import-Module -Exactly 0 -Scope It
+    }
+
+    It 'stops before installing another module if import fails' {
+        Mock Import-Module { Write-Error 'Fixture import failed' }
+
+        { & $installer } | Should -Throw '*Fixture import failed*'
+
+        Should -Invoke Install-Module -Exactly 1 -Scope It
+        Should -Invoke Import-Module -Exactly 1 -Scope It
+    }
+
+    It 'returns before reading the manifest or setting up modules in GitHub Actions' {
+        $env:GITHUB_ACTIONS = 'true'
+        Remove-Item -LiteralPath $manifest
+
+        & $installer
+
+        Should -Invoke Install-Module -Exactly 0 -Scope It
+        Should -Invoke Import-Module -Exactly 0 -Scope It
+    }
+}

@@ -2,9 +2,16 @@
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         InModuleScope XDRInternals {
+            $script:previousLicenseReportState = @{
+                Session          = $script:session
+                Headers          = $script:headers
+                Cache            = $script:XdrCacheStore
+                MissingVariables = foreach ($name in 'session', 'headers', 'XdrCacheStore') {
+                    if (-not (Test-Path -LiteralPath "Variable:script:$name")) { $name }
+                }
+            }
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:headers = @{}
-            $script:previousLicenseReportCache = $script:XdrCacheStore
             $script:XdrCacheStore = @{}
             Set-XdrCache -CacheKey 'XdrTenantId' -Value 'offline-license-report' -TTLMinutes 30
         }
@@ -12,8 +19,13 @@
 
     AfterEach {
         InModuleScope XDRInternals {
-            $script:XdrCacheStore = $script:previousLicenseReportCache
-            $script:previousLicenseReportCache = $null
+            $script:session = $script:previousLicenseReportState.Session
+            $script:headers = $script:previousLicenseReportState.Headers
+            $script:XdrCacheStore = $script:previousLicenseReportState.Cache
+            foreach ($name in $script:previousLicenseReportState.MissingVariables) {
+                Remove-Item -LiteralPath "Variable:script:$name"
+            }
+            Remove-Item -LiteralPath Variable:script:previousLicenseReportState
         }
     }
 
@@ -44,11 +56,16 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly
     }
 
-    It 'returns no rows for explicitly null sums and retries on the next call' {
+    It 'preserves one null pipeline item for explicitly null sums and retries on the next call' {
         Mock Invoke-RestMethod { '{"sums":null}' | ConvertFrom-Json } -ModuleName XDRInternals
 
-        Get-XdrEndpointLicenseReport -ErrorAction Stop | Should -BeNullOrEmpty
-        Get-XdrEndpointLicenseReport -ErrorAction Stop | Should -BeNullOrEmpty
+        $firstReport = @(Get-XdrEndpointLicenseReport -ErrorAction Stop)
+        $firstReport | Should -HaveCount 1
+        ($null -eq $firstReport[0]) | Should -BeTrue
+
+        $secondReport = @(Get-XdrEndpointLicenseReport -ErrorAction Stop)
+        $secondReport | Should -HaveCount 1
+        ($null -eq $secondReport[0]) | Should -BeTrue
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 2 -Exactly
     }
 }

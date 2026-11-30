@@ -22,6 +22,8 @@ Describe 'Public cmdlet live smoke tests' -Tag 'Functions', 'PublicSurface', 'Li
         $true | Should -BeTrue
     }
 
+    if (-not $script:liveEnabled) { return }
+
     It '<CommandName> [<ScenarioName>] executes without throwing' -ForEach $script:liveScenarioCases {
         $execution = Invoke-XdrLiveScenario -Scenario $PSItem.Scenario
 

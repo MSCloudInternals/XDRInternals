@@ -48,6 +48,19 @@
         }
     }
 
+    It 'installs and imports the default tools alongside a dependency named Keys' {
+        Set-Content -LiteralPath $manifest -Value "@{ RequiredModules = 'Keys' }"
+
+        & $installer
+
+        Should -Invoke Install-Module -Exactly 3 -Scope It
+        Should -Invoke Import-Module -Exactly 3 -Scope It
+        foreach ($tool in 'Pester', 'PSScriptAnalyzer', 'Keys') {
+            Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter { $Name -eq $tool }
+            Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter { $Name -eq $tool }
+        }
+    }
+
     It 'uses native range and exact constraints and imports by module specification with GUID' {
         Set-Content -LiteralPath $manifest -Value @'
 @{
@@ -79,6 +92,26 @@
         }
         Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
             $FullyQualifiedName.Name -eq 'FixtureExact' -and $FullyQualifiedName.RequiredVersion -eq [version]'2.3.4'
+        }
+    }
+
+    It 'installs with a numeric ceiling and imports with the original <Wildcard> ceiling' -ForEach @(
+        @{ Wildcard = '*'; Ceiling = '999999999.999999999.999999999.999999999' }
+        @{ Wildcard = '5.*'; Ceiling = '5.999999999.999999999.999999999' }
+        @{ Wildcard = '5.2.*'; Ceiling = '5.2.999999999.999999999' }
+        @{ Wildcard = '5.2.1.*'; Ceiling = '5.2.1.999999999' }
+        @{ Wildcard = '05.002.*'; Ceiling = '5.2.999999999.999999999' }
+        @{ Wildcard = '5.1*'; Ceiling = '5.1999999999.999999999.999999999' }
+    ) {
+        Set-Content -LiteralPath $manifest -Value "@{ RequiredModules = @{ ModuleName = 'FixtureTools'; MaximumVersion = '$Wildcard' } }"
+
+        & $installer
+
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'FixtureTools' -and $MaximumVersion -eq $Ceiling
+        }
+        Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter {
+            $FullyQualifiedName.Name -eq 'FixtureTools' -and $FullyQualifiedName.MaximumVersion -eq $Wildcard
         }
     }
 

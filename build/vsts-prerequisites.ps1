@@ -36,13 +36,23 @@ foreach ($dependency in $data['RequiredModules']) {
     $modules[$name] += $specification
 }
 
-foreach ($name in $modules.Keys) {
+foreach ($name in $modules.psbase.Keys) {
     foreach ($module in $modules[$name]) {
         $installParameters = @{}
         $importParameters = @{ Name = $name }
         if ($module -is [Microsoft.PowerShell.Commands.ModuleSpecification]) {
             if ($module.Version) { $installParameters.MinimumVersion = $module.Version.ToString() }
-            if ($module.MaximumVersion) { $installParameters.MaximumVersion = $module.MaximumVersion }
+            if ($module.MaximumVersion) {
+                $maximumVersion = $module.MaximumVersion
+                if ($maximumVersion.EndsWith('*')) {
+                    # Match PowerShell's wildcard ceiling with a numeric version for PowerShellGet.
+                    $ceilingComponent = '999999999'
+                    $components = $maximumVersion.Replace('*', $ceilingComponent).Split('.')
+                    $components += @($ceilingComponent) * (4 - $components.Count)
+                    $maximumVersion = ([version]($components -join '.')).ToString()
+                }
+                $installParameters.MaximumVersion = $maximumVersion
+            }
             if ($module.RequiredVersion) { $installParameters.RequiredVersion = $module.RequiredVersion.ToString() }
             $importParameters = @{ FullyQualifiedName = $module }
         }

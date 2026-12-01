@@ -11,6 +11,12 @@
     .PARAMETER SessionId
         The Live Response session ID to close (starts with CLR prefix).
 
+    .PARAMETER Confirm
+        Prompts for confirmation before closing the Live Response session.
+
+    .PARAMETER WhatIf
+        Shows what would happen without closing the session.
+
     .EXAMPLE
         Disconnect-XdrEndpointDeviceLiveResponse -SessionId "CLR0c33ce1c-1665-4e00-9059-8fa39da9e2cb"
         Closes the specified Live Response session.
@@ -24,17 +30,23 @@
         Returns the API response.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param (
         [Parameter(Mandatory = $true, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
         [string]$SessionId
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connectionChecked = $false
     }
 
     process {
+        if (-not $PSCmdlet.ShouldProcess($SessionId, 'Close Live Response session')) { return }
+        if (-not $connectionChecked) {
+            Update-XdrConnectionSettings
+            $connectionChecked = $true
+        }
+
         $body = @{
             session_id = $SessionId
         } | ConvertTo-Json -Depth 10

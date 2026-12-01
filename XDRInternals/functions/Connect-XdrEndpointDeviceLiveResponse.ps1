@@ -46,6 +46,12 @@
         Suppresses the live status table shown during multi-device non-interactive session
         creation. Returned session objects are unchanged.
 
+    .PARAMETER Confirm
+        Prompts for confirmation before opening a Live Response session on the device.
+
+    .PARAMETER WhatIf
+        Shows what would happen without creating a session.
+
     .EXAMPLE
         Connect-XdrEndpointDeviceLiveResponse -DeviceId "980dddb7036eae7e38d30dee7f11b51e573a6fc2"
         Opens an interactive Live Response session to the specified device.
@@ -79,7 +85,7 @@
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Parameters required by PSReadLine key handler scriptblock signature')]
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param (
         [Parameter(Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
         [Alias('MachineId', 'SenseMachineId')]
@@ -105,7 +111,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connectionChecked = $false
 
         $knownCommands = @(
             'analyze', 'cd', 'cls', 'connect', 'connections', 'dir', 'drivers',
@@ -119,6 +125,12 @@
     }
 
     process {
+        if (-not $PSCmdlet.ShouldProcess($DeviceId, 'Open Live Response session')) { return }
+        if (-not $connectionChecked) {
+            Update-XdrConnectionSettings
+            $connectionChecked = $true
+        }
+
         if ($NonInteractive) {
             $pendingDeviceIds.Add([PSCustomObject]@{
                     DeviceId   = $DeviceId
@@ -288,7 +300,7 @@
                         }
 
                         try {
-                            Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -ErrorAction SilentlyContinue
+                            Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false -ErrorAction SilentlyContinue
                         } catch {
                             Write-Verbose "Failed to disconnect session $sessionId after connection failure: $_"
                         }
@@ -315,7 +327,7 @@
 
         if (-not $connected) {
             Write-Error "Session connection timed out after $maxWait seconds"
-            try { Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId } catch { Write-Verbose "Cleanup disconnect failed: $_" }
+            try { Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false } catch { Write-Verbose "Cleanup disconnect failed: $_" }
             return
         }
 
@@ -430,7 +442,7 @@
                 if ($trimmed -in @('disconnect', 'exit', 'quit')) {
                     Write-Host "Disconnecting..." -ForegroundColor Yellow
                     try {
-                        Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId
+                        Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false
                     } catch {
                         Write-Warning "Error closing session: $_"
                     }
@@ -840,6 +852,9 @@
             $knownCommands = @($SharedParameters.KnownCommands)
 
             $webSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            if (-not [string]::IsNullOrWhiteSpace([string]$SharedParameters.UserAgent)) {
+                $webSession.UserAgent = [string]$SharedParameters.UserAgent
+            }
             foreach ($cookieInfo in $SharedParameters.CookieData) {
                 $cookie = [System.Net.Cookie]::new($cookieInfo.Name, $cookieInfo.Value, $cookieInfo.Path, $cookieInfo.Domain)
                 $webSession.Cookies.Add($cookie)
@@ -1063,6 +1078,7 @@
             BaseUrl       = $requestContext.BaseUrl
             CookieData    = $requestContext.CookieData
             HeadersData   = $requestContext.HeadersData
+            UserAgent     = $requestContext.UserAgent
             KnownCommands = $knownCommands
         } -BatchStartedScript {
             param($BatchNumber, $TotalBatches, $Items)

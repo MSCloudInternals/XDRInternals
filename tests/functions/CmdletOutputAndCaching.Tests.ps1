@@ -11,6 +11,31 @@ Describe 'Cmdlet output and caching behavior' -Tag 'Functions', 'Output', 'Cachi
         }
     }
 
+    It 'sends invariant Action Center history dates with <Name>' -ForEach @(
+        @{ Name = 'an explicit start date'; Window = @{ FromDate = [datetime]::new(2025, 1, 2, 3, 4, 5, 456, [DateTimeKind]::Utc) } }
+        @{ Name = 'a month lookback'; Window = @{ Months = 1 } }
+    ) {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ Results = [pscustomobject]@{ Id = 'history-record' } }
+        } -ModuleName XDRInternals
+
+        $toDate = [datetime]::new(2025, 2, 2, 3, 4, 5, 456, [DateTimeKind]::Utc)
+        $thread = [System.Threading.Thread]::CurrentThread
+        $previousCulture = $thread.CurrentCulture
+        try {
+            $thread.CurrentCulture = [cultureinfo]'th-TH'
+            $result = Get-XdrActionsCenterHistory -ToDate $toDate @Window
+        } finally {
+            $thread.CurrentCulture = $previousCulture
+        }
+
+        $result.Id | Should -Be 'history-record'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Uri.Query -cmatch '[?&]fromDate=2025-01-02T03%3A04%3A05\.456Z(&|$)' -and
+            $Uri.Query -cmatch '[?&]toDate=2025-02-02T03%3A04%3A05\.456Z(&|$)'
+        }
+    }
+
     It 'documents and refreshes the device group cache when creating RBAC groups' {
         Mock Get-XdrEndpointDeviceRbacGroup {
             @(

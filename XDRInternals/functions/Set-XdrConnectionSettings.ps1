@@ -77,6 +77,7 @@
         }
         # Create session and cookies
         $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = Get-XdrDefaultUserAgent
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
 
         if ($PSBoundParameters.ContainsKey('Xsrf')) {
@@ -139,12 +140,14 @@
     if ($PSBoundParameters.ContainsKey('ResetWebSession')) {
         # Set tenant id
         $TenantId = $script:headers["x-tid"]
+        $userAgent = [string]$script:session.UserAgent
         # Reset the existing WebSession by creating a new one
         Write-Verbose "Resetting existing WebSession to remove old headers and cookies"
         $SccAuthValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['sccauth'].Value
         $XsrfValue = $script:session.cookies.GetCookies("https://security.microsoft.com")['xsrf-token'].Value
         # Create session and cookies
         $candidateSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $candidateSession.UserAgent = if ([string]::IsNullOrWhiteSpace($userAgent)) { Get-XdrDefaultUserAgent } else { $userAgent }
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("sccauth", $SccAuthValue, "/", "security.microsoft.com")))
         $candidateSession.Cookies.Add((New-Object System.Net.Cookie("XSRF-TOKEN", $XsrfValue, "/", "security.microsoft.com")))
     }

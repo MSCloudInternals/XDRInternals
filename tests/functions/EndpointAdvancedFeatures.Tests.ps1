@@ -41,117 +41,85 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
     }
 }
 
-Describe 'Endpoint automated attack disruption exclusions' -Tag 'Functions', 'Endpoint' {
-    BeforeEach {
-        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        Mock Get-XdrCache { $null } -ModuleName XDRInternals
-        Mock Clear-XdrCache {} -ModuleName XDRInternals
-        Mock Set-XdrCache {} -ModuleName XDRInternals
-        Mock Invoke-RestMethod {
-            if ($Uri -like '*/IP') {
-                [pscustomobject]@{ ExclusionType = 'IP'; Exclusions = @() }
-            } elseif ($Uri -like '*/deviceTag/default') {
-                [pscustomobject]@{ ExclusionType = 'DeviceTag'; DefaultIdentifiers = @() }
-            } else {
-                [pscustomobject]@{ ExclusionType = 'DeviceTag'; Exclusions = @() }
-            }
-        } -ModuleName XDRInternals
+Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach @(
+    @{ Type = 'ip'; Path = 'disrupt/api/exclusions/IP'; ResponseType = 'IP'; Collection = 'Exclusions' }
+    @{ Type = 'devicetag'; Path = 'disrupt/api/exclusions/DeviceTag'; ResponseType = 'DeviceTag'; Collection = 'Exclusions' }
+    @{ Type = 'defaultdevicetag'; Path = 'disrupt/api/exclusions/deviceTag/default'; ResponseType = 'DeviceTag'; Collection = 'DefaultIdentifiers' }
+    @{ Type = $null; Path = 'mdeCustomCollection/model'; ResponseType = $null; Collection = 'platforms' }
+) {
+    BeforeAll {
+        $command = 'Get-XdrEndpointConfigurationCustomCollectionModel'
+        $arguments = @{}
+        if ($Type) {
+            $command = 'Get-XdrEndpointConfigurationAttackDisruptionExclusion'
+            $arguments.Type = $Type
+        }
+        $expectedUri = "https://security.microsoft.com/apiproxy/mtp/$Path"
     }
 
-    It 'routes each supported device exclusion type to its captured endpoint' -ForEach @(
-        @{ Type = 'IP'; Path = 'IP'; ResponseType = 'IP'; Collection = 'Exclusions' }
-        @{ Type = 'DeviceTag'; Path = 'DeviceTag'; ResponseType = 'DeviceTag'; Collection = 'Exclusions' }
-        @{ Type = 'DefaultDeviceTag'; Path = 'deviceTag/default'; ResponseType = 'DeviceTag'; Collection = 'DefaultIdentifiers' }
+    BeforeEach {
+        InModuleScope XDRInternals {
+            $script:previousEndpointCacheStore = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-a' -TTLMinutes 30
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw 'Unexpected route' } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $tenant = (Get-XdrCache -CacheKey XdrTenantId).Value
+            $response = @{ $Collection = @(); TenantMarker = $tenant }
+            if ($tenant -eq 'tenant-b') { $response[$Collection] = @(@{ Name = 'fixture' }) }
+            if ($ResponseType) { $response.ExclusionType = $ResponseType }
+            [pscustomobject]$response
+        } -ModuleName XDRInternals -ParameterFilter { $Method -eq 'Get' -and [string]$Uri -ceq $expectedUri }
+    }
+
+    AfterEach {
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = $script:previousEndpointCacheStore
+            $script:previousEndpointCacheStore = $null
+        }
+    }
+
+    It 'preserves empty and populated <Collection> responses and refreshes only the selected tenant' {
+        $empty = & $command @arguments -ErrorAction Stop
+        ($empty.$Collection -is [array]) | Should -BeTrue
+        $empty.$Collection.Count | Should -Be 0
+        $empty.TenantMarker | Should -Be 'tenant-a'
+        if ($ResponseType) { $empty.ExclusionType | Should -Be $ResponseType }
+
+        InModuleScope XDRInternals { Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-b' -TTLMinutes 30 }
+        $populated = & $command @arguments -ErrorAction Stop
+        $populated.$Collection[0].Name | Should -Be 'fixture'
+        (& $command @arguments -Force -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
+        (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
+
+        InModuleScope XDRInternals { Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-a' -TTLMinutes 30 }
+        (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-a'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
+    }
+
+    It 'retries <Failure> for <Collection> after a failed forced refresh' -ForEach @(
+        @{ Failure = 'null response'; Body = $null; ExpectedError = '*Invalid response*' }
+        @{ Failure = 'missing collection'; Body = [pscustomobject]@{ ExclusionType = 'IP' }; ExpectedError = '*Invalid response*' }
+        @{ Failure = 'wrong collection type'; Body = [pscustomobject]@{
+            ExclusionType = 'IP'; Exclusions = 'bad'; DefaultIdentifiers = 'bad'; platforms = 'bad'
+        }; ExpectedError = '*Invalid response*' }
+        @{ Failure = 'transport error'; Body = $null; ExpectedError = '*Request failed*' }
     ) {
-        $result = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type $Type
-
-        $result.ExclusionType | Should -Be $ResponseType
-        $result.PSObject.Properties.Name | Should -Contain $Collection
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $Method -eq 'Get' -and $Uri -eq "https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/$Path"
-        }
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $CacheKey -eq "GetXdrEndpointConfigurationAttackDisruptionExclusion$Type" -and $TTLMinutes -eq 30
-        }
-    }
-
-    It 'uses the canonical route and cache key for a case-insensitive type' {
-        Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type devicetag | Out-Null
-
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $Uri -eq 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/DeviceTag'
-        }
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $CacheKey -eq 'GetXdrEndpointConfigurationAttackDisruptionExclusionDeviceTag'
-        }
-    }
-
-    It 'returns a valid cached exclusion response without a request' {
-        Mock Get-XdrCache {
-            [pscustomobject]@{ NotValidAfter = (Get-Date).AddMinutes(5); Value = [pscustomobject]@{ ExclusionType = 'IP' } }
-        } -ModuleName XDRInternals
-
-        (Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type IP).ExclusionType | Should -Be 'IP'
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0
-    }
-
-    It 'bypasses a valid exclusion cache entry with Force' {
-        Mock Get-XdrCache {
-            [pscustomobject]@{ NotValidAfter = (Get-Date).AddMinutes(5); Value = [pscustomobject]@{ ExclusionType = 'IP' } }
-        } -ModuleName XDRInternals
-
-        (Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag -Force).ExclusionType | Should -Be 'DeviceTag'
-        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $CacheKey -eq 'GetXdrEndpointConfigurationAttackDisruptionExclusionDeviceTag'
-        }
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1
-    }
-
-    It 'does not cache a failed exclusion request' {
-        Mock Invoke-RestMethod { throw 'Request failed' } -ModuleName XDRInternals
-
-        { Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type IP -ErrorAction Stop } | Should -Throw
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0
-    }
-}
-
-Describe 'Endpoint custom data collection model' -Tag 'Functions', 'Endpoint' {
-    BeforeEach {
-        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        Mock Get-XdrCache { $null } -ModuleName XDRInternals
-        Mock Clear-XdrCache {} -ModuleName XDRInternals
-        Mock Set-XdrCache {} -ModuleName XDRInternals
+        $null = & $command @arguments -ErrorAction Stop
+        $script:endpointFailure = $true
         Mock Invoke-RestMethod {
-            [pscustomobject]@{ platforms = @([pscustomobject]@{ platform = 'Windows'; tables = @() }) }
-        } -ModuleName XDRInternals
-    }
-
-    It 'retrieves the platform and table model and caches its raw response' {
-        $model = Get-XdrEndpointConfigurationCustomCollectionModel -Force
-
-        $model.platforms[0].platform | Should -Be 'Windows'
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $Method -eq 'Get' -and $Uri -eq 'https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/model'
+            if ($Failure -eq 'transport error') { throw 'Request failed' }
+            $Body
+        } -ModuleName XDRInternals -ParameterFilter { $script:endpointFailure -and [string]$Uri -ceq $expectedUri }
+        try {
+            { & $command @arguments -Force -ErrorAction Stop } | Should -Throw -ExpectedMessage $ExpectedError
+        } finally {
+            $script:endpointFailure = $false
         }
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -ParameterFilter {
-            $CacheKey -eq 'GetXdrEndpointConfigurationCustomCollectionModel' -and $TTLMinutes -eq 30
-        }
-        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 1
-    }
 
-    It 'returns a valid cached model without a request' {
-        Mock Get-XdrCache {
-            [pscustomobject]@{ NotValidAfter = (Get-Date).AddMinutes(5); Value = [pscustomobject]@{ platforms = @() } }
-        } -ModuleName XDRInternals
-
-        (Get-XdrEndpointConfigurationCustomCollectionModel).PSObject.Properties.Name | Should -Contain 'platforms'
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0
-    }
-
-    It 'does not cache a failed model request' {
-        Mock Invoke-RestMethod { throw 'Request failed' } -ModuleName XDRInternals
-
-        { Get-XdrEndpointConfigurationCustomCollectionModel -ErrorAction Stop } | Should -Throw
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0
+        (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-a'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
     }
 }

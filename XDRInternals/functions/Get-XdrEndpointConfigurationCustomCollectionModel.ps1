@@ -37,7 +37,10 @@
 
         try {
             $uri = 'https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/model'
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
+            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            if ($result -is [array] -or $result.platforms -isnot [System.Collections.IList]) {
+                throw 'Invalid response. Expected a platforms array.'
+            }
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
             return $result
         } catch {

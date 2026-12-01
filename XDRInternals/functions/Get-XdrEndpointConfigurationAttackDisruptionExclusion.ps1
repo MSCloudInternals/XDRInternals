@@ -47,10 +47,21 @@
             Clear-XdrCache -CacheKey $cacheKey
         }
 
-        $path = if ($canonicalType -eq 'DefaultDeviceTag') { 'deviceTag/default' } else { $canonicalType }
-        $uri = "https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/$path"
+        $collection = 'Exclusions'
+        switch ($canonicalType) {
+            'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/IP' }
+            'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/DeviceTag' }
+            'DefaultDeviceTag' {
+                $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/deviceTag/default'
+                $collection = 'DefaultIdentifiers'
+            }
+        }
         try {
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
+            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            if ($result -is [array] -or $result.ExclusionType -isnot [string] -or
+                [string]::IsNullOrWhiteSpace($result.ExclusionType) -or $result.$collection -isnot [System.Collections.IList]) {
+                throw "Invalid response. Expected ExclusionType and a $collection array."
+            }
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
             return $result
         } catch {

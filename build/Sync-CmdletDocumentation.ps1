@@ -400,6 +400,14 @@ function Get-ScopedApiParameterMapping {
         return @{}
     }
 
+    if ($CmdletName -eq 'Get-XdrEndpointConfigurationAttackDisruptionExclusion' -and $AvailableParameters -contains 'Type') {
+        switch -Regex ($Uri) {
+            '/disrupt/api/exclusions/IP$' { return @{ Type = 'fixed:IP' } }
+            '/disrupt/api/exclusions/DeviceTag$' { return @{ Type = 'fixed:DeviceTag' } }
+            '/disrupt/api/exclusions/deviceTag/default$' { return @{ Type = 'fixed:DefaultDeviceTag' } }
+        }
+    }
+
     # Set-XdrEndpointAdvancedFeatures sends different parameters to seven APIs.
     # The general extractor builds one map for the whole function, so scope this
     # multi-endpoint cmdlet explicitly instead of applying PreviewFeatures to every URI.

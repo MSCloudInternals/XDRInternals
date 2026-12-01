@@ -34,3 +34,66 @@ Describe 'Set-XdrCache behavior' -Tag 'Functions', 'Cache' {
         }
     }
 }
+
+Describe 'Get-XdrTenantContext caching' -Tag 'Functions', 'Cache' {
+    BeforeEach {
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = @{}
+            $script:session = $null
+            $script:headers = @{}
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ Tenant = $Headers['tenant-id'] }
+        }
+    }
+
+    It 'reuses context without a selected tenant and ignores that entry after selection' {
+        $null = Get-XdrTenantContext
+        $null = Get-XdrTenantContext
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'reuses each tenant partition when switching and forces a refresh of only the selected tenant' {
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-b'
+        (Get-XdrTenantContext -Force).Tenant | Should -Be 'tenant-b'
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-b'
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Headers['tenant-id'] -eq 'tenant-a' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Headers['tenant-id'] -eq 'tenant-b' }
+    }
+
+    It 'refreshes an expired context without forcing the read' {
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        InModuleScope XDRInternals {
+            Set-XdrCache -CacheKey XdrTenantContext -Value @{ Tenant = 'expired' } -TTLMinutes -1
+        }
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'retries after a failed refresh and caches the recovered result' {
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        (Get-XdrTenantContext).Tenant | Should -Be 'tenant-a'
+        Mock Invoke-RestMethod -ModuleName XDRInternals { throw 'fixture transport failed' }
+        { Get-XdrTenantContext -Force } | Should -Throw '*fixture transport failed*'
+        InModuleScope XDRInternals {
+            Get-XdrCache -CacheKey XdrTenantContext -TenantId tenant-a | Should -BeNullOrEmpty
+        }
+
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{ Tenant = 'recovered' } }
+        (Get-XdrTenantContext).Tenant | Should -Be 'recovered'
+        (Get-XdrTenantContext).Tenant | Should -Be 'recovered'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
+    }
+}

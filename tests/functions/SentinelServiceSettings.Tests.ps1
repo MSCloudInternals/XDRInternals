@@ -1,9 +1,40 @@
 ﻿Describe 'Sentinel service settings' -Tag 'Functions', 'Sentinel' {
+    BeforeAll {
+        $module = Get-Module XDRInternals
+        $workspace = @{ SubscriptionId = 'sub-id'; ResourceGroupName = 'test-rg'; WorkspaceName = 'test-ws' }
+    }
+
     BeforeEach {
-        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        Mock Invoke-RestMethod {
-            [pscustomobject]@{ kind = $Setting; properties = [pscustomobject]@{ isEnabled = $true } }
+        $priorState = & $module {
+            foreach ($name in 'session', 'headers', 'XdrCacheStore') {
+                $path = "variable:script:$name"
+                [pscustomobject]@{ Path = $path; Exists = Test-Path $path; Value = (Get-Item $path -ErrorAction SilentlyContinue).Value }
+            }
+        }
+
+        & $module { $script:XdrCacheStore = @{} }
+        Set-XdrConnectionSettings -SccAuth 'fixture-auth' -Xsrf 'original' -TenantId 'fixture-tenant' 6>$null
+        & $module { $script:headers['X-Caller-Header'] = 'fixture-custom' }
+
+        Mock Invoke-WebRequest {
+            $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'rotated%2Btoken', '/', 'security.microsoft.com'))
         } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ properties = [pscustomobject]@{ isEnabled = $true } }
+        } -ModuleName XDRInternals
+    }
+
+    AfterEach {
+        & $module {
+            param($State)
+            foreach ($entry in $State) {
+                if ($entry.Exists) {
+                    Set-Item -Path $entry.Path -Value $entry.Value
+                } else {
+                    Remove-Item -Path $entry.Path -ErrorAction SilentlyContinue
+                }
+            }
+        } $priorState
     }
 
     It 'exports the workspace setting cmdlet' {
@@ -17,7 +48,7 @@
         @{ Setting = 'SecurityInsightsSecurityEventCollectionConfiguration'; Path = 'datasources/SecurityInsightsSecurityEventCollectionConfiguration'; Version = '2015-11-01-preview' }
         @{ Setting = 'SecurityEventCollectionConfiguration'; Path = 'datasources/SecurityEventCollectionConfiguration'; Version = '2015-11-01-preview' }
     ) {
-        $result = Get-XdrSentinelConfigurationSetting -SubscriptionId 'sub-id' -ResourceGroupName 'test-rg' -WorkspaceName 'test-ws' -Setting $Setting
+        $result = Get-XdrSentinelConfigurationSetting @workspace -Setting $Setting
 
         $result.properties.isEnabled | Should -BeTrue
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
@@ -27,7 +58,7 @@
     }
 
     It 'rejects unobserved setting names before sending a request' {
-        { Get-XdrSentinelConfigurationSetting -SubscriptionId 'sub-id' -ResourceGroupName 'test-rg' -WorkspaceName 'test-ws' -Setting 'Unknown' } | Should -Throw
+        { Get-XdrSentinelConfigurationSetting @workspace -Setting 'Unknown' } | Should -Throw
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
     }
 
@@ -36,7 +67,8 @@
         @{ ParameterName = 'ResourceGroupName' }
         @{ ParameterName = 'WorkspaceName' }
     ) {
-        $parameters = @{ SubscriptionId = 'sub-id'; ResourceGroupName = 'test-rg'; WorkspaceName = 'test-ws'; Setting = 'Ueba' }
+        $parameters = $workspace.Clone()
+        $parameters.Setting = 'Ueba'
         $parameters[$ParameterName] = ' '
         { Get-XdrSentinelConfigurationSetting @parameters } | Should -Throw
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
@@ -44,7 +76,7 @@
 
     It 'encodes workspace path segments without changing the selected setting' {
         Mock Invoke-RestMethod { $Uri } -ModuleName XDRInternals
-        $result = Get-XdrSentinelConfigurationSetting -SubscriptionId 'sub-id' -ResourceGroupName 'rg + team' -WorkspaceName 'test-ws' -Setting Ueba
+        $result = Get-XdrSentinelConfigurationSetting @workspace -ResourceGroupName 'rg + team' -Setting Ueba
 
         ([uri]$result).AbsoluteUri | Should -BeLike '*/resourceGroups/rg%20%2B%20team/providers/Microsoft.OperationalInsights/workspaces/test-ws/providers/Microsoft.SecurityInsights/settings/Ueba?api-version=2022-04-01-preview'
     }
@@ -55,76 +87,40 @@
         } -ModuleName XDRInternals
 
         try {
-            Get-XdrSentinelConfigurationSetting -SubscriptionId 'sub-id' -ResourceGroupName 'test-rg' -WorkspaceName 'test-ws' -Setting Ueba -ErrorAction Stop
+            Get-XdrSentinelConfigurationSetting @workspace -Setting Ueba -ErrorAction Stop
             throw 'Expected an HTTP error'
         } catch {
             $_.Exception.StatusCode | Should -Be ([System.Net.HttpStatusCode]::Forbidden)
         }
     }
-}
 
-Describe 'Sentinel connection refresh' -Tag 'Functions', 'Sentinel' {
-    It 'retains tenant headers when a session refresh rotates the XSRF cookie' {
-        InModuleScope XDRInternals {
-            $hadSession = Test-Path variable:script:session
-            $hadHeaders = Test-Path variable:script:headers
-            $previousSession = $script:session
-            $previousHeaders = $script:headers
-            try {
-                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-                $script:session.Cookies.Add([System.Net.Cookie]::new('xsrf-token', 'old', '/', 'security.microsoft.com'))
-                $script:session.Cookies.Add([System.Net.Cookie]::new('sccauth', 'session', '/', 'security.microsoft.com'))
-                $script:headers = @{ 'x-tid' = 'test-tenant'; 'tenant-id' = 'test-tenant'; 'X-XSRF-TOKEN' = 'old' }
-
-                Mock Get-XdrCache { [pscustomobject]@{ Value = 'test-tenant' } } -ParameterFilter { $CacheKey -eq 'XdrTenantId' }
-                Mock Get-XdrCache { $null } -ParameterFilter { $CacheKey -eq 'XsrfToken' }
-                Mock Invoke-WebRequest {
-                    $script:session.Cookies.GetCookies('https://security.microsoft.com')['xsrf-token'].Value = 'new'
-                }
-                Mock Set-XdrCache {}
-
-                Update-XdrConnectionSettings
-
-                $script:headers['x-tid'] | Should -Be 'test-tenant'
-                $script:headers['tenant-id'] | Should -Be 'test-tenant'
-                $script:headers['X-XSRF-TOKEN'] | Should -Be 'new'
-            } finally {
-                if ($hadSession) { $script:session = $previousSession } else { Remove-Variable -Name session -Scope Script -ErrorAction SilentlyContinue }
-                if ($hadHeaders) { $script:headers = $previousHeaders } else { Remove-Variable -Name headers -Scope Script -ErrorAction SilentlyContinue }
-            }
-            (Test-Path variable:script:session) | Should -Be $hadSession
-            (Test-Path variable:script:headers) | Should -Be $hadHeaders
+    It 'refreshes and reuses the selected tenant token after the tenant cache entry is cleared' {
+        & $module {
+            Clear-XdrCache -CacheKey XdrTenantId
+            Clear-XdrCache -CacheKey XsrfToken -TenantId 'fixture-tenant'
+            Set-XdrCache -CacheKey XsrfToken -Value 'fresh-unscoped' -TTLMinutes 5
         }
-    }
+        $bareToken = & $module { Get-XdrCache -CacheKey XsrfToken }
+        $bareToken.NotValidAfter | Should -BeGreaterThan (Get-Date)
 
-    It 'keeps the selected tenant when its cache entry has been cleared' {
-        InModuleScope XDRInternals {
-            $hadSession = Test-Path variable:script:session
-            $hadHeaders = Test-Path variable:script:headers
-            $previousSession = $script:session
-            $previousHeaders = $script:headers
-            try {
-                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-                $script:session.Cookies.Add([System.Net.Cookie]::new('xsrf-token', 'old', '/', 'security.microsoft.com'))
-                $script:session.Cookies.Add([System.Net.Cookie]::new('sccauth', 'session', '/', 'security.microsoft.com'))
-                $script:headers = @{ 'x-tid' = 'test-tenant'; 'tenant-id' = 'test-tenant'; 'X-XSRF-TOKEN' = 'old' }
+        Get-XdrSentinelConfigurationSetting @workspace -Setting Ueba | Out-Null
+        Get-XdrSentinelConfigurationSetting @workspace -Setting Ueba | Out-Null
 
-                Mock Get-XdrCache { $null }
-                Mock Invoke-WebRequest {
-                    $script:session.Cookies.GetCookies('https://security.microsoft.com')['xsrf-token'].Value = 'new'
-                }
-                Mock Set-XdrCache {}
-
-                Update-XdrConnectionSettings
-
-                $script:headers['x-tid'] | Should -Be 'test-tenant'
-                $script:headers['tenant-id'] | Should -Be 'test-tenant'
-            } finally {
-                if ($hadSession) { $script:session = $previousSession } else { Remove-Variable -Name session -Scope Script -ErrorAction SilentlyContinue }
-                if ($hadHeaders) { $script:headers = $previousHeaders } else { Remove-Variable -Name headers -Scope Script -ErrorAction SilentlyContinue }
-            }
-            (Test-Path variable:script:session) | Should -Be $hadSession
-            (Test-Path variable:script:headers) | Should -Be $hadHeaders
+        Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly
+        Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Uri -eq 'https://security.microsoft.com/?tid=fixture-tenant' -and $Method -eq 'Get' -and
+            $WebSession.Cookies.GetCookies([uri]'https://security.microsoft.com/')['sccauth'].Value -eq 'fixture-auth'
         }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 2 -Exactly
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 2 -Exactly -ParameterFilter {
+            $Headers['X-XSRF-TOKEN'] -ceq 'rotated+token' -and
+            $Headers['x-tid'] -eq 'fixture-tenant' -and $Headers['tenant-id'] -eq 'fixture-tenant' -and
+            $Headers['X-Caller-Header'] -eq 'fixture-custom'
+        }
+        $scopedToken = & $module { Get-XdrCache -CacheKey XsrfToken -TenantId 'fixture-tenant' }
+        $scopedToken.Value | Should -BeExactly 'rotated+token'
+        $scopedToken.NotValidAfter | Should -BeGreaterThan (Get-Date)
+        (& $module { (Get-XdrCache -CacheKey XsrfToken).Value }) | Should -BeExactly 'fresh-unscoped'
+        (& $module { Get-XdrCache -CacheKey XdrTenantId }) | Should -BeNullOrEmpty
     }
 }

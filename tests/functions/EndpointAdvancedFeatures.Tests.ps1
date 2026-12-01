@@ -66,10 +66,12 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Invoke-RestMethod { throw 'Unexpected route' } -ModuleName XDRInternals
         Mock Invoke-RestMethod {
-            $tenant = (Get-XdrCache -CacheKey XdrTenantId).Value
+            $tenant = InModuleScope XDRInternals { (Get-XdrCache -CacheKey XdrTenantId).Value }
             $response = @{ $Collection = @(); TenantMarker = $tenant }
             if ($tenant -eq 'tenant-b') { $response[$Collection] = @(@{ Name = 'fixture' }) }
-            if ($ResponseType) { $response.ExclusionType = $ResponseType }
+            if ($ResponseType) {
+                $response.ExclusionType = if ($tenant -eq 'tenant-b') { $ResponseType.ToLowerInvariant() } else { $ResponseType }
+            }
             [pscustomobject]$response
         } -ModuleName XDRInternals -ParameterFilter { $Method -eq 'Get' -and [string]$Uri -ceq $expectedUri }
     }
@@ -91,6 +93,7 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
         InModuleScope XDRInternals { Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-b' -TTLMinutes 30 }
         $populated = & $command @arguments -ErrorAction Stop
         $populated.$Collection[0].Name | Should -Be 'fixture'
+        if ($ResponseType) { $populated.ExclusionType | Should -BeExactly $ResponseType.ToLowerInvariant() }
         (& $command @arguments -Force -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
         (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
 
@@ -103,8 +106,14 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
         @{ Failure = 'null response'; Body = $null; ExpectedError = '*Invalid response*' }
         @{ Failure = 'missing collection'; Body = [pscustomobject]@{ ExclusionType = 'IP' }; ExpectedError = '*Invalid response*' }
         @{ Failure = 'wrong collection type'; Body = [pscustomobject]@{
-            ExclusionType = 'IP'; Exclusions = 'bad'; DefaultIdentifiers = 'bad'; platforms = 'bad'
+            ExclusionType = $ResponseType; $Collection = 'bad'
         }; ExpectedError = '*Invalid response*' }
+        if ($ResponseType) {
+            $otherType = if ($ResponseType -eq 'IP') { 'DeviceTag' } else { 'IP' }
+            @{ Failure = 'contradictory discriminator'; Body = [pscustomobject]@{
+                ExclusionType = $otherType; $Collection = @()
+            }; ExpectedError = "*Expected ExclusionType '$ResponseType'*" }
+        }
         @{ Failure = 'transport error'; Body = $null; ExpectedError = '*Request failed*' }
     ) {
         $null = & $command @arguments -ErrorAction Stop

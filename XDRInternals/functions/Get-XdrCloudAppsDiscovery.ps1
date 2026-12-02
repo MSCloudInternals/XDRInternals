@@ -321,8 +321,8 @@
             foreach ($item in $Items) {
                 if ($AddContext -and $null -ne $item) {
                     $item = $item.PSObject.Copy()
-                    $item | Add-Member -NotePropertyName 'SourceStreamId' -NotePropertyValue $StreamIdValue -Force
-                    $item | Add-Member -NotePropertyName 'SourceStreamName' -NotePropertyValue $StreamNameValue -Force
+                    Add-Member -InputObject $item -NotePropertyName 'SourceStreamId' -NotePropertyValue $StreamIdValue -Force
+                    Add-Member -InputObject $item -NotePropertyName 'SourceStreamName' -NotePropertyValue $StreamNameValue -Force
                 }
                 ,$item
             }
@@ -397,7 +397,7 @@
 
                     try {
                         $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { $response.data } else { $response }
+                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryCategoryStat')
@@ -519,7 +519,7 @@
 
                     try {
                         $response = Invoke-RestMethod -Uri $Uri -Method Post -Body $Body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { $response.data } else { $response }
+                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, "XdrCloudAppsDiscovery$EntityType")
@@ -607,7 +607,7 @@
 
                             try {
                                 $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { $response.data } else { $response }
+                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopApp')
@@ -651,7 +651,7 @@
 
                             try {
                                 $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { $response.data } else { $response }
+                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopCategory')
@@ -689,7 +689,7 @@
 
                             try {
                                 $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { $response.data } else { $response }
+                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
                                         $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopEntity')
@@ -742,7 +742,7 @@
 
                     try {
                         $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { $response.data } else { $response }
+                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {
                                 $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryUnsanctionedApp')

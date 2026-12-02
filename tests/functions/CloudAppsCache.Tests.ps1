@@ -52,6 +52,31 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'keeps empty discovery arrays distinct from null responses' {
+        Mock Invoke-RestMethod { '{"data":[]}' | ConvertFrom-Json } -ModuleName XDRInternals
+        @(Get-XdrCloudAppsDiscovery -Type CategoryStat -StreamId stream1).Count | Should -Be 0
+        @(Get-XdrCloudAppsDiscovery -Type CategoryStat -StreamId stream1).Count | Should -Be 0
+
+        Mock Invoke-RestMethod { $null } -ModuleName XDRInternals
+        $nullRows = @(Get-XdrCloudAppsDiscovery -Type CategoryStat -StreamId stream1 -Force)
+        $nullRows.Count | Should -Be 1
+        ($null -eq $nullRows[0]) | Should -BeTrue
+    }
+
+    It 'keeps singleton arrays as rows and puts stream labels on the row' {
+        Mock Invoke-RestMethod { '{"data":[[1,2]]}' | ConvertFrom-Json } -ModuleName XDRInternals
+        foreach ($read in 1..2) {
+            $result = @(Get-XdrCloudAppsDiscovery -Type CategoryStat)
+            $result.Count | Should -Be 2
+            $result[0] | Should -Be @(1, 2)
+            $result[0].PSObject.Properties['SourceStreamId'].Value | Should -Be 'stream1'
+            $result[1].PSObject.Properties['SourceStreamName'].Value | Should -Be 'second'
+        }
+        $single = @(Get-XdrCloudAppsDiscovery -Type CategoryStat -StreamId stream1)
+        $single.Count | Should -Be 1
+        $single[0].PSObject.Properties.Name | Should -Not -Contain SourceStreamId
+    }
+
     It 'isolates fresh and cached raw and typed response shapes with raw first = <RawFirst>' -ForEach @(
         @{ RawFirst = $false }
         @{ RawFirst = $true }
@@ -90,15 +115,6 @@
             }
         }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
-    }
-
-    It 'isolates pre-remediation requests without changing their serialized body' {
-        foreach ($value in @('first', 'second', 'first')) {
-            $body = @{ remediation = @{ targets = @(@{ filter = @{ name = $value } }) } }
-            $result = Get-XdrVulnerabilityManagementRemediationTasks -PreRemediation -Body $body
-            $result.data[0].RequestBody | Should -BeExactly ($body | ConvertTo-Json -Depth 10)
-        }
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 }
 

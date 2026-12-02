@@ -42,9 +42,9 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
 }
 
 Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach @(
-    @{ Type = 'ip'; Path = 'disrupt/api/exclusions/IP'; ResponseType = 'IP'; Collection = 'Exclusions' }
-    @{ Type = 'devicetag'; Path = 'disrupt/api/exclusions/DeviceTag'; ResponseType = 'DeviceTag'; Collection = 'Exclusions' }
-    @{ Type = 'defaultdevicetag'; Path = 'disrupt/api/exclusions/deviceTag/default'; ResponseType = 'DeviceTag'; Collection = 'DefaultIdentifiers' }
+    @{ Type = 'ip'; Path = 'exclusionsApi/exclusions/IP'; ResponseType = 'IP'; Collection = 'Exclusions' }
+    @{ Type = 'devicetag'; Path = 'exclusionsApi/exclusions/DeviceTag'; ResponseType = 'DeviceTag'; Collection = 'Exclusions' }
+    @{ Type = 'defaultdevicetag'; Path = 'exclusionsApi/exclusions/deviceTag/default'; ResponseType = 'DeviceTag'; Collection = 'DefaultIdentifiers' }
     @{ Type = $null; Path = 'mdeCustomCollection/model'; ResponseType = $null; Collection = 'platforms' }
 ) {
     BeforeAll {

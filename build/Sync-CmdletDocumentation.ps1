@@ -402,9 +402,9 @@ function Get-ScopedApiParameterMapping {
 
     if ($CmdletName -eq 'Get-XdrEndpointConfigurationAttackDisruptionExclusion' -and $AvailableParameters -contains 'Type') {
         switch -Regex ($Uri) {
-            '/disrupt/api/exclusions/IP$' { return @{ Type = 'fixed:IP' } }
-            '/disrupt/api/exclusions/DeviceTag$' { return @{ Type = 'fixed:DeviceTag' } }
-            '/disrupt/api/exclusions/deviceTag/default$' { return @{ Type = 'fixed:DefaultDeviceTag' } }
+            '/exclusionsApi/exclusions/IP$' { return @{ Type = 'fixed:IP' } }
+            '/exclusionsApi/exclusions/DeviceTag$' { return @{ Type = 'fixed:DeviceTag' } }
+            '/exclusionsApi/exclusions/deviceTag/default$' { return @{ Type = 'fixed:DefaultDeviceTag' } }
         }
     }
 

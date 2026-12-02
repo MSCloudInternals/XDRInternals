@@ -50,10 +50,10 @@
         $expectedExclusionType = $canonicalType
         $collection = 'Exclusions'
         switch ($canonicalType) {
-            'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/IP' }
-            'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/DeviceTag' }
+            'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP' }
+            'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag' }
             'DefaultDeviceTag' {
-                $uri = 'https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/deviceTag/default'
+                $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default'
                 $expectedExclusionType = 'DeviceTag'
                 $collection = 'DefaultIdentifiers'
             }

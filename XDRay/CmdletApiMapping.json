@@ -275,21 +275,21 @@
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/DeviceTag",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag",
     "Parameters": {
       "Type": "fixed:DeviceTag"
     }
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/deviceTag/default",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default",
     "Parameters": {
       "Type": "fixed:DefaultDeviceTag"
     }
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/disrupt/api/exclusions/IP",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP",
     "Parameters": {
       "Type": "fixed:IP"
     }

@@ -315,14 +315,16 @@
         # Helper function to add stream context to results
         function Add-StreamContext {
             param ($Items, $StreamIdValue, $StreamNameValue, $AddContext)
+            if ($null -eq $Items) {
+                return $null
+            }
             foreach ($item in $Items) {
-                if ($null -eq $item) { continue }
-                if ($AddContext) {
+                if ($AddContext -and $null -ne $item) {
                     $item = $item.PSObject.Copy()
                     $item | Add-Member -NotePropertyName 'SourceStreamId' -NotePropertyValue $StreamIdValue -Force
                     $item | Add-Member -NotePropertyName 'SourceStreamName' -NotePropertyValue $StreamNameValue -Force
                 }
-                $item
+                ,$item
             }
         }
 

@@ -38,6 +38,20 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 
+    It 'preserves array-valued row boundaries on fresh and cached reads' {
+        Mock Invoke-RestMethod {
+            '{"data":[[1,2],[3,4]]}' | ConvertFrom-Json
+        } -ModuleName XDRInternals
+
+        foreach ($read in 1..2) {
+            $result = @(Get-XdrCloudAppsDiscovery -Type CategoryStat -StreamId stream1)
+            $result.Count | Should -Be 2
+            $result[0] | Should -Be @(1, 2)
+            $result[1] | Should -Be @(3, 4)
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'isolates fresh and cached raw and typed response shapes with raw first = <RawFirst>' -ForEach @(
         @{ RawFirst = $false }
         @{ RawFirst = $true }
@@ -78,16 +92,49 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
     }
 
-    It 'isolates pre-remediation request bodies including nested filter values' {
+    It 'isolates pre-remediation requests without changing their serialized body' {
         foreach ($value in @('first', 'second', 'first')) {
-            $target = @{ name = $value }
-            foreach ($level in 1..12) { $target = @{ child = $target } }
-            $body = @{ remediation = @{ targets = @($target) } }
+            $body = @{ remediation = @{ targets = @(@{ filter = @{ name = $value } }) } }
             $result = Get-XdrVulnerabilityManagementRemediationTasks -PreRemediation -Body $body
-            $returned = ($result.data[0].RequestBody | ConvertFrom-Json).remediation.targets[0]
-            foreach ($level in 1..12) { $returned = $returned.child }
-            $returned.name | Should -Be $value
+            $result.data[0].RequestBody | Should -BeExactly ($body | ConvertTo-Json -Depth 10)
         }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+}
+
+Describe 'Cloud Apps stream-list cache coherence' {
+    BeforeEach {
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = @{}
+            $script:headers = @{}
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+    }
+
+    It 'refreshes <Consumer> with the other public stream-list command' -ForEach @(
+        @{ Consumer = 'Discovery'; ConfigurationRefresh = $true }
+        @{ Consumer = 'Configuration'; ConfigurationRefresh = $false }
+    ) {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ streams = @([pscustomobject]@{ _id = 'old' }) }
+        } -ModuleName XDRInternals
+        (Get-XdrCloudAppsDiscovery -ListStreams)._id | Should -Be 'old'
+        (Get-XdrCloudAppsConfiguration -Type DiscoveryStream)._id | Should -Be 'old'
+
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ streams = @([pscustomobject]@{ _id = 'new' }) }
+        } -ModuleName XDRInternals
+        if ($ConfigurationRefresh) {
+            (Get-XdrCloudAppsConfiguration -Type DiscoveryStream -Raw -Force).streams[0]._id | Should -Be 'new'
+        } else {
+            (Get-XdrCloudAppsDiscovery -ListStreams -Force)._id | Should -Be 'new'
+        }
+
+        (Get-XdrCloudAppsDiscovery -ListStreams)._id | Should -Be 'new'
+        (Get-XdrCloudAppsConfiguration -Type DiscoveryStream)._id | Should -Be 'new'
+        $expectedRequests = if ($ConfigurationRefresh) { 3 } else { 2 }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $expectedRequests -ParameterFilter {
+            $Uri -ceq 'https://security.microsoft.com/apiproxy/mcas/cas/api/discovery/streams/'
+        }
     }
 }

@@ -274,8 +274,33 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/GetAdvancedFeaturesSetting"
   },
   {
+    "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag",
+    "Parameters": {
+      "Type": "fixed:DeviceTag"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default",
+    "Parameters": {
+      "Type": "fixed:DefaultDeviceTag"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP",
+    "Parameters": {
+      "Type": "fixed:IP"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrEndpointConfigurationAuthenticatedTelemetry",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointConfigurationCustomCollectionModel",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/model"
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationCustomCollectionRule",

@@ -95,11 +95,15 @@
         }
     }
 
+    It 'rejects a wildcard maximum that PowerShell cannot represent before installing' {
+        Set-Content -LiteralPath $manifest -Value "@{ RequiredModules = @{ ModuleName = 'FixtureTools'; MaximumVersion = '5.2*' } }"
+
+        { & $installer } | Should -Throw
+        Should -Invoke Install-Module -Exactly 0 -Scope It
+    }
+
     It 'installs with a numeric ceiling and imports with the original <Wildcard> ceiling' -ForEach @(
         @{ Wildcard = '*'; Ceiling = '999999999.999999999.999999999.999999999' }
-        @{ Wildcard = '5.*'; Ceiling = '5.999999999.999999999.999999999' }
-        @{ Wildcard = '5.2.*'; Ceiling = '5.2.999999999.999999999' }
-        @{ Wildcard = '5.2.1.*'; Ceiling = '5.2.1.999999999' }
         @{ Wildcard = '05.002.*'; Ceiling = '5.2.999999999.999999999' }
         @{ Wildcard = '5.1*'; Ceiling = '5.1999999999.999999999.999999999' }
     ) {

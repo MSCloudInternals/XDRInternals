@@ -6,6 +6,59 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
+    It 'does not cache a full read when a later page reports a larger total' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -like '*pageIndex=1&*') {
+                return [pscustomobject]@{ numOfResults = 200; results = @(1..100) }
+            }
+            [pscustomobject]@{ numOfResults = 201; results = @(101..200) }
+        }
+        $warnings = @()
+        @(Get-XdrVulnerabilityManagementProducts -WarningVariable warnings -WarningAction SilentlyContinue) | Should -HaveCount 200
+        ($warnings -join ' ') | Should -Match 'inconsistent totals'
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'detects overlap despite reordered object members, but preserves array order and case' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
+            if ($page -eq 1) { $script:productScan++ }
+            $json = switch ($page) {
+                1 { '{"id":1,"info":{"name":"ABC","items":[{"b":2,"a":1},"x"]}}' }
+                2 { '{"info":{"items":["x",{"a":1,"b":2}],"name":"ABC"},"id":1}' }
+                3 {
+                    if ($script:productScan -eq 1) {
+                        '{"info":{"items":[{"a":1,"b":2},"x"],"name":"ABC"},"id":1}'
+                    } else {
+                        '{"info":{"items":[{"a":1,"b":2},"x"],"name":"abc"},"id":1}'
+                    }
+                }
+            }
+            [pscustomobject]@{ numOfResults = 3; results = @(ConvertFrom-Json -InputObject $json) }
+        }
+        $items = @(Get-XdrVulnerabilityManagementProducts)
+        $items[2].info.name | Should -BeExactly 'abc'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'does not accept a verification scan whose later page reports a different total' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -like '*pageIndex=1&*') {
+                $script:productScan++
+                return [pscustomobject]@{ numOfResults = 2; results = @('first') }
+            }
+            if ($script:productScan -eq 1) {
+                return [pscustomobject]@{ numOfResults = 2; results = @('first') }
+            }
+            [pscustomobject]@{ numOfResults = 3; results = @('recovered') }
+        }
+        @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue) | Should -Be @('first', 'first')
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'uses 100-row pages and keeps the default sort for a full inventory read' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {

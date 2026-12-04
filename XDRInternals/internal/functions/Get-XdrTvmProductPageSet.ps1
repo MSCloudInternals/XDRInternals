@@ -15,8 +15,6 @@
         Name of the inventory used in progress and error output.
     .PARAMETER CountOnly
         Returns only the validated count from the first page.
-    .PARAMETER TrackProductOverlap
-        Records exact cross-page payload overlap for a full products inventory read.
     .EXAMPLE
         Get-XdrTvmProductPageSet -BaseUri $productsUri -Headers $tvmHeaders -DisplayName 'products'
         Retrieves the complete products result and its reported count.
@@ -31,6 +29,31 @@
         [switch]$CountOnly
     )
 
+    function ConvertTo-ComparableProductValue {
+        param($Value, [int]$RemainingDepth = 100)
+
+        if ($RemainingDepth -lt 0) { throw 'Product payload exceeds the comparison depth.' }
+        if ($Value -is [System.Collections.IDictionary] -or $Value -is [pscustomobject]) {
+            $dictionary = $Value -is [System.Collections.IDictionary]
+            [string[]]$names = if ($dictionary) { @($Value.Keys) } else { @($Value.PSObject.Properties.Name) }
+            if ($null -ne $names) { [Array]::Sort($names, [StringComparer]::Ordinal) }
+            $ordered = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+            foreach ($name in $names) {
+                $memberValue = if ($dictionary) { ,$Value[$name] } else { ,$Value.PSObject.Properties[$name].Value }
+                $ordered.Add($name, (ConvertTo-ComparableProductValue $memberValue ($RemainingDepth - 1)))
+            }
+            return $ordered
+        }
+        if ($Value -is [array]) {
+            $items = [object[]]::new($Value.Length)
+            for ($index = 0; $index -lt $Value.Length; $index++) {
+                $items[$index] = ConvertTo-ComparableProductValue $Value[$index] ($RemainingDepth - 1)
+            }
+            return ,$items
+        }
+        return $Value
+    }
+
     $allResults = [System.Collections.Generic.List[object]]::new()
     $pageIndex = 1
     $totalResults = 0
@@ -40,6 +63,7 @@
     $pageProductCounts = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     $hasProductOverlap = $false
     $productComparisonUnavailable = $false
+    $hasInconsistentTotal = $false
     $pageSizeQuery = if (-not $CountOnly -and $MaxResults -eq 0) { '&pageSize=100' } else { '' }
 
     do {
@@ -56,18 +80,21 @@
             throw "Missing results array for $DisplayName (page $pageIndex)."
         }
 
-        if ($pageIndex -eq 1) {
+        $countValue = $response.numOfResults
+        if ($pageIndex -eq 1 -or ($targetCount -eq $totalResults -and $null -ne $countValue)) {
             [long]$reportedCount = 0
-            $countValue = $response.numOfResults
-            if (($countValue -isnot [int] -and $countValue -isnot [long] -and $countValue -isnot [string]) -or
-                -not [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)) {
+            $validCount = ($countValue -is [int] -or $countValue -is [long] -or $countValue -is [string]) -and
+                [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)
+            if ($pageIndex -gt 1) {
+                $hasInconsistentTotal = $hasInconsistentTotal -or -not $validCount -or $reportedCount -ne $totalResults
+            } elseif (-not $validCount) {
                 throw "Invalid total count for $DisplayName."
+            } else {
+                if ($CountOnly) { return @{ TotalCount = $reportedCount } }
+                $totalResults = $reportedCount
+                $targetCount = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }
+                Write-Information "Total $DisplayName available: $totalResults$(if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { " (retrieving top $MaxResults)" })" -InformationAction Continue
             }
-            if ($CountOnly) { return @{ TotalCount = $reportedCount } }
-            $totalResults = $reportedCount
-            $targetCount = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }
-            Write-Information "Total $DisplayName available: $totalResults$(if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { " (retrieving top $MaxResults)" })" -InformationAction Continue
-
         }
 
         if ($response.results) {
@@ -75,7 +102,8 @@
             foreach ($item in $response.results) {
                 if (-not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
                     try {
-                        $key = ConvertTo-Json -InputObject $item -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
+                        $comparable = ConvertTo-ComparableProductValue $item
+                        $key = ConvertTo-Json -InputObject $comparable -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
                         if (-not $productPages.ContainsKey($key)) {
                             $productPages.Add($key, $pageIndex)
                         } elseif ($productPages[$key] -ne $pageIndex) {
@@ -119,5 +147,6 @@
         ProductMultiplicity = $productMultiplicity
         HasProductOverlap = $hasProductOverlap
         ProductComparisonUnavailable = $productComparisonUnavailable
+        HasInconsistentTotal = $hasInconsistentTotal
     }
 }

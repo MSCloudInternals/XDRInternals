@@ -930,16 +930,17 @@
                                 if ($null -ne $pageNewestUnixSecond -and $pageNewestUnixSecond -gt $probeSecond) {
                                     throw "Chunk $chunkIndex : Timeline order changed while checking the tied timestamp second."
                                 }
-                                if ($null -ne $pageNewestUnixSecond -and $pageNewestUnixSecond -eq $probeSecond) {
+                                $probeBelowWindow = $null -ne $pageOldestTimestamp -and $pageOldestTimestamp -lt $chunkFromUtc
+                                if ($null -ne $pageNewestUnixSecond -and $pageNewestUnixSecond -eq $probeSecond -and -not $probeBelowWindow) {
                                     throw "Chunk $chunkIndex : UnpageableBoundary - more than 1000 rows occupy one API timestamp second."
                                 }
                                 foreach ($pageEvent in $pendingPage) { $chunkEvents.Add($pageEvent.Event) }
-                                if ($responseData.Count -eq 0 -or $probeSecond -le $fromUnix) { break }
+                                if ($responseData.Count -eq 0 -or $probeBelowWindow) { break }
                                 $currentToUnix = $probeSecond
                                 $probeSecond = $null
                                 $pendingPage = $null
-                                $replaySecond = $null
-                                $observedBoundary = $null
+                                $replaySecond = $pageNewestUnixSecond
+                                $observedBoundary = & $getBoundaryCounts $pageEvents $replaySecond
                                 $requestPageSize = $pageSize
                                 continue
                             }

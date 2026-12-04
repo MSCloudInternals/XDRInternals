@@ -150,6 +150,35 @@
         { & $script:readWindow 0 13 2 } | Should -Throw '*failed*'
     }
 
+    It 'rejects a replay that loses the older event seen by the 1000-row probe' {
+        $events = @(foreach ($row in 1..1000) {
+            [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(12); Name = "tie-$row"; RowNumber = $row }
+        })
+        $events += [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(11); Name = 'deferred' }
+        $events += [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(10); Name = 'older' }
+        $replayUpperBound = [datetimeoffset]::new($script:epoch.AddSeconds(12)).ToUnixTimeSeconds()
+        @{ Events = $events; HideBoundaryAt = $replayUpperBound } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        { & $script:readWindow 0 13 1000 } | Should -Throw '*failed*'
+    }
+
+    It 'uses the exact inclusive lower bound on the density probe (page size <Size>, offset <Offset>)' -ForEach @(
+        @{ Size = 250; Offset = 250 }, @{ Size = 1000; Offset = 250 },
+        @{ Size = 250; Offset = 500 }, @{ Size = 1000; Offset = 500 }
+    ) {
+        $events = @(foreach ($row in 1..1000) {
+            [pscustomobject]@{ Timestamp = $script:epoch.AddMilliseconds(10750); Name = "tie-$row"; RowNumber = $row }
+        })
+        $events += [pscustomobject]@{ Timestamp = $script:epoch.AddMilliseconds(10000 + $Offset); Name = 'probe' }
+        @{ Events = $events } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        if ($Offset -eq 500) {
+            { & $script:readWindow 10.5 12 $Size } | Should -Throw '*failed*'
+        } else {
+            $result = @(& $script:readWindow 10.5 12 $Size)
+            $result | Should -HaveCount 1000
+            $result.Name | Should -Not -Contain 'probe'
+        }
+    }
+
     It 'finishes before an out-of-window dense second at page size <Size>' -ForEach @(
         @{ Size = 250 }, @{ Size = 1000 }
     ) {

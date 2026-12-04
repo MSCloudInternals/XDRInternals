@@ -656,6 +656,53 @@
 
             $operationStartTime = [System.Diagnostics.Stopwatch]::StartNew()
 
+            $canonicalizePayload = {
+                param($Value)
+
+                if ($Value -is [System.Collections.IDictionary]) {
+                    $ordered = [ordered]@{}
+                    foreach ($name in @($Value.psbase.Keys | Sort-Object)) {
+                        $ordered[[string]$name] = & $canonicalizePayload $Value[$name]
+                    }
+                    return $ordered
+                }
+                if ($Value -is [System.Management.Automation.PSCustomObject]) {
+                    $ordered = [ordered]@{}
+                    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
+                        $ordered[$property.Name] = & $canonicalizePayload $property.Value
+                    }
+                    return $ordered
+                }
+                if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+                    $items = [System.Collections.Generic.List[object]]::new()
+                    foreach ($item in $Value) {
+                        $items.Add((& $canonicalizePayload $item))
+                    }
+                    return ,$items.ToArray()
+                }
+                return $Value
+            }
+
+            $getStableTimelineJson = {
+                param($Event, $UtcTimestamp)
+
+                # Id, RowNumber and Description can be regenerated when a page is replayed.
+                # Retain EventId, ReportId and the remaining payload to distinguish real rows.
+                $stablePayload = [ordered]@{}
+                foreach ($property in ($Event.PSObject.Properties | Sort-Object Name)) {
+                    if ($property.Name -notin @('Id', 'RowNumber', 'Description')) {
+                        $stablePayload[$property.Name] = if ($null -ne $UtcTimestamp -and $property.Name -eq 'Timestamp') {
+                            $UtcTimestamp.ToString('o', [cultureinfo]::InvariantCulture)
+                        } else {
+                            & $canonicalizePayload $property.Value
+                        }
+                    }
+                }
+                return $stablePayload | ConvertTo-Json -Depth 20 -Compress
+            }
+            $baseQueryParams.CanonicalizePayload = $canonicalizePayload.ToString()
+            $baseQueryParams.GetStableTimelineJson = $getStableTimelineJson.ToString()
+
             # Shared chunk processing script - used by both PS7 parallel and PS5.1 runspace approaches
             # Takes parameters for all required context since it runs in isolated threads/runspaces
             $chunkProcessingScript = {
@@ -691,6 +738,21 @@
                 $baseDelay = $baseParams.RetryDelaySeconds
                 $requestTimeout = $baseParams.RequestTimeoutSec
                 $pageSize = $baseParams.PageSize
+                $canonicalizePayload = [scriptblock]::Create($baseParams.CanonicalizePayload)
+                $getStableTimelineJson = [scriptblock]::Create($baseParams.GetStableTimelineJson)
+                $getBoundaryCounts = {
+                    param($Rows, $Second)
+
+                    $counts = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                    foreach ($row in $Rows) {
+                        if ($row.UnixSecond -ne $Second) { continue }
+                        $key = & $getStableTimelineJson $row.Event $row.TimestampUtc
+                        [int]$count = 0
+                        $null = $counts.TryGetValue($key, [ref]$count)
+                        $counts[$key] = $count + 1
+                    }
+                    return ,$counts
+                }
 
                 # Chunk-level retry loop
                 $chunkAttempt = 0
@@ -704,7 +766,8 @@
                     $requestPageSize = $pageSize
                     $probeSecond = $null
                     $pendingPage = $null
-                    $minimumReplayRows = 0
+                    $replaySecond = $null
+                    $observedBoundary = $null
                     $progressFile = Join-Path $tempPath "progress_$chunkIndex.txt"
                     $lastProgressWriteUtc = [datetime]::MinValue
 
@@ -798,20 +861,12 @@
                                 $hasErrors) {
                                 throw "Chunk $chunkIndex : Identity timeline page was incomplete."
                             }
-                            if ($null -eq $probeSecond -and $pageCount -lt $minimumReplayRows) {
-                                throw "Chunk $chunkIndex : Timeline replay returned fewer rows than were already observed at its boundary."
-                            }
-                            if ($responseData.Count -eq 0 -and $null -eq $probeSecond) {
-                                break
-                            }
-
                             $requestFromDate = [datetimeoffset]::FromUnixTimeSeconds($fromUnix).UtcDateTime
                             $requestToDate = [datetimeoffset]::FromUnixTimeSeconds($currentToUnix).UtcDateTime
                             $previousTimestamp = $null
                             $pageOldestTimestamp = $null
                             $pageNewestUnixSecond = $null
                             $pageOldestUnixSecond = $null
-                            $oldestSecondRows = 0
                             $pageEvents = [System.Collections.Generic.List[object]]::new()
                             foreach ($timelineEvent in $responseData) {
                                 if (-not $timelineEvent.PSObject.Properties['Timestamp'] -or
@@ -851,9 +906,7 @@
                                     $pageNewestUnixSecond = $eventUnixSecond
                                 }
                                 $pageOldestTimestamp = $eventTimestamp
-                                if ($pageOldestUnixSecond -ne $eventUnixSecond) { $oldestSecondRows = 0 }
                                 $pageOldestUnixSecond = $eventUnixSecond
-                                $oldestSecondRows++
 
                                 # Padding rows still determine raw ordering and pagination,
                                 # but only the exact logical half-open interval is returned.
@@ -864,6 +917,7 @@
                                 $pageEvents.Add([PSCustomObject]@{
                                         Event = $timelineEvent
                                         UnixSecond = $eventUnixSecond
+                                        TimestampUtc = $eventTimestamp
                                     })
                             }
 
@@ -884,15 +938,44 @@
                                 $currentToUnix = $probeSecond
                                 $probeSecond = $null
                                 $pendingPage = $null
-                                $minimumReplayRows = 0
+                                $replaySecond = $null
+                                $observedBoundary = $null
                                 $requestPageSize = $pageSize
                                 continue
                             }
 
                             $pageIsFull = $responseData.Count -eq $requestPageSize
+                            $reachedLowerBound = $null -ne $pageOldestTimestamp -and $pageOldestTimestamp -lt $chunkFromUtc
+                            $widenPage = $pageIsFull -and -not $reachedLowerBound -and
+                                $pageNewestUnixSecond -eq $pageOldestUnixSecond -and $requestPageSize -lt 1000
+                            if ($null -ne $observedBoundary) {
+                                $replayed = & $getBoundaryCounts $pageEvents $replaySecond
+                                if ($widenPage -and $pageOldestUnixSecond -eq $replaySecond) {
+                                    # Tied rows can rotate across incomplete pages, so retain the highest observed multiplicities.
+                                    foreach ($key in $replayed.Keys) {
+                                        [int]$seen = 0
+                                        $null = $observedBoundary.TryGetValue($key, [ref]$seen)
+                                        if ($replayed[$key] -gt $seen) { $observedBoundary[$key] = $replayed[$key] }
+                                    }
+                                } else {
+                                    foreach ($key in $observedBoundary.Keys) {
+                                        [int]$seen = 0
+                                        if (-not $replayed.TryGetValue($key, [ref]$seen) -or $seen -lt $observedBoundary[$key]) {
+                                            throw "Chunk $chunkIndex : Timeline replay lost rows already observed at its boundary."
+                                        }
+                                    }
+                                }
+                            }
+                            if ($reachedLowerBound) {
+                                foreach ($pageEvent in $pageEvents) { $chunkEvents.Add($pageEvent.Event) }
+                                break
+                            }
                             if ($pageIsFull -and $pageNewestUnixSecond -eq $pageOldestUnixSecond) {
                                 if ($requestPageSize -lt 1000) {
-                                    $minimumReplayRows = $pageCount
+                                    if ($null -eq $observedBoundary -or $replaySecond -ne $pageOldestUnixSecond) {
+                                        $replaySecond = $pageOldestUnixSecond
+                                        $observedBoundary = & $getBoundaryCounts $pageEvents $replaySecond
+                                    }
                                     $requestPageSize = [Math]::Min(1000, 2 * $requestPageSize)
                                 } else {
                                     $probeSecond = $pageOldestUnixSecond
@@ -914,7 +997,8 @@
                                 throw "Chunk $chunkIndex : UnpageableBoundary - cannot advance beyond timestamp $($pageOldestTimestamp.ToString('o'))"
                             }
                             $currentToUnix = $nextToUnix
-                            $minimumReplayRows = [Math]::Min($pageSize, $oldestSecondRows)
+                            $replaySecond = $pageOldestUnixSecond
+                            $observedBoundary = & $getBoundaryCounts $pageEvents $replaySecond
                             $requestPageSize = $pageSize
                         } while ($true)
 
@@ -1241,33 +1325,6 @@
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
             $chunkFiles = $successfulResults | ForEach-Object { Get-Item -LiteralPath $_.FilePath -ErrorAction Stop } | Sort-Object Name
 
-            $canonicalizePayload = {
-                param($Value)
-
-                if ($Value -is [System.Collections.IDictionary]) {
-                    $ordered = [ordered]@{}
-                    foreach ($name in @($Value.Keys | Sort-Object)) {
-                        $ordered[[string]$name] = & $canonicalizePayload $Value[$name]
-                    }
-                    return $ordered
-                }
-                if ($Value -is [System.Management.Automation.PSCustomObject]) {
-                    $ordered = [ordered]@{}
-                    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
-                        $ordered[$property.Name] = & $canonicalizePayload $property.Value
-                    }
-                    return $ordered
-                }
-                if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
-                    $items = [System.Collections.Generic.List[object]]::new()
-                    foreach ($item in $Value) {
-                        $items.Add((& $canonicalizePayload $item))
-                    }
-                    return ,$items.ToArray()
-                }
-                return $Value
-            }
-
             $addDedupedEvent = {
                 param([PSObject]$eventObject)
 
@@ -1303,15 +1360,7 @@
                     return
                 }
 
-                # Id, RowNumber and Description can be regenerated when a page is replayed.
-                # Retain EventId, ReportId and the remaining payload to distinguish real rows.
-                $stablePayload = [ordered]@{}
-                foreach ($property in ($eventObject.PSObject.Properties | Sort-Object Name)) {
-                    if ($property.Name -notin @('Id', 'RowNumber', 'Description')) {
-                        $stablePayload[$property.Name] = & $canonicalizePayload $property.Value
-                    }
-                }
-                $stableJson = $stablePayload | ConvertTo-Json -Depth 20 -Compress
+                $stableJson = & $getStableTimelineJson $eventObject
                 $stableHashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stableJson))
                 $idPrefix = if ($eventObject.PSObject.Properties['EventId'] -and
                     -not [string]::IsNullOrWhiteSpace([string]$eventObject.EventId)) {
@@ -1453,13 +1502,12 @@
             return $sortedEvents
 
         } catch {
-            Write-Error -Exception $_.Exception -Message "Failed to retrieve user timeline: $($_.Exception.Message)"
-            Write-Verbose "Full error: $($_.Exception.ToString())"
-
             # Cleanup on error
             if (-not $KeepTempFiles -and (Test-Path $runTempPath)) {
                 Remove-Item -Path $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
             }
+            Write-Verbose "Full error: $($_.Exception.ToString())"
+            Write-Error -Exception $_.Exception -Message "Failed to retrieve user timeline: $($_.Exception.Message)"
         }
     }
 }

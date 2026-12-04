@@ -20,6 +20,9 @@
             $start = [datetimeoffset]::FromUnixTimeSeconds($bounds[0]).UtcDateTime
             $end = [datetimeoffset]::FromUnixTimeSeconds($bounds[1]).UtcDateTime
             $fixture = Get-Content -LiteralPath '__FIXTURE_FILE__' -Raw | ConvertFrom-Json
+            if ($null -ne $fixture.FailChunkIndex -and $chunkIndex -eq $fixture.FailChunkIndex) {
+                throw 'fixture chunk failure'
+            }
             if ($null -ne $fixture.LegacyMaxSkip) {
                 # Shorten the historical 9,000-row rollover only for this control fixture.
                 $maxSkip = $fixture.LegacyMaxSkip
@@ -50,6 +53,9 @@
                 @{Expression={ $_.RowNumber };Descending=$descendingTie})
             $data = @($sorted | Select-Object -Skip $query.skip -First $query.count)
             if ($fixture.ShrinkOnReplay -and $query.count -gt 1) { $data = @() }
+            if ($fixture.HideBoundaryAt -eq $bounds[1]) {
+                $data = @($data | Where-Object Name -ne 'deferred')
+            }
             if ($fixture.TypedTimestamps) { foreach ($item in $data) { $item.Timestamp = [datetime]$item.Timestamp } }
             [pscustomobject]@{count=$data.Count;data=$data;errors=$null}
         }
@@ -62,12 +68,16 @@
         }
         $script:epoch = [datetimeoffset]::FromUnixTimeSeconds(1767225600).UtcDateTime
         $script:readWindow = {
-            param([double]$Start, [double]$End, [int]$PageSize, [string]$ExportPath)
+            param([double]$Start, [double]$End, [int]$PageSize, [string]$ExportPath, [int]$ChunkSizeHours)
             $params = @{
                 Upn='fixture@example.invalid';FromDate=$script:epoch.AddTicks([long]($Start * [timespan]::TicksPerSecond));ToDate=$script:epoch.AddTicks([long]($End * [timespan]::TicksPerSecond))
                 PageSize=$PageSize;MaxRetries=1;OutputPath=$TestDrive;ErrorAction='Stop'
             }
             if ($ExportPath) { $params.ExportPath = $ExportPath }
+            if ($ChunkSizeHours) {
+                $params.ChunkSizeHours = $ChunkSizeHours
+                $params.DisableAdaptiveChunking = $true
+            }
             & (Get-Module XDRInternals) { param($p) Get-XdrIdentityUserTimeline @p } $params 6>$null
         }
     }
@@ -127,6 +137,38 @@
         $events = @([pscustomobject]@{Timestamp=$script:epoch.AddSeconds(1);Name='observed'})
         @{Events=$events;ShrinkOnReplay=$true} | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
         { & $script:readWindow 0 3 1 } | Should -Throw '*failed*'
+    }
+
+    It 'rejects a replay when an older row hides a missing boundary event' {
+        $events = @(
+            [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(12); Name = 'newest' }
+            [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(11); Name = 'deferred' }
+            [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(10); Name = 'older' }
+        )
+        $replayUpperBound = [datetimeoffset]::new($script:epoch.AddSeconds(12)).ToUnixTimeSeconds()
+        @{ Events = $events; HideBoundaryAt = $replayUpperBound } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        { & $script:readWindow 0 13 2 } | Should -Throw '*failed*'
+    }
+
+    It 'finishes before an out-of-window dense second at page size <Size>' -ForEach @(
+        @{ Size = 250 }, @{ Size = 1000 }
+    ) {
+        $events = @([pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(10.5); Name = 'in-range' })
+        $events += @(foreach ($index in 1..1001) {
+            [pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(9.5); Name = "padding-$index" }
+        })
+        @{ Events = $events } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        (@(& $script:readWindow 10 12 $Size)).Name | Should -Be 'in-range'
+    }
+
+    It 'removes successful chunk files after another chunk fails without replacing an existing export' {
+        $events = @([pscustomobject]@{ Timestamp = $script:epoch.AddSeconds(10); Name = 'first chunk' })
+        @{ Events = $events; FailChunkIndex = 1 } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        $export = Join-Path $TestDrive 'existing.json'
+        Set-Content -LiteralPath $export -Value 'existing export'
+        { & $script:readWindow 0 7200 10 $export 1 } | Should -Throw '*failed*'
+        Get-Content -LiteralPath $export -Raw | Should -Match '^existing export'
+        @(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'fixture') -Directory -ErrorAction Stop) | Should -HaveCount 0
     }
 
     It 'preserves distinct identifiers and payloads while coalescing volatile representations' {

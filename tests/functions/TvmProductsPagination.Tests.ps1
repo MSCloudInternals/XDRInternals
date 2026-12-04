@@ -43,6 +43,28 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'rejects replacement of a payload with a nested dictionary field named Keys' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -like '*pageIndex=1&*') { $script:productScan++ }
+            $entry = if ($script:productScan -eq 1) {
+                [ordered]@{ Keys = 'id'; id = 1; name = 'Original' }
+            } elseif ($Uri -like '*pageIndex=1&*') {
+                [ordered]@{ Keys = 'id'; id = 1; name = 'Substitution' }
+            } else {
+                [ordered]@{ Keys = 'id'; id = 2; name = 'Recovered' }
+            }
+            [pscustomobject]@{
+                numOfResults = 2
+                results = @([pscustomobject]@{ details = $entry })
+            }
+        }
+        $items = @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue)
+        ($items.details.name -join ',') | Should -BeExactly 'Original,Original'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'does not accept a verification scan whose later page reports a different total' {
         $script:productScan = 0
         Mock Invoke-RestMethod -ModuleName XDRInternals {

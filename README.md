@@ -396,12 +396,14 @@ Typed tables created automatically:
 | Source | Tables |
 | --- | --- |
 | DeviceTimeline | `XDRDeviceTimelineProcessEvents`, `XDRDeviceTimelineFileEvents`, `XDRDeviceTimelineNetworkEvents`, `XDRDeviceTimelineRegistryEvents`, `XDRDeviceTimelineLogonEvents`, `XDRDeviceTimelineAlertEvents`, `XDRDeviceTimelineOtherEvents` |
-| IdentityTimeline | `XDRIdentityTimelineCloudAppEvents`, `XDRIdentityTimelineSignInEvents`, `XDRIdentityTimelineAlerts` |
+| IdentityTimeline | `XDRIdentityTimelineCloudAppEvents`, `XDRIdentityTimelineSignInEvents`, `XDRIdentityTimelineAlerts`, `XDRIdentityTimelineOtherEvents` |
 | CloudAppsActivityTimeline | `XDRCloudAppsActivityTimeline` |
 | Alert | `XDRAlerts` |
 | Incident | `XDRIncidents` |
 | Device | `XDRDevices` |
 | AdvancedHunting | `XDRAdvancedHuntingResults` |
+
+Identity timeline events with `SourceTable` values `MDI` or `SentinelAnomaly`, and other identity events without dedicated profiles, go to `XDRIdentityTimelineOtherEvents`. Its `Event` column retains the original record. Supply `-Source IdentityTimeline -TableName <table>` to choose a different fallback destination.
 
 Every typed table includes an `Event` dynamic column containing the complete original event, so no data is lost even when specific columns aren't promoted.
 

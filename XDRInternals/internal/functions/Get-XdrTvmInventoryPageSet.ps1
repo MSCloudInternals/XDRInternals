@@ -19,6 +19,10 @@
         Returns only the validated count from the first page.
     .PARAMETER WarnLargeInventory
         Emits the vulnerability inventory warning for requests exceeding 10,000 rows.
+    .PARAMETER TrackProductOverlap
+        Tracks exact payloads and their first page for a complete products read.
+    .PARAMETER TrackProductOverlap
+        Records exact cross-page payload overlap for a full products inventory read.
     .EXAMPLE
         Get-XdrTvmInventoryPageSet -BaseUri $productsUri -Headers $tvmHeaders -DisplayName 'products'
         Retrieves the complete products result and its reported count.
@@ -32,13 +36,18 @@
         [int]$MaxResults = 0,
         [string]$DisplayName = "items",
         [switch]$CountOnly,
-        [switch]$WarnLargeInventory
+        [switch]$WarnLargeInventory,
+        [switch]$TrackProductOverlap
     )
 
     $allResults = [System.Collections.Generic.List[object]]::new()
     $pageIndex = 1
     $totalResults = 0
     $maxPages = 1000  # Safety limit
+    $productKeys = [System.Collections.Generic.List[string]]::new()
+    $productPages = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    $hasProductOverlap = $false
+    $productComparisonUnavailable = $false
 
     do {
         $uri = "$BaseUri`?pageIndex=$pageIndex$FilterString"
@@ -75,6 +84,18 @@
 
         if ($response.results) {
             foreach ($item in $response.results) {
+                if ($TrackProductOverlap -and -not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
+                    try {
+                        $key = ConvertTo-Json -InputObject $item -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
+                        if ($productPages.TryAdd($key, $pageIndex)) {
+                            $productKeys.Add($key)
+                        } elseif ($productPages[$key] -ne $pageIndex) {
+                            $hasProductOverlap = $true
+                        }
+                    } catch {
+                        $productComparisonUnavailable = $true
+                    }
+                }
                 $allResults.Add($item)
                 if ($MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
             }
@@ -100,5 +121,9 @@
         Results    = $allResults.ToArray()
         TotalCount = $totalResults
         Metadata   = $metadata
+        ProductKeys = $productKeys
+        ProductPages = $productPages
+        HasProductOverlap = $hasProductOverlap
+        ProductComparisonUnavailable = $productComparisonUnavailable
     }
 }

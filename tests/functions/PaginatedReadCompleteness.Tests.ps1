@@ -6,6 +6,50 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
+    It 'recovers products lost to nonadjacent page overlap and caches the verified read' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
+            if ($page -eq 1) { $script:productScan++ }
+            $id = if ($page -eq 3 -and $script:productScan -eq 1) { 1 } else { $page }
+            [pscustomobject]@{numOfResults=3;results=@([pscustomobject]@{Id=$id})}
+        }
+        (Get-XdrVulnerabilityManagementProducts).Id | Should -Be @(1, 2, 3)
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrVulnerabilityManagementProducts_OverlapChecked' -and
+                ($Value.results.Id -join ',') -eq '1,2,3'
+        }
+    }
+
+    It 'preserves the original product multiplicity without caching when verification is <Case>' -ForEach @(
+        @{Case='still overlapping'}, @{Case='missing a prior payload'}, @{Case='unavailable'}
+    ) {
+        $script:productScan = 0
+        $script:verificationCase = $Case
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
+            if ($page -eq 1) { $script:productScan++ }
+            if ($script:productScan -eq 2 -and $script:verificationCase -eq 'unavailable') { throw 'fixture failure' }
+            $ids = if ($script:productScan -eq 2 -and $script:verificationCase -eq 'missing a prior payload') {
+                @(1, 4, 3)
+            } else { @(1, 2, 1) }
+            [pscustomobject]@{numOfResults=3;results=@([pscustomobject]@{Id=$ids[$page - 1]})}
+        }
+        (Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue).Id | Should -Be @(1, 2, 1)
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Uri -match 'pageIndex=1(?:&|$)' }
+    }
+
+    It 'does not treat products sharing an ID with different payloads as overlapping' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{numOfResults=2;results=@([pscustomobject]@{Id=1;Source=$Uri})}
+        }
+        @(Get-XdrVulnerabilityManagementProducts) | Should -HaveCount 2
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'refreshes an unverified empty cache for <LegacyKey>' -ForEach @(
         @{Cmdlet='Get-XdrVulnerabilityManagementProducts'; LegacyKey='XdrVulnerabilityManagementProducts'; Options=@{}}
         @{Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; LegacyKey='XdrVulnerabilityManagementVulnerabilities_Filtered'; Options=@{}}

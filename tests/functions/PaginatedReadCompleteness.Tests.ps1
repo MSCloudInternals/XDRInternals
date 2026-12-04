@@ -50,6 +50,39 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'accepts recovery only when same-page product multiplicity is preserved (<Preserve>)' -ForEach @(
+        @{Preserve=$true}, @{Preserve=$false}
+    ) {
+        $script:productScan = 0
+        $script:preserveProductMultiplicity = $Preserve
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
+            if ($page -eq 1) { $script:productScan++ }
+            $items = switch ($page) {
+                1 {
+                    'first'
+                    if ($script:productScan -eq 1 -or $script:preserveProductMultiplicity) { 'first' }
+                }
+                2 { 'second' }
+                3 {
+                    if ($script:productScan -eq 1) { 'second' } else { 'recovered' }
+                    'third'
+                    if ($script:productScan -eq 2 -and -not $script:preserveProductMultiplicity) { 'replacement' }
+                }
+            }
+            [pscustomobject]@{numOfResults=5;results=@($items)}
+        }
+        $results = @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue)
+        if ($Preserve) {
+            ($results -join ',') | Should -BeExactly 'first,first,second,recovered,third'
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+        } else {
+            ($results -join ',') | Should -BeExactly 'first,first,second,second,third'
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6
+    }
+
     It 'refreshes an unverified empty cache for <LegacyKey>' -ForEach @(
         @{Cmdlet='Get-XdrVulnerabilityManagementProducts'; LegacyKey='XdrVulnerabilityManagementProducts'; Options=@{}}
         @{Cmdlet='Get-XdrVulnerabilityManagementVulnerabilities'; LegacyKey='XdrVulnerabilityManagementVulnerabilities_Filtered'; Options=@{}}

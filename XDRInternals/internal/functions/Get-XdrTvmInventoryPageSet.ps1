@@ -46,6 +46,8 @@
     $maxPages = 1000  # Safety limit
     $productKeys = [System.Collections.Generic.List[string]]::new()
     $productPages = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    $productMultiplicity = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    $pageProductCounts = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     $hasProductOverlap = $false
     $productComparisonUnavailable = $false
 
@@ -83,14 +85,23 @@
         }
 
         if ($response.results) {
+            $pageProductCounts.Clear()
             foreach ($item in $response.results) {
                 if ($TrackProductOverlap -and -not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
                     try {
                         $key = ConvertTo-Json -InputObject $item -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
-                        if ($productPages.TryAdd($key, $pageIndex)) {
+                        if (-not $productPages.ContainsKey($key)) {
+                            $productPages.Add($key, $pageIndex)
                             $productKeys.Add($key)
                         } elseif ($productPages[$key] -ne $pageIndex) {
                             $hasProductOverlap = $true
+                        }
+                        [int]$countOnPage = 0
+                        $null = $pageProductCounts.TryGetValue($key, [ref]$countOnPage)
+                        $countOnPage++
+                        $pageProductCounts[$key] = $countOnPage
+                        if (-not $productMultiplicity.ContainsKey($key) -or $countOnPage -gt $productMultiplicity[$key]) {
+                            $productMultiplicity[$key] = $countOnPage
                         }
                     } catch {
                         $productComparisonUnavailable = $true
@@ -123,6 +134,7 @@
         Metadata   = $metadata
         ProductKeys = $productKeys
         ProductPages = $productPages
+        ProductMultiplicity = $productMultiplicity
         HasProductOverlap = $hasProductOverlap
         ProductComparisonUnavailable = $productComparisonUnavailable
     }

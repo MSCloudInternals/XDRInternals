@@ -684,17 +684,17 @@
             }
 
             $getStableTimelineJson = {
-                param($Event, $UtcTimestamp)
+                param($TimelineRow, $NormalizePayload, $UtcTimestamp)
 
                 # Id, RowNumber and Description can be regenerated when a page is replayed.
                 # Retain EventId, ReportId and the remaining payload to distinguish real rows.
                 $stablePayload = [ordered]@{}
-                foreach ($property in ($Event.PSObject.Properties | Sort-Object Name)) {
+                foreach ($property in ($TimelineRow.PSObject.Properties | Sort-Object Name)) {
                     if ($property.Name -notin @('Id', 'RowNumber', 'Description')) {
                         $stablePayload[$property.Name] = if ($null -ne $UtcTimestamp -and $property.Name -eq 'Timestamp') {
                             $UtcTimestamp.ToString('o', [cultureinfo]::InvariantCulture)
                         } else {
-                            & $canonicalizePayload $property.Value
+                            & $NormalizePayload $property.Value
                         }
                     }
                 }
@@ -746,7 +746,7 @@
                     $counts = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
                     foreach ($row in $Rows) {
                         if ($row.UnixSecond -ne $Second) { continue }
-                        $key = & $getStableTimelineJson $row.Event $row.TimestampUtc
+                        $key = & $getStableTimelineJson $row.Event $canonicalizePayload $row.TimestampUtc
                         [int]$count = 0
                         $null = $counts.TryGetValue($key, [ref]$count)
                         $counts[$key] = $count + 1
@@ -1360,7 +1360,7 @@
                     return
                 }
 
-                $stableJson = & $getStableTimelineJson $eventObject
+                $stableJson = & $getStableTimelineJson $eventObject $canonicalizePayload
                 $stableHashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stableJson))
                 $idPrefix = if ($eventObject.PSObject.Properties['EventId'] -and
                     -not [string]::IsNullOrWhiteSpace([string]$eventObject.EventId)) {

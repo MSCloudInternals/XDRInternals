@@ -37,7 +37,7 @@
     }
 
     process {
-        $cacheKey = "XdrIncidentAssociatedAlert_$IncidentId"
+        $cacheKey = "XdrIncidentAssociatedAlert_Verified_$IncidentId"
         $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
 
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -72,22 +72,26 @@
             } | ConvertTo-Json
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
 
+                [int]$totalPages = 0
+                if ($result.items -isnot [array] -or
+                    -not [int]::TryParse([string]$result.totalPagesAvailable, [ref]$totalPages) -or $totalPages -lt 0) {
+                    throw 'Invalid associated-alert page.'
+                }
                 if ($result.items -and $result.items.Count -gt 0) {
                     Write-Verbose "Retrieved $($result.items.Count) alert(s) on page $pageIndex"
                     $allAlerts.AddRange($result.items)
                 }
 
-                if ($result.totalPagesAvailable -gt $pageIndex) {
+                if ($totalPages -gt $pageIndex) {
                     $pageIndex++
                 } else {
                     $hasMorePages = $false
                 }
 
             } catch {
-                Write-Error "Failed to retrieve associated alerts for incident $IncidentId on page $pageIndex : $($_.Exception.Message)"
-                $hasMorePages = $false
+                throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $pageIndex.", $_.Exception)
             }
 
         } while ($hasMorePages)

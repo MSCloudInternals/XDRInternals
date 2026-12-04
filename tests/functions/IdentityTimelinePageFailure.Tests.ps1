@@ -1,4 +1,4 @@
-Describe 'Identity timeline page failure propagation' {
+﻿Describe 'Identity timeline page failure propagation' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals

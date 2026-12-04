@@ -6,19 +6,20 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
-    It 'recovers products lost to nonadjacent page overlap and caches the verified read' {
+    It 'recovers products lost to nonadjacent page overlap when the verified read reorders rows' {
         $script:productScan = 0
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
             if ($page -eq 1) { $script:productScan++ }
-            $id = if ($page -eq 3 -and $script:productScan -eq 1) { 1 } else { $page }
+            $order = if ($script:productScan -eq 1) { @(1, 2, 1) } else { @(2, 1, 3) }
+            $id = $order[$page - 1]
             [pscustomobject]@{numOfResults=3;results=@([pscustomobject]@{Id=$id})}
         }
-        (Get-XdrVulnerabilityManagementProducts).Id | Should -Be @(1, 2, 3)
+        (Get-XdrVulnerabilityManagementProducts).Id | Should -Be @(2, 1, 3)
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $CacheKey -eq 'XdrVulnerabilityManagementProducts_OverlapChecked' -and
-                ($Value.results.Id -join ',') -eq '1,2,3'
+                ($Value.results.Id -join ',') -eq '2,1,3'
         }
     }
 

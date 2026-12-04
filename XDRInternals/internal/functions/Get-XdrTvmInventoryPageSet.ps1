@@ -44,7 +44,6 @@
     $pageIndex = 1
     $totalResults = 0
     $maxPages = 1000  # Safety limit
-    $productKeys = [System.Collections.Generic.List[string]]::new()
     $productPages = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     $productMultiplicity = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     $pageProductCounts = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
@@ -92,7 +91,6 @@
                         $key = ConvertTo-Json -InputObject $item -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
                         if (-not $productPages.ContainsKey($key)) {
                             $productPages.Add($key, $pageIndex)
-                            $productKeys.Add($key)
                         } elseif ($productPages[$key] -ne $pageIndex) {
                             $hasProductOverlap = $true
                         }
@@ -132,8 +130,6 @@
         Results    = $allResults.ToArray()
         TotalCount = $totalResults
         Metadata   = $metadata
-        ProductKeys = $productKeys
-        ProductPages = $productPages
         ProductMultiplicity = $productMultiplicity
         HasProductOverlap = $hasProductOverlap
         ProductComparisonUnavailable = $productComparisonUnavailable

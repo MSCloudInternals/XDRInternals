@@ -23,7 +23,11 @@ foreach ($dependency in $data['RequiredModules']) {
         continue
     }
 
-    $specification = [Microsoft.PowerShell.Commands.ModuleSpecification]::new($dependency)
+    try {
+        $specification = [Microsoft.PowerShell.Commands.ModuleSpecification]::new($dependency)
+    } catch {
+        throw
+    }
     $name = $specification.Name
     # Replace a name-only entry with the first manifest specification for that name.
     if (-not $modules.Contains($name) -or $modules[$name][0] -is [string]) {

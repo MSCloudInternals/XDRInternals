@@ -102,6 +102,36 @@
         Should -Invoke Install-Module -Exactly 0 -Scope It
     }
 
+    It 'stops before installing when a later specification is invalid under the default error preference' {
+        Set-Content -LiteralPath $manifest -Value @'
+@{
+    RequiredModules = @(
+        @{ ModuleName = 'FixtureValid'; RequiredVersion = '1.0' }
+        @{ ModuleName = 'FixtureInvalid'; UnexpectedKey = '2.0' }
+    )
+}
+'@
+        $probePath = Join-Path $TestDrive 'probe.ps1'
+        Set-Content -LiteralPath $probePath -Value @'
+$ErrorActionPreference = 'Continue'
+function Install-Module {
+    param($Name, [switch]$Force, $Repository, $RequiredVersion)
+    Write-Output "INSTALL ATTEMPT: $Name"
+}
+function Import-Module {
+    param($Name, [switch]$Force, [switch]$PassThru, $FullyQualifiedName)
+    Write-Output "IMPORT ATTEMPT: $Name"
+}
+& "$PSScriptRoot/build/vsts-prerequisites.ps1"
+'@
+
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $probePath 2>&1
+        $LASTEXITCODE | Should -Not -Be 0
+        ($output -join "`n") | Should -Match 'UnexpectedKey'
+        ($output -join "`n") | Should -Not -Match '(INSTALL|IMPORT) ATTEMPT:'
+    }
+
     It 'installs with a numeric ceiling and imports with the original <Wildcard> ceiling' -ForEach @(
         @{ Wildcard = '*'; Ceiling = '999999999.999999999.999999999.999999999' }
         @{ Wildcard = '05.002.*'; Ceiling = '5.2.999999999.999999999' }

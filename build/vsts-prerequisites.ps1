@@ -9,23 +9,51 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     return
 }
 
-# List of required modules
-$modules = @("Pester", "PSScriptAnalyzer")
-
-# Automatically add missing dependencies
-$data = Import-PowerShellDataFile -Path "$PSScriptRoot\..\XDRInternals\XDRInternals.psd1"
-foreach ($dependency in $data.RequiredModules) {
-    if ($dependency -is [string]) {
-        if ($modules -contains $dependency) { continue }
-        $modules += $dependency
-    } else {
-        if ($modules -contains $dependency.ModuleName) { continue }
-        $modules += $dependency.ModuleName
-    }
+$modules = [ordered]@{
+    Pester = @('Pester')
+    PSScriptAnalyzer = @('PSScriptAnalyzer')
 }
 
-foreach ($module in $modules) {
-    Write-Host "Installing $module" -ForegroundColor Cyan
-    Install-Module $module -Force -SkipPublisherCheck -Repository $Repository
-    Import-Module $module -Force -PassThru
+$data = Import-PowerShellDataFile -LiteralPath "$PSScriptRoot\..\XDRInternals\XDRInternals.psd1" -ErrorAction Stop
+foreach ($dependency in $data['RequiredModules']) {
+    if ($dependency -is [string]) {
+        if (-not $modules.Contains($dependency)) {
+            $modules[$dependency] = @($dependency)
+        }
+        continue
+    }
+
+    try {
+        $specification = [Microsoft.PowerShell.Commands.ModuleSpecification]::new($dependency)
+    } catch {
+        throw
+    }
+    $name = $specification.Name
+    # Replace a name-only entry with the first manifest specification for that name.
+    if (-not $modules.Contains($name) -or $modules[$name][0] -is [string]) {
+        $modules[$name] = @()
+    }
+    $modules[$name] += $specification
+}
+
+foreach ($name in $modules.psbase.Keys) {
+    foreach ($module in $modules[$name]) {
+        $installParameters = @{}
+        $importParameters = @{ Name = $name }
+        if ($module -is [Microsoft.PowerShell.Commands.ModuleSpecification]) {
+            if ($module.Version) { $installParameters.MinimumVersion = $module.Version.ToString() }
+            if ($module.MaximumVersion) {
+                # The property setter parses the manifest maximum, including wildcards.
+                $versionParser = [Microsoft.PowerShell.Commands.ImportModuleCommand]::new()
+                $versionParser.MaximumVersion = $module.MaximumVersion
+                $installParameters.MaximumVersion = $versionParser.MaximumVersion
+            }
+            if ($module.RequiredVersion) { $installParameters.RequiredVersion = $module.RequiredVersion.ToString() }
+            $importParameters = @{ FullyQualifiedName = $module }
+        }
+
+        Write-Host "Installing $name" -ForegroundColor Cyan
+        Install-Module -Name $name -Force -Repository $Repository @installParameters -ErrorAction Stop
+        Import-Module @importParameters -Force -PassThru -ErrorAction Stop
+    }
 }

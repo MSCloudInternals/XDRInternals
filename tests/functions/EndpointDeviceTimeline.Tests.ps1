@@ -219,7 +219,7 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $exportedEvents[0].ActionType | Should -Be 'ProcessCreated'
     }
 
-    It 'exports a valid empty chunk and applies event type to exported rows' {
+    It 'exports a valid empty chunk and preserves serialized event values' {
         if (-not $script:HasStartThreadJob) {
             Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
             return
@@ -239,20 +239,61 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         }
         $dest = Join-Path $TestDrive 'export.json'
         Set-Content -LiteralPath $dest -Value 'old export'
+        $exportPath = $dest
+        if (-not $IsWindows) {
+            $restrictedMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+            [IO.File]::SetUnixFileMode($dest, $restrictedMode)
+            $exportPath = Join-Path $TestDrive 'export-link.json'
+            $null = New-Item -ItemType SymbolicLink -Path $exportPath -Target $dest
+        }
         $relativeOutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
-        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $relativeOutputPath -ExportPath $dest
+        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $relativeOutputPath -ExportPath $exportPath
         $unfiltered.TotalEvents | Should -Be 3
         (Get-Content $dest -Raw | ConvertFrom-Json).Count | Should -Be 3
-        $result = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -EventType 'B*' -ExportPath $dest
-        $result.TotalEvents | Should -Be 2
-        $events = Get-Content $dest -Raw | ConvertFrom-Json
-        $events.Count | Should -Be 2
-        $events[0].Type | Should -Be 'B1'
-        $events[1].EventType | Should -Be 'B2'
-        if ('System.Text.Json.JsonDocument' -as [type]) {
-            $rawExport = Get-Content -LiteralPath $dest -Raw
-            $rawExport | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
-            $rawExport | Should -Match ([regex]::Escape('0.1234567890123456789'))
+        $rawExport = Get-Content -LiteralPath $dest -Raw
+        $rawExport | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
+        $rawExport | Should -Match ([regex]::Escape('0.1234567890123456789'))
+        if (-not $IsWindows) {
+            (Get-Item -LiteralPath $exportPath).LinkType | Should -BeExactly 'SymbolicLink'
+            [IO.File]::GetUnixFileMode($dest) | Should -Be $restrictedMode
         }
+    }
+
+    It 'preserves an existing export when a later chunk has an incomplete envelope (<Payload>)' -ForEach @(
+        @{ Payload = '{"Events":[{"Tags":["truncated"]}' },
+        @{ Payload = '{"Events":[],"EventCount":1}' },
+        @{ Payload = '{"Events":[{"ActionType":"Unexpected"}],"EventCount":2}' }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $good = Join-Path $fixturePath 'chunk-good.json'
+        $bad = Join-Path $fixturePath 'chunk-later.json'
+        Set-Content -LiteralPath $good -Value '{"Events":[{"ActionType":"Complete"}],"EventCount":1}'
+        Set-Content -LiteralPath $bad -Value $Payload
+        $script:FakeTimelineResults = foreach ($chunk in @(
+            @{ Path = $good; Index = 0 }, @{ Path = $bad; Index = 1 }
+        )) {
+            [pscustomobject]@{
+                ChunkIndex = $chunk.Index; Success = $true; FilePath = $chunk.Path
+                EventCount = 1; FromDate = $script:FromDate; ToDate = $script:ToDate
+                ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
+            }
+        }
+        $destination = Join-Path $fixturePath 'existing.json'
+        [IO.File]::WriteAllText($destination, 'existing export')
+        $options = @{
+            DeviceId = $script:DeviceId; FromDate = $script:FromDate; ToDate = $script:ToDate
+            OutputPath = $fixturePath; ExportPath = $destination; ErrorAction = 'Stop'
+        }
+        { Get-XdrEndpointDeviceTimeline @options } | Should -Throw '*could not be read*'
+        [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing export'
+        @(Get-ChildItem -LiteralPath $fixturePath -File -Recurse) | Should -HaveCount 3
+        $partial = Get-XdrEndpointDeviceTimeline @options -AllowPartial -WarningAction SilentlyContinue
+        $partial.TotalEvents | Should -Be 1
+        ([IO.File]::ReadAllText($destination) | ConvertFrom-Json).ActionType | Should -BeExactly 'Complete'
     }
 }

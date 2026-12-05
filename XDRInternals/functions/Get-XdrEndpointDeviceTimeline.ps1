@@ -293,7 +293,19 @@
 
         # Build the base query parameters (without date range)
         # Convert switch parameters to boolean values for serialization
+        $matchesEventType = {
+            param($EventItem, $Pattern)
+            foreach ($field in 'ActionType', 'Type', 'EventType') {
+                $name = $EventItem.$field
+                if ($name) { return $name -like $Pattern }
+            }
+            return $false
+        }
         $baseQueryParams = @{
+            ExportEventType = $EventType
+            ExportMatcher = if ($PSBoundParameters.ContainsKey('ExportPath') -and $PSBoundParameters.ContainsKey('EventType')) {
+                $matchesEventType.ToString()
+            }
             GenerateIdentityEvents = -not $SkipIdentityEvents.IsPresent
             IncludeIdentityEvents  = -not $SkipIdentityEvents.IsPresent
             SupportMdiOnlyEvents   = -not $SkipMdiOnlyEvents.IsPresent
@@ -452,6 +464,8 @@
                         }
 
                         $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
+                        $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                         $maxRetries = $baseParams.MaxRetries
                         $baseDelay = $baseParams.RetryDelaySeconds
 
@@ -510,6 +524,7 @@
                                 if ($response) {
                                     if ($response.Items) {
                                         foreach ($item in $response.Items) {
+                                            if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                             if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                             $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))
                                             $isFirstEvent = $false
@@ -527,6 +542,9 @@
                                 if (-not $nextUri) {
                                     break
                                 } else {
+                                    if (-not $seenPageUris.Add($Uri) -or $seenPageUris.Contains($nextUri)) {
+                                        throw "Chunk $chunkIndex : Endpoint timeline continuation repeated."
+                                    }
                                     $Uri = $nextUri
                                     # Small delay between pagination requests
                                     Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1500)
@@ -710,6 +728,8 @@
                     }
 
                     $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
+                    $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                     $maxRetries = $baseParams.MaxRetries
                     $baseDelay = $baseParams.RetryDelaySeconds
 
@@ -768,6 +788,7 @@
                             if ($response) {
                                 if ($response.Items) {
                                     foreach ($item in $response.Items) {
+                                        if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                         if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                         $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))
                                         $isFirstEvent = $false
@@ -785,6 +806,9 @@
                             if (-not $nextUri) {
                                 break
                             } else {
+                                if (-not $seenPageUris.Add($Uri) -or $seenPageUris.Contains($nextUri)) {
+                                    throw "Chunk $chunkIndex : Endpoint timeline continuation repeated."
+                                }
                                 $Uri = $nextUri
                                 # Small delay between pagination requests
                                 Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1500)
@@ -954,7 +978,9 @@
             }
 
             # Check for failures
-            $missingChunks = @($dateChunks | Where-Object { $_.Index -notin $results.ChunkIndex })
+            $reportedChunks = [Collections.Generic.HashSet[int]]::new()
+            foreach ($result in $results) { $null = $reportedChunks.Add($result.ChunkIndex) }
+            $missingChunks = @($dateChunks | Where-Object { -not $reportedChunks.Contains($_.Index) })
             if ($missingChunks.Count -gt 0 -and -not $timedOut) {
                 if (-not $AllowPartial) { throw "Device timeline retrieval has $($missingChunks.Count) missing chunk results." }
                 Write-Warning "Returning partial device timeline data with $($missingChunks.Count) missing chunks."
@@ -1021,29 +1047,42 @@
             })
             $jsonFiles = @($jsonFiles | Sort-Object Name)
 
-            $matchesEventType = {
-                param($eventItem)
-                foreach ($field in 'ActionType', 'Type', 'EventType') {
-                    $name = $eventItem.$field
-                    if ($name) { return $name -like $EventType }
-                }
-                return $false
-            }
-
             # If ExportPath is specified, use pure file-based merge (most memory efficient)
             if ($PSBoundParameters.ContainsKey('ExportPath')) {
                 Write-Verbose "Exporting to file using streaming merge (memory-efficient)..."
-                $exportDir = Split-Path -Parent $ExportPath
-                if ($exportDir -and -not (Test-Path $exportDir)) {
-                    New-Item -Path $exportDir -ItemType Directory -Force | Out-Null
-                }
-
-                # Stream merge directly to export file without loading into memory
-                $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportPath)
-                $stagingPath = Join-Path ([IO.Path]::GetDirectoryName($destination)) ([IO.Path]::GetRandomFileName())
-                $exportWriter = [System.IO.StreamWriter]::new($stagingPath, $false, [System.Text.Encoding]::UTF8)
+                # Keep the same filesystem path resolution as the original StreamWriter.
+                $destination = [IO.Path]::GetFullPath($ExportPath)
+                $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+                $stagingPath = Join-Path $runTempPath ([IO.Path]::GetRandomFileName())
+                $openMode = [IO.FileMode]::CreateNew
+                $exportWriter = $null
+                $stage = $null
                 $exportedEventCount = 0
                 try {
+                    if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
+                        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+                        try {
+                            $rights = [Security.AccessControl.FileSystemRights]::FullControl
+                            $security = [Security.AccessControl.FileSecurity]::new()
+                            $security.SetAccessRuleProtection($true, $false)
+                            $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, $rights, 'Allow'))
+                            if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                                $stage = [IO.FileStream]::new($stagingPath, $openMode, $rights, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+                            } else {
+                                $stage = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($stagingPath), $openMode, $rights,
+                                    [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+                            }
+                        } finally {
+                            $identity.Dispose()
+                        }
+                    } else {
+                        $options = [IO.FileStreamOptions]::new()
+                        $options.Mode = $openMode
+                        $options.Access = [IO.FileAccess]::Write
+                        $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+                        $stage = [IO.FileStream]::new($stagingPath, $options)
+                    }
+                    $exportWriter = [IO.StreamWriter]::new($stage, [Text.Encoding]::UTF8)
                     $exportWriter.Write('[')
                     $isFirstEvent = $true
                     $fileIndex = 0
@@ -1056,42 +1095,17 @@
 
                         try {
                             $rawContent = [System.IO.File]::ReadAllText($file.FullName)
-                            if ($PSBoundParameters.ContainsKey('EventType')) {
-                                $chunk = ConvertFrom-Json -InputObject $rawContent -ErrorAction Stop
-                                if ($chunk.Events -isnot [array]) { throw "Invalid Events payload." }
-                                $matched = [System.Collections.Generic.List[string]]::new()
-                                $document = $null
-                                try {
-                                    # Modern .NET can copy a matched event's original JSON, including timestamp and numeric literals.
-                                    if ('System.Text.Json.JsonDocument' -as [type]) {
-                                        $document = [System.Text.Json.JsonDocument]::Parse($rawContent)
-                                        $rawEvents = $document.RootElement.GetProperty('Events')
-                                    }
-                                    for ($eventIndex = 0; $eventIndex -lt $chunk.Events.Count; $eventIndex++) {
-                                        $item = $chunk.Events[$eventIndex]
-                                        if (& $matchesEventType $item) {
-                                            if ($document) {
-                                                $matched.Add($rawEvents[$eventIndex].GetRawText())
-                                            } else {
-                                                $matched.Add((ConvertTo-Json -InputObject $item -Depth 20 -Compress))
-                                            }
-                                        }
-                                    }
-                                } finally {
-                                    if ($document) { $document.Dispose() }
-                                }
-                                $eventsJson = $matched -join ','
-                                $chunkCount = $matched.Count
-                            } else {
-                                # Copy the writer's serialized array without materializing each event.
-                                $eventsTokenIndex = $rawContent.IndexOf('"Events":[')
-                                $eventsEnd = $rawContent.LastIndexOf('],"EventCount"')
-                                if ($eventsEnd -lt 0) { $eventsEnd = $rawContent.LastIndexOf(']}') }
-                                if ($eventsTokenIndex -lt 0 -or $eventsEnd -lt ($eventsTokenIndex + 10)) {
-                                    throw "The chunk file does not contain a valid Events payload."
-                                }
-                                $eventsJson = $rawContent.Substring($eventsTokenIndex + 10, $eventsEnd - ($eventsTokenIndex + 10))
-                                $chunkCount = $resultByFilePath[$file.FullName].EventCount
+                            # Chunks use a fixed envelope. Keep copying the event JSON without deserializing the rows.
+                            $eventsTokenIndex = $rawContent.IndexOf('"Events":[', [StringComparison]::Ordinal)
+                            $trailer = [regex]::Match($rawContent, '\],"EventCount":([0-9]+)\}\s*\z')
+                            $chunkCount = $resultByFilePath[$file.FullName].EventCount
+                            if ($eventsTokenIndex -lt 0 -or -not $trailer.Success -or $trailer.Index -lt ($eventsTokenIndex + 10) -or
+                                $trailer.Groups[1].Value -cne [string]$chunkCount) {
+                                throw 'The chunk file does not contain a complete Events payload.'
+                            }
+                            $eventsJson = $rawContent.Substring($eventsTokenIndex + 10, $trailer.Index - ($eventsTokenIndex + 10))
+                            if (($eventsJson.Length -eq 0) -ne ($chunkCount -eq 0)) {
+                                throw 'The chunk file event count does not match its payload.'
                             }
                         }
                         catch {
@@ -1119,14 +1133,25 @@
                     }
                     $exportWriter.Write(']')
                     $exportWriter.Dispose()
-                    if ([IO.File]::Exists($destination)) {
-                        [IO.File]::Replace($stagingPath, $destination, [System.Management.Automation.Language.NullString]::Value)
-                    } else {
-                        [IO.File]::Move($stagingPath, $destination)
+                    # Open the destination only after assembling a valid export. Write through any existing
+                    # link and preserve the permissions and ownership of an existing destination file.
+                    $stagedExport = [IO.File]::OpenRead($stagingPath)
+                    try {
+                        $destinationStream = [IO.File]::Open($destination, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+                        try {
+                            $stagedExport.CopyTo($destinationStream)
+                        } finally {
+                            $destinationStream.Dispose()
+                        }
+                    } finally {
+                        $stagedExport.Dispose()
                     }
                 } finally {
-                    $exportWriter.Dispose()
-                    [IO.File]::Delete($stagingPath)
+                    if ($exportWriter) { $exportWriter.Dispose() }
+                    if ($stage) {
+                        $stage.Dispose()
+                        [IO.File]::Delete($stagingPath)
+                    }
                 }
                 Write-Progress -Activity "Processing Results" -Completed -Id 2
                 Write-Information "Exported $exportedEventCount events to: $ExportPath" -InformationAction Continue
@@ -1197,7 +1222,7 @@
                 Write-Verbose "Filtering events by type: $EventType"
                 $filteredEvents = [System.Collections.Generic.List[object]]::new()
                 foreach ($eventItem in $allEvents) {
-                    if (& $matchesEventType $eventItem) {
+                    if (& $matchesEventType $eventItem $EventType) {
                         $filteredEvents.Add($eventItem)
                     }
                 }

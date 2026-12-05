@@ -1,7 +1,7 @@
 ﻿BeforeAll {
-    $script:HasStartThreadJob = $null -ne (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)
+    $script:HasStartThreadJob = $PSVersionTable.PSVersion.Major -ge 7 -and $null -ne (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)
 
-    if (-not ('EndpointDeviceTimelineTestJob' -as [type])) {
+    if ($script:HasStartThreadJob -and -not ('EndpointDeviceTimelineTestJob' -as [type])) {
         Add-Type -TypeDefinition @"
 using System.Management.Automation;
 
@@ -56,7 +56,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'throws when a chunk fails and partial results are not allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-good.json'
@@ -93,7 +94,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'returns events from successful chunks when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-partial-good.json'
@@ -131,7 +133,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'skips unreadable completed chunk files when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-readable.json'
@@ -172,7 +175,8 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
 
     It 'skips unreadable completed chunk files during export when partial results are allowed' {
         if (-not $script:HasStartThreadJob) {
-            Set-ItResult -Skipped -Because 'Start-ThreadJob is unavailable in this session.'
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
         }
 
         $goodFile = Join-Path $TestDrive 'device-timeline-export-readable.json'
@@ -213,5 +217,42 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $result.TotalEvents | Should -Be 1
         @($exportedEvents).Count | Should -Be 1
         $exportedEvents[0].ActionType | Should -Be 'ProcessCreated'
+    }
+
+    It 'exports a valid empty chunk and applies event type to exported rows' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'The active implementation uses the legacy runspace pool. Worker coverage runs in PaginatedReadCompleteness.Tests.ps1.'
+            return
+        }
+        $empty = Join-Path $TestDrive 'chunk-a.json'
+        $mixed = Join-Path $TestDrive 'chunk-b.json'
+        Set-Content $empty '{"Events":[],"EventCount":0}'
+        Set-Content $mixed '{"Events":[{"ActionType":"A"},{"Type":"B1","Time":"2026-01-01T12:00:00.0000000+02:00","Value":0.1234567890123456789},{"EventType":"B2"}],"EventCount":3}'
+        $script:FakeTimelineResults = foreach ($chunk in @(
+            @{ Path = $empty; Count = 0; Index = 0 }, @{ Path = $mixed; Count = 3; Index = 1 }
+        )) {
+            [pscustomobject]@{
+                ChunkIndex = $chunk.Index; Success = $true; FilePath = (Resolve-Path -LiteralPath $chunk.Path -Relative)
+                EventCount = $chunk.Count; FromDate = $script:FromDate; ToDate = $script:ToDate
+                ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
+            }
+        }
+        $dest = Join-Path $TestDrive 'export.json'
+        Set-Content -LiteralPath $dest -Value 'old export'
+        $relativeOutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
+        $unfiltered = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $relativeOutputPath -ExportPath $dest
+        $unfiltered.TotalEvents | Should -Be 3
+        (Get-Content $dest -Raw | ConvertFrom-Json).Count | Should -Be 3
+        $result = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $TestDrive -EventType 'B*' -ExportPath $dest
+        $result.TotalEvents | Should -Be 2
+        $events = Get-Content $dest -Raw | ConvertFrom-Json
+        $events.Count | Should -Be 2
+        $events[0].Type | Should -Be 'B1'
+        $events[1].EventType | Should -Be 'B2'
+        if ('System.Text.Json.JsonDocument' -as [type]) {
+            $rawExport = Get-Content -LiteralPath $dest -Raw
+            $rawExport | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
+            $rawExport | Should -Match ([regex]::Escape('0.1234567890123456789'))
+        }
     }
 }

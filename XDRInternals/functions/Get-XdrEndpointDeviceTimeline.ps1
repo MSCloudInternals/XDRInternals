@@ -277,7 +277,7 @@
 
         # Set up output directory using cross-platform temp path
         $baseTempPath = if ($OutputPath) {
-            $OutputPath
+            $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } else {
             Join-Path ([System.IO.Path]::GetTempPath()) 'XdrTimeline'
         }
@@ -293,7 +293,19 @@
 
         # Build the base query parameters (without date range)
         # Convert switch parameters to boolean values for serialization
+        $matchesEventType = {
+            param($EventItem, $Pattern)
+            foreach ($field in 'ActionType', 'Type', 'EventType') {
+                $name = $EventItem.$field
+                if ($name) { return $name -like $Pattern }
+            }
+            return $false
+        }
         $baseQueryParams = @{
+            ExportEventType = $EventType
+            ExportMatcher = if ($PSBoundParameters.ContainsKey('ExportPath') -and $PSBoundParameters.ContainsKey('EventType')) {
+                $matchesEventType.ToString()
+            }
             GenerateIdentityEvents = -not $SkipIdentityEvents.IsPresent
             IncludeIdentityEvents  = -not $SkipIdentityEvents.IsPresent
             SupportMdiOnlyEvents   = -not $SkipMdiOnlyEvents.IsPresent
@@ -452,6 +464,8 @@
                         }
 
                         $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
+                        $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                         $maxRetries = $baseParams.MaxRetries
                         $baseDelay = $baseParams.RetryDelaySeconds
 
@@ -486,25 +500,31 @@
                                             $statusCode = [int]$_.Exception.Response.StatusCode
                                         }
 
+                                        if ($attempt -ge $maxRetries) { throw }
                                         if ($statusCode -eq 429 -or $statusCode -eq 403) {
                                             # Rate limited - use exponential backoff
                                             $delay = $baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10)
                                             $delay = [Math]::Min($delay, 300) # Cap at 5 minutes
                                             Start-Sleep -Seconds $delay
-                                        } elseif ($attempt -lt $maxRetries) {
+                                        } else {
                                             $delay = Get-Random -Minimum 5 -Maximum 15
                                             Start-Sleep -Seconds $delay
-                                        } else {
-                                            throw "Chunk $chunkIndex : Failed after $maxRetries attempts. Last error: $_"
                                         }
                                     }
                                 }
 
+                                if ($null -eq $response -or $response.Items -isnot [array]) {
+                                    throw "Chunk $chunkIndex : Invalid endpoint timeline page."
+                                }
+                                if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
+                                    throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
+                                }
                                 # Stream events directly to file instead of accumulating in memory
                                 $nextUri = $null
                                 if ($response) {
                                     if ($response.Items) {
                                         foreach ($item in $response.Items) {
+                                            if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                             if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                             $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))
                                             $isFirstEvent = $false
@@ -522,6 +542,9 @@
                                 if (-not $nextUri) {
                                     break
                                 } else {
+                                    if (-not $seenPageUris.Add($Uri) -or $seenPageUris.Contains($nextUri)) {
+                                        throw "Chunk $chunkIndex : Endpoint timeline continuation repeated."
+                                    }
                                     $Uri = $nextUri
                                     # Small delay between pagination requests
                                     Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1500)
@@ -537,7 +560,8 @@
                             # Stop timing
                             $chunkStopwatch.Stop()
                             $elapsedSeconds = $chunkStopwatch.Elapsed.TotalSeconds
-                            $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
+                            $fileLength = (Get-Item -LiteralPath $filePath -ErrorAction Stop).Length
+                            $fileSizeKB = [math]::Round($fileLength / 1KB, 2)
 
                             @{
                                 ChunkIndex     = $chunkIndex
@@ -549,6 +573,7 @@
                                 ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                                 PagesRetrieved = $pagesRetrieved
                                 FileSizeKB     = $fileSizeKB
+                                FileLength     = $fileLength
                             }
                         } catch {
                             $chunkError = $_.ToString()
@@ -705,6 +730,8 @@
                     }
 
                     $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
+                    $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                     $maxRetries = $baseParams.MaxRetries
                     $baseDelay = $baseParams.RetryDelaySeconds
 
@@ -739,25 +766,31 @@
                                         $statusCode = [int]$_.Exception.Response.StatusCode
                                     }
 
+                                    if ($attempt -ge $maxRetries) { throw }
                                     if ($statusCode -eq 429 -or $statusCode -eq 403) {
                                         # Rate limited - use exponential backoff
                                         $delay = $baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10)
                                         $delay = [Math]::Min($delay, 300) # Cap at 5 minutes
                                         Start-Sleep -Seconds $delay
-                                    } elseif ($attempt -lt $maxRetries) {
+                                    } else {
                                         $delay = Get-Random -Minimum 5 -Maximum 15
                                         Start-Sleep -Seconds $delay
-                                    } else {
-                                        throw "Chunk $chunkIndex : Failed after $maxRetries attempts. Last error: $_"
                                     }
                                 }
                             }
 
+                            if ($null -eq $response -or $response.Items -isnot [array]) {
+                                throw "Chunk $chunkIndex : Invalid endpoint timeline page."
+                            }
+                            if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
+                                throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
+                            }
                             # Stream events directly to file instead of accumulating in memory
                             $nextUri = $null
                             if ($response) {
                                 if ($response.Items) {
                                     foreach ($item in $response.Items) {
+                                        if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                         if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                         $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))
                                         $isFirstEvent = $false
@@ -775,6 +808,9 @@
                             if (-not $nextUri) {
                                 break
                             } else {
+                                if (-not $seenPageUris.Add($Uri) -or $seenPageUris.Contains($nextUri)) {
+                                    throw "Chunk $chunkIndex : Endpoint timeline continuation repeated."
+                                }
                                 $Uri = $nextUri
                                 # Small delay between pagination requests
                                 Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1500)
@@ -790,7 +826,8 @@
                         # Stop timing
                         $chunkStopwatch.Stop()
                         $elapsedSeconds = $chunkStopwatch.Elapsed.TotalSeconds
-                        $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
+                        $fileLength = (Get-Item -LiteralPath $filePath -ErrorAction Stop).Length
+                        $fileSizeKB = [math]::Round($fileLength / 1KB, 2)
 
                         @{
                             ChunkIndex     = $chunkIndex
@@ -802,6 +839,7 @@
                             ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                             PagesRetrieved = $pagesRetrieved
                             FileSizeKB     = $fileSizeKB
+                            FileLength     = $fileLength
                         }
                     } catch {
                         $chunkError = $_.ToString()
@@ -944,6 +982,13 @@
             }
 
             # Check for failures
+            $reportedChunks = [Collections.Generic.HashSet[int]]::new()
+            foreach ($result in $results) { $null = $reportedChunks.Add($result.ChunkIndex) }
+            $missingChunks = @($dateChunks | Where-Object { -not $reportedChunks.Contains($_.Index) })
+            if ($missingChunks.Count -gt 0 -and -not $timedOut) {
+                if (-not $AllowPartial) { throw "Device timeline retrieval has $($missingChunks.Count) missing chunk results." }
+                Write-Warning "Returning partial device timeline data with $($missingChunks.Count) missing chunks."
+            }
             $failures = $results | Where-Object { -not $_.Success }
             if ($failures) {
                 $failureDetails = $failures | Sort-Object ChunkIndex | ForEach-Object {
@@ -992,32 +1037,66 @@
             Write-Progress -Activity "Processing Results" -Status "Merging chunk files..." -PercentComplete 0 -Id 2
             Write-Verbose "Merging results from $($results.Count) chunk(s)..."
 
-            $jsonFiles = @(
-                $results |
-                    Where-Object { $_.Success -and $_.FilePath -and (Test-Path -LiteralPath $_.FilePath) } |
-                    ForEach-Object { Get-Item -LiteralPath $_.FilePath } |
-                    Sort-Object Name
-            )
+            $resultByFilePath = @{}
+            $jsonFiles = @(foreach ($result in $results) {
+                if (-not $result.Success) { continue }
+                if (-not $result.FilePath -or -not (Test-Path -LiteralPath $result.FilePath -PathType Leaf)) {
+                    if (-not $AllowPartial) { throw "Completed chunk $($result.ChunkIndex) has no output file." }
+                    Write-Warning "Skipping missing output file for chunk $($result.ChunkIndex)."
+                    continue
+                }
+                $chunkFile = Get-Item -LiteralPath $result.FilePath -ErrorAction Stop
+                $resultByFilePath[$chunkFile.FullName] = $result
+                $chunkFile
+            })
+            $jsonFiles = @($jsonFiles | Sort-Object Name)
 
             # If ExportPath is specified, use pure file-based merge (most memory efficient)
             if ($PSBoundParameters.ContainsKey('ExportPath')) {
                 Write-Verbose "Exporting to file using streaming merge (memory-efficient)..."
+                # Keep the same filesystem path resolution as the original StreamWriter.
+                $destination = [IO.Path]::GetFullPath($ExportPath)
                 $exportDir = Split-Path -Parent $ExportPath
-                if ($exportDir -and -not (Test-Path $exportDir)) {
+                if ($exportDir -and -not (Test-Path -LiteralPath $exportDir)) {
                     New-Item -Path $exportDir -ItemType Directory -Force | Out-Null
                 }
-
-                $resultByFilePath = @{}
-                foreach ($result in $results) {
-                    if ($result.FilePath) {
-                        $resultByFilePath[$result.FilePath] = $result
-                    }
-                }
-
-                # Stream merge directly to export file without loading into memory
-                $exportWriter = [System.IO.StreamWriter]::new($ExportPath, $false, [System.Text.Encoding]::UTF8)
+                $stagingPath = Join-Path $runTempPath ([IO.Path]::GetRandomFileName())
+                $openMode = [IO.FileMode]::CreateNew
+                $exportWriter = $null
+                $stage = $null
+                $ownsStage = $false
                 $exportedEventCount = 0
                 try {
+                    if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
+                        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+                        try {
+                            $rights = [Security.AccessControl.FileSystemRights]::FullControl
+                            $security = [Security.AccessControl.FileSecurity]::new()
+                            $security.SetAccessRuleProtection($true, $false)
+                            $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, $rights, 'Allow'))
+                            if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                                $stage = [IO.FileStream]::new($stagingPath, $openMode, $rights, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+                            } else {
+                                $stage = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($stagingPath), $openMode, $rights,
+                                    [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+                            }
+                        } finally {
+                            $identity.Dispose()
+                        }
+                    } elseif ('System.IO.UnixFileMode' -as [type]) {
+                        $options = [IO.FileStreamOptions]::new()
+                        $options.Mode = $openMode
+                        $options.Access = [IO.FileAccess]::Write
+                        $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+                        $stage = [IO.FileStream]::new($stagingPath, $options)
+                    } else {
+                        # Older Unix .NET uses mkstemps, which creates the empty file with mode 0600.
+                        $stagingPath = [IO.Path]::GetTempFileName()
+                        $ownsStage = $true
+                        $stage = [IO.File]::Open($stagingPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    }
+                    $ownsStage = $true
+                    $exportWriter = [IO.StreamWriter]::new($stage, [Text.Encoding]::UTF8)
                     $exportWriter.Write('[')
                     $isFirstEvent = $true
                     $fileIndex = 0
@@ -1029,24 +1108,36 @@
                         Write-Progress -Activity "Processing Results" -Status "Merging file $fileIndex of $totalFiles to export" -PercentComplete $percentComplete -Id 2
 
                         try {
-                            # Read file content as text and extract just the Events array
-                            $rawContent = [System.IO.File]::ReadAllText($file.FullName)
-                            $eventsTokenIndex = $rawContent.IndexOf('"Events":[')
-                            $eventsEnd = $rawContent.LastIndexOf('],"EventCount"')
-                            if ($eventsEnd -lt 0) { $eventsEnd = $rawContent.LastIndexOf(']}') }
-
-                            if ($eventsTokenIndex -lt 0 -or $eventsEnd -le ($eventsTokenIndex + 10)) {
-                                throw "The chunk file does not contain a valid Events payload."
-                            }
-
-                            $eventsJson = $rawContent.Substring($eventsTokenIndex + 10, $eventsEnd - ($eventsTokenIndex + 10))
-                            if ($eventsJson.Length -gt 0) {
-                                if (-not $isFirstEvent) { $exportWriter.Write(',') }
-                                $exportWriter.Write($eventsJson)
-                                $isFirstEvent = $false
-                                if ($resultByFilePath.ContainsKey($file.FullName)) {
-                                    $exportedEventCount += [int]$resultByFilePath[$file.FullName].EventCount
+                            $completedChunk = $resultByFilePath[$file.FullName]
+                            $chunkStream = [IO.File]::OpenRead($file.FullName)
+                            try {
+                                if ($chunkStream.Length -ne $completedChunk.FileLength) {
+                                    throw 'The completed chunk file changed length.'
                                 }
+                                $chunkReader = [IO.StreamReader]::new($chunkStream)
+                                try {
+                                    $rawContent = $chunkReader.ReadToEnd()
+                                    if ($chunkStream.Position -ne $completedChunk.FileLength -or
+                                        $chunkStream.Length -ne $completedChunk.FileLength) {
+                                        throw 'The completed chunk file changed length while being read.'
+                                    }
+                                } finally {
+                                    $chunkReader.Dispose()
+                                }
+                            } finally {
+                                $chunkStream.Dispose()
+                            }
+                            # Chunks use a fixed envelope. Keep copying the event JSON without deserializing the rows.
+                            $eventsTokenIndex = $rawContent.IndexOf('"Events":[', [StringComparison]::Ordinal)
+                            $trailer = [regex]::Match($rawContent, '\],"EventCount":([0-9]+)\}\s*\z')
+                            $chunkCount = $completedChunk.EventCount
+                            if ($eventsTokenIndex -lt 0 -or -not $trailer.Success -or $trailer.Index -lt ($eventsTokenIndex + 10) -or
+                                $trailer.Groups[1].Value -cne [string]$chunkCount) {
+                                throw 'The chunk file does not contain a complete Events payload.'
+                            }
+                            $eventsJson = $rawContent.Substring($eventsTokenIndex + 10, $trailer.Index - ($eventsTokenIndex + 10))
+                            if (($eventsJson.Length -eq 0) -ne ($chunkCount -eq 0)) {
+                                throw 'The chunk file event count does not match its payload.'
                             }
                         }
                         catch {
@@ -1061,15 +1152,36 @@
                             $rawContent = $null
                         }
 
+                        if ($eventsJson.Length -gt 0) {
+                            if (-not $isFirstEvent) { $exportWriter.Write(',') }
+                            $exportWriter.Write($eventsJson)
+                            $isFirstEvent = $false
+                            $exportedEventCount += $chunkCount
+                        }
                         # GC periodically
                         if ($fileIndex % 50 -eq 0) {
                             [System.GC]::Collect()
                         }
                     }
                     $exportWriter.Write(']')
-                } finally {
-                    $exportWriter.Close()
                     $exportWriter.Dispose()
+                    # Open the destination only after assembling a valid export. Write through any existing
+                    # link and preserve the permissions and ownership of an existing destination file.
+                    $stagedExport = [IO.File]::OpenRead($stagingPath)
+                    try {
+                        $destinationStream = [IO.File]::Open($destination, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+                        try {
+                            $stagedExport.CopyTo($destinationStream)
+                        } finally {
+                            $destinationStream.Dispose()
+                        }
+                    } finally {
+                        $stagedExport.Dispose()
+                    }
+                } finally {
+                    if ($exportWriter) { $exportWriter.Dispose() }
+                    if ($stage) { $stage.Dispose() }
+                    if ($ownsStage) { [IO.File]::Delete($stagingPath) }
                 }
                 Write-Progress -Activity "Processing Results" -Completed -Id 2
                 Write-Information "Exported $exportedEventCount events to: $ExportPath" -InformationAction Continue
@@ -1140,12 +1252,7 @@
                 Write-Verbose "Filtering events by type: $EventType"
                 $filteredEvents = [System.Collections.Generic.List[object]]::new()
                 foreach ($eventItem in $allEvents) {
-                    # Check common event type properties
-                    $eventTypeName = $eventItem.ActionType
-                    if (-not $eventTypeName) { $eventTypeName = $eventItem.Type }
-                    if (-not $eventTypeName) { $eventTypeName = $eventItem.EventType }
-
-                    if ($eventTypeName -and $eventTypeName -like $EventType) {
+                    if (& $matchesEventType $eventItem $EventType) {
                         $filteredEvents.Add($eventItem)
                     }
                 }
@@ -1182,6 +1289,9 @@
         } catch {
             Write-Progress -Activity "Retrieving Device Timeline" -Completed -Id 1
             Write-Progress -Activity "Processing Results" -Completed -Id 2
+            if (-not $KeepTempFiles -and (Test-Path -LiteralPath $runTempPath)) {
+                Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
+            }
             throw
         }
     }

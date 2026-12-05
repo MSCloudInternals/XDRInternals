@@ -1024,7 +1024,7 @@
             $matchesEventType = {
                 param($eventItem)
                 foreach ($field in 'ActionType', 'Type', 'EventType') {
-                    $name = [string]$eventItem.$field
+                    $name = $eventItem.$field
                     if ($name) { return $name -like $EventType }
                 }
                 return $false

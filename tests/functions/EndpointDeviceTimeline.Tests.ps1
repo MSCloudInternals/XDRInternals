@@ -33,7 +33,15 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
             Mock Start-ThreadJob {
                 [EndpointDeviceTimelineTestJob]::new()
             } -ModuleName XDRInternals
-            Mock Receive-Job { $script:FakeTimelineResults } -ModuleName XDRInternals
+            Mock Receive-Job {
+                foreach ($result in $script:FakeTimelineResults) {
+                    if ($result.Success -and -not $result.PSObject.Properties['FileLength'] -and
+                        (Test-Path -LiteralPath $result.FilePath -PathType Leaf)) {
+                        $result | Add-Member -NotePropertyName FileLength -NotePropertyValue (Get-Item -LiteralPath $result.FilePath).Length
+                    }
+                    $result
+                }
+            } -ModuleName XDRInternals
             Mock Remove-Job {} -ModuleName XDRInternals
         }
 
@@ -240,9 +248,12 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $dest = Join-Path $TestDrive 'export.json'
         Set-Content -LiteralPath $dest -Value 'old export'
         $exportPath = $dest
+        $canCheckUnixMode = -not $IsWindows -and ('System.IO.UnixFileMode' -as [type])
         if (-not $IsWindows) {
-            $restrictedMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
-            [IO.File]::SetUnixFileMode($dest, $restrictedMode)
+            if ($canCheckUnixMode) {
+                $restrictedMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+                [IO.File]::SetUnixFileMode($dest, $restrictedMode)
+            }
             $exportPath = Join-Path $TestDrive 'export-link.json'
             $null = New-Item -ItemType SymbolicLink -Path $exportPath -Target $dest
         }
@@ -255,12 +266,15 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $rawExport | Should -Match ([regex]::Escape('0.1234567890123456789'))
         if (-not $IsWindows) {
             (Get-Item -LiteralPath $exportPath).LinkType | Should -BeExactly 'SymbolicLink'
+        }
+        if ($canCheckUnixMode) {
             [IO.File]::GetUnixFileMode($dest) | Should -Be $restrictedMode
         }
     }
 
     It 'preserves an existing export when a later chunk has an incomplete envelope (<Payload>)' -ForEach @(
         @{ Payload = '{"Events":[{"Tags":["truncated"]}' },
+        @{ Payload = '{"Events":[{"Tags":[],"EventCount":1}'; Truncated = $true },
         @{ Payload = '{"Events":[],"EventCount":1}' },
         @{ Payload = '{"Events":[{"ActionType":"Unexpected"}],"EventCount":2}' }
     ) {
@@ -277,9 +291,11 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $script:FakeTimelineResults = foreach ($chunk in @(
             @{ Path = $good; Index = 0 }, @{ Path = $bad; Index = 1 }
         )) {
+            $length = (Get-Item -LiteralPath $chunk.Path).Length
+            if ($Truncated -and $chunk.Index -eq 1) { $length += '],"EventCount":1}'.Length }
             [pscustomobject]@{
                 ChunkIndex = $chunk.Index; Success = $true; FilePath = $chunk.Path
-                EventCount = 1; FromDate = $script:FromDate; ToDate = $script:ToDate
+                EventCount = 1; FileLength = $length; FromDate = $script:FromDate; ToDate = $script:ToDate
                 ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
             }
         }

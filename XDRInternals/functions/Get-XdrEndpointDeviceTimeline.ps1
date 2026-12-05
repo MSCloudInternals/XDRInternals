@@ -560,7 +560,8 @@
                             # Stop timing
                             $chunkStopwatch.Stop()
                             $elapsedSeconds = $chunkStopwatch.Elapsed.TotalSeconds
-                            $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
+                            $fileLength = (Get-Item -LiteralPath $filePath -ErrorAction Stop).Length
+                            $fileSizeKB = [math]::Round($fileLength / 1KB, 2)
 
                             @{
                                 ChunkIndex     = $chunkIndex
@@ -572,6 +573,7 @@
                                 ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                                 PagesRetrieved = $pagesRetrieved
                                 FileSizeKB     = $fileSizeKB
+                                FileLength     = $fileLength
                             }
                         } catch {
                             $chunkError = $_.ToString()
@@ -824,7 +826,8 @@
                         # Stop timing
                         $chunkStopwatch.Stop()
                         $elapsedSeconds = $chunkStopwatch.Elapsed.TotalSeconds
-                        $fileSizeKB = [math]::Round((Get-Item $filePath).Length / 1KB, 2)
+                        $fileLength = (Get-Item -LiteralPath $filePath -ErrorAction Stop).Length
+                        $fileSizeKB = [math]::Round($fileLength / 1KB, 2)
 
                         @{
                             ChunkIndex     = $chunkIndex
@@ -836,6 +839,7 @@
                             ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                             PagesRetrieved = $pagesRetrieved
                             FileSizeKB     = $fileSizeKB
+                            FileLength     = $fileLength
                         }
                     } catch {
                         $chunkError = $_.ToString()
@@ -1052,11 +1056,15 @@
                 Write-Verbose "Exporting to file using streaming merge (memory-efficient)..."
                 # Keep the same filesystem path resolution as the original StreamWriter.
                 $destination = [IO.Path]::GetFullPath($ExportPath)
-                $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+                $exportDir = Split-Path -Parent $ExportPath
+                if ($exportDir -and -not (Test-Path -LiteralPath $exportDir)) {
+                    New-Item -Path $exportDir -ItemType Directory -Force | Out-Null
+                }
                 $stagingPath = Join-Path $runTempPath ([IO.Path]::GetRandomFileName())
                 $openMode = [IO.FileMode]::CreateNew
                 $exportWriter = $null
                 $stage = $null
+                $ownsStage = $false
                 $exportedEventCount = 0
                 try {
                     if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
@@ -1075,13 +1083,19 @@
                         } finally {
                             $identity.Dispose()
                         }
-                    } else {
+                    } elseif ('System.IO.UnixFileMode' -as [type]) {
                         $options = [IO.FileStreamOptions]::new()
                         $options.Mode = $openMode
                         $options.Access = [IO.FileAccess]::Write
                         $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
                         $stage = [IO.FileStream]::new($stagingPath, $options)
+                    } else {
+                        # Older Unix .NET uses mkstemps, which creates the empty file with mode 0600.
+                        $stagingPath = [IO.Path]::GetTempFileName()
+                        $ownsStage = $true
+                        $stage = [IO.File]::Open($stagingPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     }
+                    $ownsStage = $true
                     $exportWriter = [IO.StreamWriter]::new($stage, [Text.Encoding]::UTF8)
                     $exportWriter.Write('[')
                     $isFirstEvent = $true
@@ -1094,11 +1108,29 @@
                         Write-Progress -Activity "Processing Results" -Status "Merging file $fileIndex of $totalFiles to export" -PercentComplete $percentComplete -Id 2
 
                         try {
-                            $rawContent = [System.IO.File]::ReadAllText($file.FullName)
+                            $completedChunk = $resultByFilePath[$file.FullName]
+                            $chunkStream = [IO.File]::OpenRead($file.FullName)
+                            try {
+                                if ($chunkStream.Length -ne $completedChunk.FileLength) {
+                                    throw 'The completed chunk file changed length.'
+                                }
+                                $chunkReader = [IO.StreamReader]::new($chunkStream)
+                                try {
+                                    $rawContent = $chunkReader.ReadToEnd()
+                                    if ($chunkStream.Position -ne $completedChunk.FileLength -or
+                                        $chunkStream.Length -ne $completedChunk.FileLength) {
+                                        throw 'The completed chunk file changed length while being read.'
+                                    }
+                                } finally {
+                                    $chunkReader.Dispose()
+                                }
+                            } finally {
+                                $chunkStream.Dispose()
+                            }
                             # Chunks use a fixed envelope. Keep copying the event JSON without deserializing the rows.
                             $eventsTokenIndex = $rawContent.IndexOf('"Events":[', [StringComparison]::Ordinal)
                             $trailer = [regex]::Match($rawContent, '\],"EventCount":([0-9]+)\}\s*\z')
-                            $chunkCount = $resultByFilePath[$file.FullName].EventCount
+                            $chunkCount = $completedChunk.EventCount
                             if ($eventsTokenIndex -lt 0 -or -not $trailer.Success -or $trailer.Index -lt ($eventsTokenIndex + 10) -or
                                 $trailer.Groups[1].Value -cne [string]$chunkCount) {
                                 throw 'The chunk file does not contain a complete Events payload.'
@@ -1148,10 +1180,8 @@
                     }
                 } finally {
                     if ($exportWriter) { $exportWriter.Dispose() }
-                    if ($stage) {
-                        $stage.Dispose()
-                        [IO.File]::Delete($stagingPath)
-                    }
+                    if ($stage) { $stage.Dispose() }
+                    if ($ownsStage) { [IO.File]::Delete($stagingPath) }
                 }
                 Write-Progress -Activity "Processing Results" -Completed -Id 2
                 Write-Information "Exported $exportedEventCount events to: $ExportPath" -InformationAction Continue

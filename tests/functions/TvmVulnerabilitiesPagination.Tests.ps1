@@ -84,6 +84,68 @@
         }
     }
 
+    It 'rejects a first page with <Rows> rows for a 102-row inventory' -ForEach @(
+        @{ Rows = 99 }
+        @{ Rows = 101 }
+    ) {
+        $script:rowCount = $Rows
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $rows = @(foreach ($number in 1..$script:rowCount) { [pscustomobject]@{ id = "v-$number" } })
+            [pscustomobject]@{ numOfResults = 102; results = $rows }
+        }
+
+        $received = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrVulnerabilityManagementVulnerabilities | ForEach-Object { $received.Add($_) } } |
+            Should -Throw '*Unexpected page length*page 1*'
+        $received.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri -match 'pageIndex=1&pageSize=100&'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a materialized target above the array limit before requesting another page' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -notmatch 'pageIndex=1&') { throw 'Unexpected additional request' }
+            $rows = @(foreach ($number in 1..100) { [pscustomobject]@{ id = "v-$number" } })
+            [pscustomobject]@{ numOfResults = ([long][Array]::MaxLength + 1); results = $rows }
+        }
+
+        $received = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrVulnerabilityManagementVulnerabilities | ForEach-Object { $received.Add($_) } } |
+            Should -Throw '*runtime array limit*'
+        $received.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'returns a total above the array limit as Int64 in CountOnly mode' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = [long]::MaxValue }
+        }
+
+        $count = Get-XdrVulnerabilityManagementVulnerabilities -CountOnly
+        $count | Should -BeOfType ([long])
+        $count | Should -Be ([long]::MaxValue)
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'returns a small Top prefix even when the reported total exceeds the array limit' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $rows = @(foreach ($number in 1..20) { [pscustomobject]@{ id = "v-$number" } })
+            [pscustomobject]@{ numOfResults = [long]::MaxValue; results = $rows }
+        }
+
+        (Get-XdrVulnerabilityManagementVulnerabilities -Top 3).id | Should -Be @('v-1', 'v-2', 'v-3')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri -match 'pageIndex=1&' -and $Uri -notmatch 'pageSize='
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'emits no rows and skips the cache on <Failure>' -ForEach @(
         @{ Failure = 'a transport failure'; Problem = 'transport' }
         @{ Failure = 'an empty second page'; Problem = 'empty' }
@@ -96,37 +158,43 @@
     ) {
         $script:problem = $Problem
         Mock Invoke-RestMethod -ModuleName XDRInternals {
-            $rows = @([pscustomobject]@{ id = 'one' }, [pscustomobject]@{ id = 'two' })
             if ($Uri -match 'pageIndex=1&') {
-                return [pscustomobject]@{ numOfResults = 6; results = $rows }
+                $firstPage = @(foreach ($number in 1..100) { [pscustomobject]@{ id = "v-$number" } })
+                return [pscustomobject]@{ numOfResults = 300; results = $firstPage }
             }
+            if ($Uri -notmatch 'pageIndex=2&') { throw 'Unexpected additional request' }
+            $rows = @(foreach ($number in 101..200) { [pscustomobject]@{ id = "v-$number" } })
             switch ($script:problem) {
                 'transport' { throw 'fixture transport failed' }
-                'empty' { [pscustomobject]@{ numOfResults = 6; results = @() } }
-                'short' { [pscustomobject]@{ numOfResults = 6; results = @($rows[0]) } }
-                'shrink' { [pscustomobject]@{ numOfResults = 4; results = $rows } }
-                'grow' { [pscustomobject]@{ numOfResults = 8; results = $rows } }
+                'empty' { [pscustomobject]@{ numOfResults = 300; results = @() } }
+                'short' { [pscustomobject]@{ numOfResults = 300; results = @($rows[0]) } }
+                'shrink' { [pscustomobject]@{ numOfResults = 200; results = $rows } }
+                'grow' { [pscustomobject]@{ numOfResults = 400; results = $rows } }
                 'missing' { [pscustomobject]@{ results = $rows } }
-                'array' { [pscustomobject]@{ numOfResults = @(6); results = $rows } }
-                'scalar' { [pscustomobject]@{ numOfResults = 6; results = $rows[0] } }
+                'array' { [pscustomobject]@{ numOfResults = @(300); results = $rows } }
+                'scalar' { [pscustomobject]@{ numOfResults = 300; results = $rows[0] } }
             }
         }
 
         $received = [System.Collections.Generic.List[object]]::new()
-        { Get-XdrVulnerabilityManagementVulnerabilities | ForEach-Object { $received.Add($_) } } | Should -Throw
+        { Get-XdrVulnerabilityManagementVulnerabilities | ForEach-Object { $received.Add($_) } } | Should -Throw '*page 2*'
         $received.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri -match 'pageIndex=2&pageSize=100&'
+        }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'keeps overlapping IDs in service order with a warning and skips the cache' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
-            $ids = if ($Uri -match 'pageIndex=1&') { 'b', 'b' } else { 'a', 'b' }
-            [pscustomobject]@{ numOfResults = 4; results = @(foreach ($id in $ids) { [pscustomobject]@{ id = $id } }) }
+            $ids = if ($Uri -match 'pageIndex=1&') { @('b', 'b') + (1..98) } else { 'a', 'b' }
+            [pscustomobject]@{ numOfResults = 102; results = @(foreach ($id in $ids) { [pscustomobject]@{ id = [string]$id } }) }
         }
 
         $warnings = @()
         (Get-XdrVulnerabilityManagementVulnerabilities -WarningAction SilentlyContinue -WarningVariable warnings).id |
-            Should -Be @('b', 'b', 'a', 'b')
+            Should -Be (@('b', 'b') + (1..98 | ForEach-Object { [string]$_ }) + @('a', 'b'))
         ($warnings -join ' ') | Should -Match 'overlap across pages'
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
@@ -134,12 +202,19 @@
     It 'continues past page 1000 when more inventory remains' {
         Mock Write-Progress {} -ModuleName XDRInternals
         Mock Invoke-RestMethod -ModuleName XDRInternals {
-            $page = [regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value
-            [pscustomobject]@{ numOfResults = 1001; results = @([pscustomobject]@{ id = $page }) }
+            $page = [int][regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value
+            $start = 100 * ($page - 1) + 1
+            $end = [math]::Min(100 * $page, 100001)
+            $rows = @(foreach ($number in $start..$end) { [pscustomobject]@{ id = "v-$number" } })
+            [pscustomobject]@{ numOfResults = 100001; results = $rows }
         }
         $items = @(Get-XdrVulnerabilityManagementVulnerabilities -AllVulnerabilities)
-        $items | Should -HaveCount 1001
-        $items[-1].id | Should -Be '1001'
+        $items.Count | Should -Be 100001
+        $items[-1].id | Should -Be 'v-100001'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1001
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri -match 'pageIndex=1001&pageSize=100$'
+        }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 }

@@ -78,10 +78,12 @@
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $pageIndex.", $_.Exception)
             }
 
+            $pageCount = $result.totalPagesAvailable
             [int]$reportedPages = 0
             if ($result.items -isnot [array] -or
-                -not [int]::TryParse([string]$result.totalPagesAvailable, [ref]$reportedPages) -or $reportedPages -lt 0) {
-                throw "Invalid associated alerts response for incident $IncidentId on page $pageIndex. Expected an items array and a nonnegative page count."
+                ($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
+                -not [int]::TryParse([string]$pageCount, [ref]$reportedPages) -or $reportedPages -lt 0) {
+                throw "Invalid associated alerts response for incident $IncidentId on page $pageIndex. Expected an items array and a nonnegative integer scalar page count."
             }
 
             # A decrease could stop the read before reaching pages the service already advertised.

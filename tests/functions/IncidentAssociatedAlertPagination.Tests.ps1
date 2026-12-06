@@ -14,7 +14,7 @@
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             switch (($Body | ConvertFrom-Json).PageIndex) {
                 1 { [pscustomobject]@{items = @('first', 'repeated'); totalPagesAvailable = 3} }
-                2 { [pscustomobject]@{items = @('repeated'); totalPagesAvailable = 3} }
+                2 { [pscustomobject]@{items = @('repeated'); totalPagesAvailable = '3'} }
                 3 { [pscustomobject]@{items = @('last'); totalPagesAvailable = 3} }
                 default { throw 'Unexpected page index' }
             }
@@ -73,6 +73,7 @@
         @{Problem = 'a shrinking total'; Response = @{items = @('second'); totalPagesAvailable = 2}; Message = '*page 2*decreased from 3 to 2*'}
         @{Problem = 'no items array'; Response = @{items = 'second'; totalPagesAvailable = 3}; Message = '*Invalid*page 2*'}
         @{Problem = 'no page count'; Response = @{items = @('second')}; Message = '*Invalid*page 2*'}
+        @{Problem = 'a singleton page-count array'; Response = @{items = @('second'); totalPagesAvailable = @(3)}; Message = '*Invalid*page 2*scalar page count*'}
         @{Problem = 'an invalid page count'; Response = @{items = @('second'); totalPagesAvailable = 'invalid'}; Message = '*Invalid*page 2*'}
     ) {
         $script:laterAlertPage = $Response
@@ -80,6 +81,9 @@
             $page = ($Body | ConvertFrom-Json).PageIndex
             if ($page -eq 1) {
                 return [pscustomobject]@{items = @('first'); totalPagesAvailable = 3}
+            }
+            if ($page -eq 3) {
+                return [pscustomobject]@{items = @('last'); totalPagesAvailable = 3}
             }
             if ($page -ne 2) { throw 'Unexpected page index' }
             if ($null -eq $script:laterAlertPage) {

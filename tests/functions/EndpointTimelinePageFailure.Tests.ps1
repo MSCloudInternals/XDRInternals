@@ -8,7 +8,7 @@
     }
 
     It '<Cmdlet> handles <Scenario>' -ForEach @(
-        foreach ($scenario in "null", "429", "empty", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered") {
+        foreach ($scenario in "null", "429", "empty", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered") {
             @{ Cmdlet = "Get-XdrEndpointDeviceTimeline"; Scenario = $scenario }
         }
     ) {
@@ -18,7 +18,7 @@
         $call = '$response = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $webSession -Headers $headerInfo -ErrorAction Stop'
         $definition.Contains($call) | Should -BeTrue
         $replacement = switch ($Scenario) {
-            { $_ -in 'exportAll','exportFiltered' } {
+            { $_ -in 'exportAll','exportFiltered','pipelineFiltered' } {
                 '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{Type="Second"; Time="2026-01-01T12:00:00.0000000+02:00"; Value=[decimal]::Parse("0.1234567890123456789",[cultureinfo]::InvariantCulture)});Prev=$null}'
             }
             'null'    { '$response = $null' }
@@ -48,6 +48,10 @@
             if ($Scenario -eq 'exportFiltered') {
                 $arguments.EventType = 'Sec*'
             }
+        } elseif ($Scenario -eq 'pipelineFiltered') {
+            $arguments.OutputPath = Join-Path $TestDrive 'pipeline-filtered-temp'
+            $arguments.EventType = 'Sec*'
+            $arguments.KeepTempFiles = $true
         }
         $arguments.DeviceId = 'a' * 40
         try {
@@ -66,6 +70,15 @@
                 $raw = Get-Content -LiteralPath $arguments.ExportPath -Raw
                 $raw | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
                 $raw | Should -Match ([regex]::Escape('0.1234567890123456789'))
+            } elseif ($Scenario -eq 'pipelineFiltered') {
+                $rows = @(& $invoke)
+                $rows | Should -HaveCount 1
+                $rows[0].Type | Should -BeExactly 'Second'
+                $tempChunks = @(Get-ChildItem -LiteralPath $arguments.OutputPath -Filter '*.json' -File -Recurse)
+                $tempChunks | Should -HaveCount 1
+                $rawChunk = Get-Content -LiteralPath $tempChunks[0].FullName -Raw | ConvertFrom-Json
+                $rawChunk.EventCount | Should -Be 2
+                @($rawChunk.Events).Count | Should -Be 2
             } elseif ($Scenario -in 'late429','repeat') {
                 $invoke | Should -Throw -ExpectedMessage '*timeline*'
                 (Get-Content -LiteralPath $arguments.ExportPath -Raw) | Should -Match '^existing destination'

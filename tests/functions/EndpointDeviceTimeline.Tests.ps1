@@ -312,4 +312,95 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $partial.TotalEvents | Should -Be 1
         ([IO.File]::ReadAllText($destination) | ConvertFrom-Json).ActionType | Should -BeExactly 'Complete'
     }
+
+    It 'streams multi-buffer chunks preserving UTF-8 BOM, multibyte Unicode across buffer and trailer boundaries, and zero-row chunks' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $chunk0 = Join-Path $fixturePath 'chunk_0000.json'
+        $chunk1 = Join-Path $fixturePath 'chunk_0001.json'
+        $chunk2 = Join-Path $fixturePath 'chunk_0002.json'
+
+        $utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $unicodeTag = "caf$([char]0x00E9)-$([char]0x65E5)$([char]0x672C)$([char]0x8A9E)-$([char]::ConvertFromUtf32(0x1F680))"
+        # Pad payload beyond the 64 KiB copy buffer and place multibyte UTF-8 right near both 64 KiB and tail-128 boundaries.
+        $pad64k = 'p' * 65400
+        $padTail = 't' * 90
+        $chunk0Content = '{"ChunkIndex":0,"FromDate":"2026-01-01T00:00:00.0000000Z","ToDate":"2026-01-01T01:00:00.0000000Z","Events":[{"ActionType":"Large","Pad":"' + $pad64k + $unicodeTag + '"},{"ActionType":"NearTail","Note":"' + $unicodeTag + $padTail + '"}],"EventCount":2}'
+        $chunk1Content = '{"ChunkIndex":1,"FromDate":"2026-01-01T01:00:00.0000000Z","ToDate":"2026-01-01T02:00:00.0000000Z","Events":[],"EventCount":0}'
+        $chunk2Content = '{"Events":[{"ActionType":"Tail","Time":"2026-01-01T12:00:00.0000000+02:00","Value":0.1234567890123456789}],"EventCount":1}' + "`r`n"
+
+        [IO.File]::WriteAllText($chunk0, $chunk0Content, $utf8WithBom)
+        [IO.File]::WriteAllText($chunk1, $chunk1Content, $utf8WithBom)
+        [IO.File]::WriteAllText($chunk2, $chunk2Content, $utf8NoBom)
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $chunk0; EventCount = 2; FileLength = (Get-Item -LiteralPath $chunk0).Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 65 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $chunk1; EventCount = 0; FileLength = (Get-Item -LiteralPath $chunk1).Length; FromDate = $script:FromDate.AddHours(1); ToDate = $script:FromDate.AddHours(2); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 2; Success = $true; FilePath = $chunk2; EventCount = 1; FileLength = (Get-Item -LiteralPath $chunk2).Length; FromDate = $script:FromDate.AddHours(2); ToDate = $script:FromDate.AddHours(3); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $destination = Join-Path $fixturePath 'streamed-export.json'
+        $summary = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:FromDate.AddHours(3) -ChunkHours 1 -OutputPath $fixturePath -ExportPath $destination
+
+        $summary.TotalEvents | Should -Be 3
+        $summary.TotalChunks | Should -Be 3
+        $rawBytes = [IO.File]::ReadAllBytes($destination)
+        $rawBytes[0] | Should -Be 0xEF
+        $rawBytes[1] | Should -Be 0xBB
+        $rawBytes[2] | Should -Be 0xBF
+        $rawBytes[3] | Should -Be 0x5B
+        $rawBytes[$rawBytes.Length - 1] | Should -Be 0x5D
+
+        $rawText = [IO.File]::ReadAllText($destination, $utf8WithBom)
+        $rawText | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
+        $rawText | Should -Match ([regex]::Escape('0.1234567890123456789'))
+        $rows = @($rawText | ConvertFrom-Json)
+        $rows.Count | Should -Be 3
+        @($rows.ActionType) | Should -Be @('Large', 'NearTail', 'Tail')
+        $rows[0].Pad.EndsWith($unicodeTag) | Should -BeTrue
+        $rows[1].Note.StartsWith($unicodeTag) | Should -BeTrue
+    }
+
+    It 'rejects boundary envelope violations while preserving existing export (<Name>)' -ForEach @(
+        @{ Name = 'non-empty payload with zero EventCount'; Payload = '{"Events":[{"ActionType":"Extra"}],"EventCount":0}'; ReportedCount = 0; LengthDelta = 0 },
+        @{ Name = 'zero-byte chunk file'; Payload = ''; ReportedCount = 0; LengthDelta = 0 },
+        @{ Name = 'header beyond 512-byte bound'; Payload = ('{"Pad":"' + ('a' * 520) + '","Events":[{"ActionType":"Late"}],"EventCount":1}'); ReportedCount = 1; LengthDelta = 0 },
+        @{ Name = 'trailer beyond 128-byte bound'; Payload = ('{"Events":[{"ActionType":"Spaced"}],"EventCount":1}' + (' ' * 140)); ReportedCount = 1; LengthDelta = 0 },
+        @{ Name = 'recorded FileLength mismatch'; Payload = '{"Events":[{"ActionType":"Valid"}],"EventCount":1}'; ReportedCount = 1; LengthDelta = 5 }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $good = Join-Path $fixturePath 'chunk-good.json'
+        $bad = Join-Path $fixturePath 'chunk-bad.json'
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText($good, '{"Events":[{"ActionType":"Complete"}],"EventCount":1}', $utf8NoBom)
+        [IO.File]::WriteAllText($bad, $Payload, $utf8NoBom)
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $good; EventCount = 1; FileLength = (Get-Item -LiteralPath $good).Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $bad; EventCount = $ReportedCount; FileLength = ((Get-Item -LiteralPath $bad).Length + $LengthDelta); FromDate = $script:FromDate.AddHours(1); ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $destination = Join-Path $fixturePath 'existing.json'
+        [IO.File]::WriteAllText($destination, 'existing export')
+        $options = @{
+            DeviceId = $script:DeviceId; FromDate = $script:FromDate; ToDate = $script:ToDate
+            OutputPath = $fixturePath; ExportPath = $destination; ErrorAction = 'Stop'
+        }
+        { Get-XdrEndpointDeviceTimeline @options } | Should -Throw '*could not be read*'
+        [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing export'
+        @(Get-ChildItem -LiteralPath $fixturePath -File -Recurse) | Should -HaveCount 3
+        $partial = Get-XdrEndpointDeviceTimeline @options -AllowPartial -WarningAction SilentlyContinue
+        $partial.TotalEvents | Should -Be 1
+        ([IO.File]::ReadAllText($destination) | ConvertFrom-Json).ActionType | Should -BeExactly 'Complete'
+    }
 }

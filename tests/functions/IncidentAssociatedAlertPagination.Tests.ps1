@@ -1,0 +1,136 @@
+﻿Describe 'Incident Associated Alerts pagination' {
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:headers = @{}
+        }
+        Mock Get-XdrCache {} -ModuleName XDRInternals
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+    }
+
+    It 'reads through the reported last page and caches alerts in server order with duplicates' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            switch (($Body | ConvertFrom-Json).PageIndex) {
+                1 { [pscustomobject]@{items = @('first', 'repeated'); totalPagesAvailable = 3} }
+                2 { [pscustomobject]@{items = @('repeated'); totalPagesAvailable = 3} }
+                3 { [pscustomobject]@{items = @('last'); totalPagesAvailable = 3} }
+                default { throw 'Unexpected page index' }
+            }
+        }
+
+        $alerts = @(Get-XdrIncidentAssociatedAlert -IncidentId 42)
+
+        ($alerts -join ',') | Should -BeExactly 'first,repeated,repeated,last'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3 -ParameterFilter {
+            $request = $Body | ConvertFrom-Json
+            $Uri.AbsoluteUri -ceq 'https://security.microsoft.com/apiproxy/mtp/incidents/42/AssociatedAlerts?incidentId=42' -and
+                $Method -eq 'Post' -and $ContentType -eq 'application/json' -and
+                $request.LookBackInDays -eq 180 -and $request.PageSize -eq 30 -and
+                $request.SortByField -ceq 'FirstEventTime' -and $request.SortOrder -eq 0 -and
+                $request.GroupType -ceq 'GroupHash'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42' -and
+                $TTLMinutes -eq 10 -and ($Value -join ',') -ceq 'first,repeated,repeated,last'
+        }
+    }
+
+    It 'reads additional pages when the reported page count grows in the fixture' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            switch (($Body | ConvertFrom-Json).PageIndex) {
+                1 { [pscustomobject]@{items = @('first'); totalPagesAvailable = 2} }
+                2 { [pscustomobject]@{items = @('second'); totalPagesAvailable = 3} }
+                3 { [pscustomobject]@{items = @('last'); totalPagesAvailable = 3} }
+                default { throw 'Unexpected page index' }
+            }
+        }
+
+        (@(Get-XdrIncidentAssociatedAlert -IncidentId 42) -join ',') | Should -BeExactly 'first,second,last'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'accepts an empty first page with a reported page count of <Total> in the fixture' -ForEach @(
+        @{Total = 0}, @{Total = 1}
+    ) {
+        $script:emptyAlertPageCount = $Total
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{items = @(); totalPagesAvailable = $script:emptyAlertPageCount}
+        }
+
+        @(Get-XdrIncidentAssociatedAlert -IncidentId 42) | Should -HaveCount 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Value -is [array] -and $Value.Count -eq 0
+        }
+    }
+
+    It 'publishes and caches no alerts when a later page has <Problem>' -ForEach @(
+        @{Problem = 'a request error'; Response = $null; Message = '*Failed to retrieve*on page 2*'}
+        @{Problem = 'a shrinking total'; Response = @{items = @('second'); totalPagesAvailable = 2}; Message = '*page 2*decreased from 3 to 2*'}
+        @{Problem = 'no items array'; Response = @{items = 'second'; totalPagesAvailable = 3}; Message = '*Invalid*page 2*'}
+        @{Problem = 'no page count'; Response = @{items = @('second')}; Message = '*Invalid*page 2*'}
+        @{Problem = 'an invalid page count'; Response = @{items = @('second'); totalPagesAvailable = 'invalid'}; Message = '*Invalid*page 2*'}
+    ) {
+        $script:laterAlertPage = $Response
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = ($Body | ConvertFrom-Json).PageIndex
+            if ($page -eq 1) {
+                return [pscustomobject]@{items = @('first'); totalPagesAvailable = 3}
+            }
+            if ($page -ne 2) { throw 'Unexpected page index' }
+            if ($null -eq $script:laterAlertPage) {
+                Write-Error 'Fixture request error'
+                return
+            }
+            [pscustomobject]$script:laterAlertPage
+        }
+
+        $published = [System.Collections.Generic.List[object]]::new()
+        {
+            Get-XdrIncidentAssociatedAlert -IncidentId 42 -ErrorAction Continue 2>$null |
+                ForEach-Object { $published.Add($_) }
+        } | Should -Throw -ExpectedMessage $Message
+
+        $published | Should -HaveCount 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'ignores a legacy cached value that could contain a partial read' {
+        Mock Get-XdrCache -ModuleName XDRInternals -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_42'
+        } {
+            [pscustomobject]@{NotValidAfter = (Get-Date).AddMinutes(10); Value = @('partial')}
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{items = @('fresh'); totalPagesAvailable = 1}
+        }
+
+        Get-XdrIncidentAssociatedAlert -IncidentId 42 | Should -BeExactly 'fresh'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'uses a valid completed cache entry until Force requests a fresh read' {
+        Mock Get-XdrCache -ModuleName XDRInternals -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42'
+        } {
+            [pscustomobject]@{NotValidAfter = (Get-Date).AddMinutes(10); Value = @('cached')}
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{items = @('fresh'); totalPagesAvailable = 1}
+        }
+
+        Get-XdrIncidentAssociatedAlert -IncidentId 42 | Should -BeExactly 'cached'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+
+        Get-XdrIncidentAssociatedAlert -IncidentId 42 -Force | Should -BeExactly 'fresh'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42'
+        }
+    }
+}

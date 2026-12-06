@@ -1320,7 +1320,13 @@
             }
 
             # For in-memory return, load events but with aggressive memory management
-            $allEvents = [System.Collections.Generic.List[object]]::new([math]::Max(10000, $totalEvents))
+            $filterByEventType = $PSBoundParameters.ContainsKey('EventType')
+            if ($filterByEventType) {
+                $allEvents = [System.Collections.Generic.List[object]]::new()
+            } else {
+                $allEvents = [System.Collections.Generic.List[object]]::new([math]::Max(10000, $totalEvents))
+            }
+            $loadedEventCount = 0
 
             $fileIndex = 0
             $totalFiles = $jsonFiles.Count
@@ -1345,7 +1351,18 @@
                 }
 
                 if ($chunkData.Events) {
-                    $allEvents.AddRange($chunkData.Events)
+                    if ($filterByEventType) {
+                        foreach ($eventItem in $chunkData.Events) {
+                            $loadedEventCount++
+                            if (& $matchesEventType $eventItem $EventType) {
+                                $allEvents.Add($eventItem)
+                            }
+                        }
+                        $eventItem = $null
+                    } else {
+                        $allEvents.AddRange($chunkData.Events)
+                        $loadedEventCount = $allEvents.Count
+                    }
                 }
                 $chunkData = $null  # Free parsed object memory
 
@@ -1357,19 +1374,11 @@
             }
             Write-Progress -Activity "Processing Results" -Completed -Id 2
 
-            Write-Verbose "Total events retrieved: $($allEvents.Count)"
+            Write-Verbose "Total events retrieved: $loadedEventCount"
 
-            # Apply EventType filter if specified
-            if ($PSBoundParameters.ContainsKey('EventType') -and $allEvents.Count -gt 0) {
+            if ($filterByEventType -and $loadedEventCount -gt 0) {
                 Write-Verbose "Filtering events by type: $EventType"
-                $filteredEvents = [System.Collections.Generic.List[object]]::new()
-                foreach ($eventItem in $allEvents) {
-                    if (& $matchesEventType $eventItem $EventType) {
-                        $filteredEvents.Add($eventItem)
-                    }
-                }
-                Write-Information "Filtered from $($allEvents.Count) to $($filteredEvents.Count) events matching '$EventType'" -InformationAction Continue
-                $allEvents = $filteredEvents
+                Write-Information "Filtered from $loadedEventCount to $($allEvents.Count) events matching '$EventType'" -InformationAction Continue
             }
 
             # Clean up temp files unless KeepTempFiles is specified

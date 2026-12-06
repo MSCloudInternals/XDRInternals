@@ -679,4 +679,191 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
         $partial.TotalEvents | Should -Be 1
         ([IO.File]::ReadAllText($destination) | ConvertFrom-Json).ActionType | Should -BeExactly 'Complete'
     }
+
+    It 'filters pipeline output per chunk preserving matcher precedence, truthiness, wildcards, multiplicity, and counts (<Case>)' -ForEach @(
+        @{
+            Case             = 'selective'
+            Pattern          = 'process*'
+            ExpectedIds      = @('a1', 'a3', 'a4', 'b1', 'b1')
+            ExpectedInfo     = "Filtered from 9 to 5 events matching 'process*'"
+        },
+        @{
+            Case             = 'no-match'
+            Pattern          = 'NonExistent*'
+            ExpectedIds      = @()
+            ExpectedInfo     = "Filtered from 9 to 0 events matching 'NonExistent*'"
+        },
+        @{
+            Case             = 'match-all'
+            Pattern          = '*'
+            ExpectedIds      = @('a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'b1', 'b2')
+            ExpectedInfo     = "Filtered from 9 to 8 events matching '*'"
+        }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $chunk0 = Join-Path $fixturePath 'chunk-0.json'
+        $chunk1 = Join-Path $fixturePath 'chunk-1.json'
+        $chunk2 = Join-Path $fixturePath 'chunk-2.json'
+        Set-Content -LiteralPath $chunk0 -Value '{"Events":[],"EventCount":0}' -Encoding UTF8
+        Set-Content -LiteralPath $chunk1 -Value '{"Events":[{"Id":"a1","ActionType":"ProcessCreated"},{"Id":"a2","ActionType":"FileCreated","Type":"ProcessCreated"},{"Id":"a3","ActionType":null,"Type":"ProcessTerminated"},{"Id":"a4","ActionType":"","Type":"","EventType":"ProcessInjected"},{"Id":"a5","ActionType":"","Type":"NetworkConnected","EventType":"ProcessSpoofed"},{"Id":"a6","Note":"NoTypeFields"}],"EventCount":6}' -Encoding UTF8
+        Set-Content -LiteralPath $chunk2 -Value '{"Events":[{"Id":"b1","ActionType":"ProcessCreated"},{"Id":"b1","ActionType":"ProcessCreated"},{"Id":"b2","ActionType":"RegistryValueSet"}],"EventCount":3}' -Encoding UTF8
+
+        $script:FakeTimelineResults = @(
+            @{ Path = $chunk0; Count = 0; Index = 0 },
+            @{ Path = $chunk1; Count = 6; Index = 1 },
+            @{ Path = $chunk2; Count = 3; Index = 2 }
+        ) | ForEach-Object {
+            [pscustomobject]@{
+                ChunkIndex     = $_.Index
+                Success        = $true
+                FilePath       = $_.Path
+                EventCount     = $_.Count
+                FromDate       = $script:FromDate
+                ToDate         = $script:ToDate
+                ElapsedSeconds = 1
+                PagesRetrieved = 1
+                FileSizeKB     = 1
+            }
+        }
+
+        $threeHourEnd = $script:FromDate.AddHours(3)
+        $infoRecords = @()
+        $rawResult = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $threeHourEnd -OutputPath $fixturePath -EventType $Pattern -InformationVariable infoRecords 6>$null
+        $result = @($rawResult)
+        $infoText = @($infoRecords | ForEach-Object { $_.MessageData.ToString() })
+
+        if ($ExpectedIds.Count -eq 0) {
+            $rawResult | Should -BeNullOrEmpty
+            $result | Should -HaveCount 0
+        } else {
+            @($result | ForEach-Object { $_.Id }) | Should -Be $ExpectedIds
+        }
+        ($infoText -contains $ExpectedInfo) | Should -BeTrue
+        ($infoText -match 'Total events: 9') | Should -Not -BeNullOrEmpty
+    }
+
+    It 'does not emit filtered summary when all chunks are empty with EventType set' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $empty0 = Join-Path $fixturePath 'chunk-0.json'
+        $empty1 = Join-Path $fixturePath 'chunk-1.json'
+        Set-Content -LiteralPath $empty0 -Value '{"Events":[],"EventCount":0}' -Encoding UTF8
+        Set-Content -LiteralPath $empty1 -Value '{"Events":[],"EventCount":0}' -Encoding UTF8
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{
+                ChunkIndex     = 0
+                Success        = $true
+                FilePath       = $empty0
+                EventCount     = 0
+                FromDate       = $script:FromDate
+                ToDate         = $script:FromDate.AddHours(1)
+                ElapsedSeconds = 1
+                PagesRetrieved = 1
+                FileSizeKB     = 1
+            },
+            [pscustomobject]@{
+                ChunkIndex     = 1
+                Success        = $true
+                FilePath       = $empty1
+                EventCount     = 0
+                FromDate       = $script:FromDate.AddHours(1)
+                ToDate         = $script:ToDate
+                ElapsedSeconds = 1
+                PagesRetrieved = 1
+                FileSizeKB     = 1
+            }
+        )
+
+        $infoRecords = @()
+        $rawResult = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $fixturePath -EventType 'Process*' -InformationVariable infoRecords 6>$null
+        $infoText = @($infoRecords | ForEach-Object { $_.MessageData.ToString() })
+
+        $rawResult | Should -BeNullOrEmpty
+        @($infoText | Where-Object { $_ -like 'Filtered from *' }) | Should -HaveCount 0
+    }
+
+    It 'preserves first-qualifying-row Timestamp sorting semantics when EventType filters out leading rows' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+
+        # Case A: leading rejected row lacks Timestamp, first qualifying row has Timestamp -> sorts descending
+        $chunkA0 = Join-Path $fixturePath 'chunk-a0.json'
+        $chunkA1 = Join-Path $fixturePath 'chunk-a1.json'
+        Set-Content -LiteralPath $chunkA0 -Value '{"Events":[{"Id":"noise","ActionType":"Noise"},{"Id":"old","ActionType":"ProcessCreated","Timestamp":"2026-01-01T00:10:00Z"}],"EventCount":2}' -Encoding UTF8
+        Set-Content -LiteralPath $chunkA1 -Value '{"Events":[{"Id":"new","ActionType":"ProcessCreated","Timestamp":"2026-01-01T01:20:00Z"},{"Id":"mid","ActionType":"ProcessCreated","Timestamp":"2026-01-01T00:40:00Z"}],"EventCount":2}' -Encoding UTF8
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $chunkA0; EventCount = 2; FromDate = $script:FromDate; ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $chunkA1; EventCount = 2; FromDate = $script:FromDate; ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $sorted = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $fixturePath -EventType 'Process*' 6>$null)
+        @($sorted | ForEach-Object { $_.Id }) | Should -Be @('new', 'mid', 'old')
+
+        # Case B: leading rejected row has Timestamp, first qualifying row lacks Timestamp, and two later qualifying rows
+        # have out-of-descending-order Timestamps -> preserves chunk/item order without sorting
+        $chunkB0 = Join-Path $fixturePath 'chunk-b0.json'
+        $chunkB1 = Join-Path $fixturePath 'chunk-b1.json'
+        Set-Content -LiteralPath $chunkB0 -Value '{"Events":[{"Id":"noise","ActionType":"Noise","Timestamp":"2026-01-01T02:00:00Z"},{"Id":"first","ActionType":"ProcessCreated"}],"EventCount":2}' -Encoding UTF8
+        Set-Content -LiteralPath $chunkB1 -Value '{"Events":[{"Id":"older","ActionType":"ProcessCreated","Timestamp":"2026-01-01T00:10:00Z"},{"Id":"newer","ActionType":"ProcessCreated","Timestamp":"2026-01-01T01:20:00Z"}],"EventCount":2}' -Encoding UTF8
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $chunkB0; EventCount = 2; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $chunkB1; EventCount = 2; FromDate = $script:FromDate.AddHours(1); ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $unsorted = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:ToDate -OutputPath $fixturePath -EventType 'Process*' 6>$null)
+        @($unsorted | ForEach-Object { $_.Id }) | Should -Be @('first', 'older', 'newer')
+    }
+
+    It 'handles unreadable chunks under EventType filtering with and without AllowPartial' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $chunk0 = Join-Path $fixturePath 'chunk-0.json'
+        $chunk1 = Join-Path $fixturePath 'chunk-1.json'
+        $chunk2 = Join-Path $fixturePath 'chunk-2.json'
+        Set-Content -LiteralPath $chunk0 -Value '{"Events":[{"Id":"p1","ActionType":"ProcessCreated"},{"Id":"f1","ActionType":"FileCreated"}],"EventCount":2}' -Encoding UTF8
+        Set-Content -LiteralPath $chunk1 -Value '{"Events":[{"Id":"bad"' -Encoding UTF8
+        Set-Content -LiteralPath $chunk2 -Value '{"Events":[{"Id":"p2","ActionType":"ProcessTerminated"},{"Id":"r1","ActionType":"RegistryValueSet"}],"EventCount":2}' -Encoding UTF8
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $chunk0; EventCount = 2; FromDate = $script:FromDate; ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $chunk1; EventCount = 1; FromDate = $script:FromDate; ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 2; Success = $true; FilePath = $chunk2; EventCount = 2; FromDate = $script:FromDate; ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $threeHourEnd = $script:FromDate.AddHours(3)
+        {
+            Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $threeHourEnd -OutputPath $fixturePath -EventType 'Process*' 6>$null
+        } | Should -Throw -ExpectedMessage '*could not be read*'
+
+        $infoRecords = @()
+        $partial = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $threeHourEnd -OutputPath $fixturePath -EventType 'Process*' -AllowPartial -WarningAction SilentlyContinue -InformationVariable infoRecords 6>$null)
+        $infoText = @($infoRecords | ForEach-Object { $_.MessageData.ToString() })
+
+        @($partial | ForEach-Object { $_.Id }) | Should -Be @('p1', 'p2')
+        ($infoText -contains "Filtered from 4 to 2 events matching 'Process*'") | Should -BeTrue
+    }
 }

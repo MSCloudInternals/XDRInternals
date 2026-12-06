@@ -657,7 +657,7 @@
                 }
 
                 # Collect results from job and clean up
-                $results = Receive-Job -Job $parallelJob -Wait
+                $results = @(Receive-Job -Job $parallelJob -Wait)
                 Remove-Job -Job $parallelJob -Force
 
                 # Force garbage collection after parallel job completes to reclaim thread memory

@@ -61,6 +61,7 @@
                 $rows = @(Get-Content -LiteralPath $arguments.ExportPath -Raw | ConvertFrom-Json | ForEach-Object { $_ })
                 $expected = if ($Scenario -eq 'exportAll') { @('First','Second') } else { @('Second') }
                 $summary.TotalEvents | Should -Be @($expected).Count
+                $summary.TotalChunks | Should -Be 1
                 @($rows | ForEach-Object { if ($_.ActionType) { $_.ActionType } else { $_.Type } }) | Should -Be @($expected)
                 $raw = Get-Content -LiteralPath $arguments.ExportPath -Raw
                 $raw | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))

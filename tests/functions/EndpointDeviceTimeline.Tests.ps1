@@ -24,6 +24,131 @@ public sealed class EndpointDeviceTimelineTestJob : Job
 }
 "@
     }
+
+    if ($script:HasStartThreadJob -and -not ('EndpointTimelineFaultReadStream' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+
+public sealed class EndpointTimelineFaultReadStream : Stream
+{
+    private readonly FileStream _inner;
+    private readonly string _mode;
+    private int _payloadReads;
+    private bool _copyCompleted;
+    private bool _disposed;
+
+    public EndpointTimelineFaultReadStream(string path, string mode)
+    {
+        _inner = File.OpenRead(path);
+        _mode = mode;
+    }
+
+    public override bool CanRead => _inner.CanRead;
+    public override bool CanSeek => _inner.CanSeek;
+    public override bool CanWrite => false;
+    public override long Length => (_mode == "LateLengthRecheck" && _copyCompleted) ? (_inner.Length + 1) : _inner.Length;
+    public override long Position { get => _inner.Position; set => _inner.Position = value; }
+    public override void Flush() => _inner.Flush();
+    public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        // Header reads use <= 512 bytes, trailer reads use <= 128 bytes; copy-loop reads start after Seek(eventsStart).
+        if (count > 512)
+        {
+            _payloadReads++;
+            if (_mode == "MidCopyRead" && _payloadReads == 2)
+            {
+                throw new IOException("injected mid-copy source read failure");
+            }
+        }
+        int n = _inner.Read(buffer, offset, count);
+        if (_payloadReads > 0 && count < 65536)
+        {
+            _copyCompleted = true;
+        }
+        return n;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            _inner.Dispose();
+            if (_mode == "LateDispose" && _copyCompleted)
+            {
+                throw new IOException("injected source dispose failure");
+            }
+        }
+        base.Dispose(disposing);
+    }
+}
+
+public sealed class EndpointTimelineFaultStageStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly string _mode;
+    private int _writeCalls;
+
+    public EndpointTimelineFaultStageStream(Stream inner, string mode)
+    {
+        _inner = inner;
+        _mode = mode;
+    }
+
+    public override bool CanRead => _inner.CanRead;
+    public override bool CanSeek => _inner.CanSeek;
+    public override bool CanWrite => _inner.CanWrite;
+    public override long Length => _inner.Length;
+    public override long Position { get => _inner.Position; set => _inner.Position = value; }
+    public override void Flush() => _inner.Flush();
+    public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+    public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+    public override void SetLength(long value)
+    {
+        if (_mode == "RollbackFail")
+        {
+            throw new IOException("injected staging rollback failure");
+        }
+        _inner.SetLength(value);
+    }
+
+    public override void WriteByte(byte value)
+    {
+        if (_mode == "SeparatorWriteFail" && value == 0x2C)
+        {
+            throw new IOException("injected staging separator write failure");
+        }
+        _inner.WriteByte(value);
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        _writeCalls++;
+        // Write #1 is UTF-8 BOM, Write #2 is chunk 0 payload, Write #3 is chunk 1 payload.
+        if (_mode == "PayloadWriteFail" && _writeCalls >= 3)
+        {
+            throw new IOException("injected staging payload write failure");
+        }
+        _inner.Write(buffer, offset, count);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _inner.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+"@
+    }
 }
 
 Describe 'Get-XdrEndpointDeviceTimeline' {
@@ -299,6 +424,248 @@ Describe 'Get-XdrEndpointDeviceTimeline' {
                 ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1
             }
         }
+        $destination = Join-Path $fixturePath 'existing.json'
+        [IO.File]::WriteAllText($destination, 'existing export')
+        $options = @{
+            DeviceId = $script:DeviceId; FromDate = $script:FromDate; ToDate = $script:ToDate
+            OutputPath = $fixturePath; ExportPath = $destination; ErrorAction = 'Stop'
+        }
+        { Get-XdrEndpointDeviceTimeline @options } | Should -Throw '*could not be read*'
+        [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing export'
+        @(Get-ChildItem -LiteralPath $fixturePath -File -Recurse) | Should -HaveCount 3
+        $partial = Get-XdrEndpointDeviceTimeline @options -AllowPartial -WarningAction SilentlyContinue
+        $partial.TotalEvents | Should -Be 1
+        ([IO.File]::ReadAllText($destination) | ConvertFrom-Json).ActionType | Should -BeExactly 'Complete'
+    }
+
+    It 'streams multi-buffer chunks preserving UTF-8 BOM, multibyte Unicode split across buffer and trailer boundaries, and zero-row chunks' {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $chunk0 = Join-Path $fixturePath 'chunk_0000.json'
+        $chunk1 = Join-Path $fixturePath 'chunk_0001.json'
+        $chunk2 = Join-Path $fixturePath 'chunk_0002.json'
+
+        $utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $emoji = [char]::ConvertFromUtf32(0x1F680) # 4-byte UTF-8: F0 9F 9A 80
+        $unicodeTag = "caf$([char]0x00E9)-$([char]0x65E5)$([char]0x672C)$([char]0x8A9E)-$emoji"
+
+        # Position the 4-byte emoji so its bytes land at payload offsets 65534..65537 (genuinely split 2+2 across the 65536-byte copy buffer).
+        $event0Prefix = '{"ActionType":"Large","Pad":"'
+        $padToSplit64k = 'p' * (65534 - $utf8NoBom.GetByteCount($event0Prefix))
+        # Also place a 4-byte emoji right across the 128-byte trailer-window boundary (bytes Length-130..Length-127).
+        $afterTailEmoji = '","Note":"' + $unicodeTag + '"}'
+        $trailerText = '],"EventCount":2}'
+        $bytesAfterTailEmoji = $utf8NoBom.GetByteCount($afterTailEmoji + $trailerText)
+        $tailPadLen = 126 - $bytesAfterTailEmoji
+        $tailPadLen | Should -BeGreaterThan 0
+        $chunk0Events = $event0Prefix + $padToSplit64k + $emoji + '"},{"ActionType":"NearTail","TailSplit":"' + $emoji + ('t' * $tailPadLen) + $afterTailEmoji
+        $chunk0Header = '{"ChunkIndex":0,"FromDate":"2026-01-01T00:00:00.0000000Z","ToDate":"2026-01-01T01:00:00.0000000Z","Events":['
+        $chunk0Content = $chunk0Header + $chunk0Events + $trailerText
+        $chunk1Content = '{"ChunkIndex":1,"FromDate":"2026-01-01T01:00:00.0000000Z","ToDate":"2026-01-01T02:00:00.0000000Z","Events":[],"EventCount":0}'
+        $chunk2Events = '{"ActionType":"Tail","Time":"2026-01-01T12:00:00.0000000+02:00","Value":0.1234567890123456789}'
+        $chunk2Content = '{"Events":[' + $chunk2Events + '],"EventCount":1}' + "`r`n"
+
+        [IO.File]::WriteAllText($chunk0, $chunk0Content, $utf8WithBom)
+        [IO.File]::WriteAllText($chunk1, $chunk1Content, $utf8WithBom)
+        [IO.File]::WriteAllText($chunk2, $chunk2Content, $utf8NoBom)
+
+        # Verify the test fixture genuinely splits both 4-byte UTF-8 emojis across the exact 65536 and Length-128 boundaries.
+        $chunk0Bytes = [IO.File]::ReadAllBytes($chunk0)
+        $eventsStart0 = 3 + $utf8NoBom.GetByteCount($chunk0Header)
+        $chunk0Bytes[$eventsStart0 + 65534] | Should -Be 0xF0
+        $chunk0Bytes[$eventsStart0 + 65535] | Should -Be 0x9F
+        $chunk0Bytes[$eventsStart0 + 65536] | Should -Be 0x9A
+        $chunk0Bytes[$eventsStart0 + 65537] | Should -Be 0x80
+        $tailBoundary = $chunk0Bytes.Length - 128
+        $chunk0Bytes[$tailBoundary - 2] | Should -Be 0xF0
+        $chunk0Bytes[$tailBoundary - 1] | Should -Be 0x9F
+        $chunk0Bytes[$tailBoundary]     | Should -Be 0x9A
+        $chunk0Bytes[$tailBoundary + 1] | Should -Be 0x80
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $chunk0; EventCount = 2; FileLength = $chunk0Bytes.Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 65 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $chunk1; EventCount = 0; FileLength = (Get-Item -LiteralPath $chunk1).Length; FromDate = $script:FromDate.AddHours(1); ToDate = $script:FromDate.AddHours(2); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 2; Success = $true; FilePath = $chunk2; EventCount = 1; FileLength = (Get-Item -LiteralPath $chunk2).Length; FromDate = $script:FromDate.AddHours(2); ToDate = $script:FromDate.AddHours(3); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $destination = Join-Path $fixturePath 'streamed-export.json'
+        $summary = Get-XdrEndpointDeviceTimeline -DeviceId $script:DeviceId -FromDate $script:FromDate -ToDate $script:FromDate.AddHours(3) -ChunkHours 1 -OutputPath $fixturePath -ExportPath $destination
+
+        $summary.TotalEvents | Should -Be 3
+        $summary.TotalChunks | Should -Be 3
+        $actualBytes = [IO.File]::ReadAllBytes($destination)
+        $expectedBytes = [byte[]]($utf8WithBom.GetPreamble() + $utf8NoBom.GetBytes('[' + $chunk0Events + ',' + $chunk2Events + ']'))
+        $actualBytes.Length | Should -Be $expectedBytes.Length
+        [System.Linq.Enumerable]::SequenceEqual([byte[]]$actualBytes, [byte[]]$expectedBytes) | Should -BeTrue
+
+        $rows = @([IO.File]::ReadAllText($destination, $utf8WithBom) | ConvertFrom-Json)
+        $rows.Count | Should -Be 3
+        @($rows.ActionType) | Should -Be @('Large', 'NearTail', 'Tail')
+        $rows[0].Pad.EndsWith($emoji) | Should -BeTrue
+        $rows[1].TailSplit.StartsWith($emoji) | Should -BeTrue
+        $rows[1].Note | Should -BeExactly $unicodeTag
+    }
+
+    It 'rolls back mid-copy and late source failures cleanly between good chunks (<FaultMode>, chunk <FaultIndex>)' -ForEach @(
+        @{ FaultMode = 'MidCopyRead'; FaultIndex = 1 },
+        @{ FaultMode = 'LateLengthRecheck'; FaultIndex = 1 },
+        @{ FaultMode = 'LateDispose'; FaultIndex = 1 },
+        @{ FaultMode = 'MidCopyRead'; FaultIndex = 0 }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+        $c0 = Join-Path $fixturePath 'chunk_0000.json'
+        $c1 = Join-Path $fixturePath 'chunk_0001.json'
+        $c2 = Join-Path $fixturePath 'chunk_0002.json'
+        $largePayload = '{"ActionType":"FaultingA","Pad":"' + ('x' * 70000) + '"},{"ActionType":"FaultingB"}'
+        $c0Text = if ($FaultIndex -eq 0) { '{"Events":[' + $largePayload + '],"EventCount":2}' } else { '{"Events":[{"ActionType":"First"}],"EventCount":1}' }
+        $c1Text = if ($FaultIndex -eq 1) { '{"Events":[' + $largePayload + '],"EventCount":2}' } else { '{"Events":[{"ActionType":"Second"}],"EventCount":1}' }
+        $c2Text = '{"Events":[{"ActionType":"Third"}],"EventCount":1}'
+        [IO.File]::WriteAllText($c0, $c0Text, $utf8WithBom)
+        [IO.File]::WriteAllText($c1, $c1Text, $utf8WithBom)
+        [IO.File]::WriteAllText($c2, $c2Text, $utf8WithBom)
+
+        $faultPath = if ($FaultIndex -eq 0) { $c0 } else { $c1 }
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $c0; EventCount = $(if ($FaultIndex -eq 0) { 2 } else { 1 }); FileLength = (Get-Item -LiteralPath $c0).Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $c1; EventCount = $(if ($FaultIndex -eq 1) { 2 } else { 1 }); FileLength = (Get-Item -LiteralPath $c1).Length; FromDate = $script:FromDate.AddHours(1); ToDate = $script:FromDate.AddHours(2); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 2; Success = $true; FilePath = $c2; EventCount = 1; FileLength = (Get-Item -LiteralPath $c2).Length; FromDate = $script:FromDate.AddHours(2); ToDate = $script:FromDate.AddHours(3); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $destination = Join-Path $fixturePath 'existing.json'
+        [IO.File]::WriteAllText($destination, 'existing export')
+
+        $definition = (Get-Command Get-XdrEndpointDeviceTimeline).ScriptBlock.ToString()
+        $needle = '$chunkStream = [IO.File]::OpenRead($file.FullName)'
+        $definition.Contains($needle) | Should -BeTrue
+        $escapedFaultPath = $faultPath.Replace("'", "''")
+        $replacement = "`$chunkStream = if (`$file.FullName -eq '$escapedFaultPath') { [EndpointTimelineFaultReadStream]::new(`$file.FullName, '$FaultMode') } else { [IO.File]::OpenRead(`$file.FullName) }"
+        $patched = $definition.Replace($needle, $replacement)
+
+        $options = @{
+            DeviceId = $script:DeviceId; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(3)
+            ChunkHours = 1; OutputPath = $fixturePath; ExportPath = $destination; ErrorAction = 'Stop'
+        }
+
+        try {
+            InModuleScope XDRInternals -Parameters @{ Source = $patched } {
+                param($Source)
+                Set-Item 'Function:script:Get-XdrEndpointDeviceTimeline' ([scriptblock]::Create($Source))
+            }
+
+            { & (Get-Module XDRInternals) { param($p) Get-XdrEndpointDeviceTimeline @p } $options } | Should -Throw '*could not be read*'
+            [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing export'
+
+            $partial = & (Get-Module XDRInternals) { param($p) Get-XdrEndpointDeviceTimeline @p -AllowPartial -WarningAction SilentlyContinue } $options
+            $partial.TotalEvents | Should -Be 2
+            $expectedJson = if ($FaultIndex -eq 0) { '[{"ActionType":"Second"},{"ActionType":"Third"}]' } else { '[{"ActionType":"First"},{"ActionType":"Third"}]' }
+            $expectedBytes = [byte[]]($utf8WithBom.GetPreamble() + $utf8NoBom.GetBytes($expectedJson))
+            $actualBytes = [IO.File]::ReadAllBytes($destination)
+            $actualBytes.Length | Should -Be $expectedBytes.Length
+            [System.Linq.Enumerable]::SequenceEqual([byte[]]$actualBytes, [byte[]]$expectedBytes) | Should -BeTrue
+        } finally {
+            InModuleScope XDRInternals -Parameters @{ Source = $definition } {
+                param($Source)
+                Set-Item 'Function:script:Get-XdrEndpointDeviceTimeline' ([scriptblock]::Create($Source))
+            }
+        }
+    }
+
+    It 'treats staging write and rollback failures as fatal even with -AllowPartial (<StageFault>)' -ForEach @(
+        @{ StageFault = 'PayloadWriteFail'; InjectSourceFault = $false },
+        @{ StageFault = 'SeparatorWriteFail'; InjectSourceFault = $false },
+        @{ StageFault = 'RollbackFail'; InjectSourceFault = $true }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+
+        $c0 = Join-Path $fixturePath 'chunk_0000.json'
+        $c1 = Join-Path $fixturePath 'chunk_0001.json'
+        [IO.File]::WriteAllText($c0, '{"Events":[{"ActionType":"First"}],"EventCount":1}', $utf8WithBom)
+        $c1Content = if ($InjectSourceFault) { '{"Events":[{"ActionType":"Pad","Data":"' + ('y' * 70000) + '"}],"EventCount":1}' } else { '{"Events":[{"ActionType":"Second"}],"EventCount":1}' }
+        [IO.File]::WriteAllText($c1, $c1Content, $utf8WithBom)
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $c0; EventCount = 1; FileLength = (Get-Item -LiteralPath $c0).Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $c1; EventCount = 1; FileLength = (Get-Item -LiteralPath $c1).Length; FromDate = $script:FromDate.AddHours(1); ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
+        $destination = Join-Path $fixturePath 'existing.json'
+        [IO.File]::WriteAllText($destination, 'existing export')
+
+        $definition = (Get-Command Get-XdrEndpointDeviceTimeline).ScriptBlock.ToString()
+        $stageNeedle = '$utf8Bom = [Text.Encoding]::UTF8.GetPreamble()'
+        $definition.Contains($stageNeedle) | Should -BeTrue
+        $patched = $definition.Replace($stageNeedle, "`$stage = [EndpointTimelineFaultStageStream]::new(`$stage, '$StageFault'); $stageNeedle")
+        if ($InjectSourceFault) {
+            $readNeedle = '$chunkStream = [IO.File]::OpenRead($file.FullName)'
+            $escapedC1 = $c1.Replace("'", "''")
+            $patched = $patched.Replace($readNeedle, "`$chunkStream = if (`$file.FullName -eq '$escapedC1') { [EndpointTimelineFaultReadStream]::new(`$file.FullName, 'MidCopyRead') } else { [IO.File]::OpenRead(`$file.FullName) }")
+        }
+
+        $options = @{
+            DeviceId = $script:DeviceId; FromDate = $script:FromDate; ToDate = $script:ToDate
+            OutputPath = $fixturePath; ExportPath = $destination; AllowPartial = $true; ErrorAction = 'Stop'
+        }
+
+        try {
+            InModuleScope XDRInternals -Parameters @{ Source = $patched } {
+                param($Source)
+                Set-Item 'Function:script:Get-XdrEndpointDeviceTimeline' ([scriptblock]::Create($Source))
+            }
+
+            { & (Get-Module XDRInternals) { param($p) Get-XdrEndpointDeviceTimeline @p -WarningAction SilentlyContinue } $options } | Should -Throw '*injected staging*'
+            [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing export'
+            @(Get-ChildItem -LiteralPath $fixturePath -File -Recurse) | Should -HaveCount 3
+        } finally {
+            InModuleScope XDRInternals -Parameters @{ Source = $definition } {
+                param($Source)
+                Set-Item 'Function:script:Get-XdrEndpointDeviceTimeline' ([scriptblock]::Create($Source))
+            }
+        }
+    }
+
+    It 'rejects boundary envelope violations while preserving existing export (<Name>)' -ForEach @(
+        @{ Name = 'non-empty payload with zero EventCount'; Payload = '{"Events":[{"ActionType":"Extra"}],"EventCount":0}'; ReportedCount = 0; LengthDelta = 0 },
+        @{ Name = 'zero-byte chunk file'; Payload = ''; ReportedCount = 0; LengthDelta = 0 },
+        @{ Name = 'header beyond 512-byte bound'; Payload = ('{"Pad":"' + ('a' * 520) + '","Events":[{"ActionType":"Late"}],"EventCount":1}'); ReportedCount = 1; LengthDelta = 0 },
+        @{ Name = 'trailer beyond 128-byte bound'; Payload = ('{"Events":[{"ActionType":"Spaced"}],"EventCount":1}' + (' ' * 140)); ReportedCount = 1; LengthDelta = 0 },
+        @{ Name = 'recorded FileLength mismatch'; Payload = '{"Events":[{"ActionType":"Valid"}],"EventCount":1}'; ReportedCount = 1; LengthDelta = 5 }
+    ) {
+        if (-not $script:HasStartThreadJob) {
+            Set-ItResult -Skipped -Because 'This test substitutes completed PowerShell 7 worker results.'
+            return
+        }
+        $fixturePath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $fixturePath -ItemType Directory
+        $good = Join-Path $fixturePath 'chunk-good.json'
+        $bad = Join-Path $fixturePath 'chunk-bad.json'
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText($good, '{"Events":[{"ActionType":"Complete"}],"EventCount":1}', $utf8NoBom)
+        [IO.File]::WriteAllText($bad, $Payload, $utf8NoBom)
+
+        $script:FakeTimelineResults = @(
+            [pscustomobject]@{ ChunkIndex = 0; Success = $true; FilePath = $good; EventCount = 1; FileLength = (Get-Item -LiteralPath $good).Length; FromDate = $script:FromDate; ToDate = $script:FromDate.AddHours(1); ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 },
+            [pscustomobject]@{ ChunkIndex = 1; Success = $true; FilePath = $bad; EventCount = $ReportedCount; FileLength = ((Get-Item -LiteralPath $bad).Length + $LengthDelta); FromDate = $script:FromDate.AddHours(1); ToDate = $script:ToDate; ElapsedSeconds = 1; PagesRetrieved = 1; FileSizeKB = 1 }
+        )
+
         $destination = Join-Path $fixturePath 'existing.json'
         [IO.File]::WriteAllText($destination, 'existing export')
         $options = @{

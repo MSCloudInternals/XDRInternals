@@ -1062,7 +1062,6 @@
                 }
                 $stagingPath = Join-Path $runTempPath ([IO.Path]::GetRandomFileName())
                 $openMode = [IO.FileMode]::CreateNew
-                $exportWriter = $null
                 $stage = $null
                 $ownsStage = $false
                 $exportedEventCount = 0
@@ -1096,8 +1095,24 @@
                         $stage = [IO.File]::Open($stagingPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     }
                     $ownsStage = $true
-                    $exportWriter = [IO.StreamWriter]::new($stage, [Text.Encoding]::UTF8)
-                    $exportWriter.Write('[')
+                    $utf8Bom = [Text.Encoding]::UTF8.GetPreamble()
+                    $stage.Write($utf8Bom, 0, $utf8Bom.Length)
+                    $stage.WriteByte(0x5B)
+                    $eventsTokenBytes = [Text.Encoding]::ASCII.GetBytes('"Events":[')
+                    $headerBuffer = [byte[]]::new(512)
+                    $trailerBuffer = [byte[]]::new(128)
+                    $copyBuffer = [byte[]]::new(65536)
+                    $readExact = {
+                        param([IO.Stream]$Stream, [byte[]]$Buffer, [int]$Count)
+                        $totalRead = 0
+                        while ($totalRead -lt $Count) {
+                            $bytesRead = $Stream.Read($Buffer, $totalRead, $Count - $totalRead)
+                            if ($bytesRead -le 0) {
+                                throw 'The completed chunk file changed length while being read.'
+                            }
+                            $totalRead += $bytesRead
+                        }
+                    }
                     $isFirstEvent = $true
                     $fileIndex = 0
                     $totalFiles = $jsonFiles.Count
@@ -1107,64 +1122,162 @@
                         $percentComplete = [math]::Round(($fileIndex / [math]::Max(1, $totalFiles)) * 100)
                         Write-Progress -Activity "Processing Results" -Status "Merging file $fileIndex of $totalFiles to export" -PercentComplete $percentComplete -Id 2
 
+                        $stageStartPosition = $stage.Position
+                        $stageWriteFailed = $false
+                        $chunkReadFailed = $false
+                        $chunkReadError = $null
+                        $chunkCopied = $false
+                        $chunkCount = [long]0
+                        $chunkStream = $null
                         try {
                             $completedChunk = $resultByFilePath[$file.FullName]
-                            $chunkStream = [IO.File]::OpenRead($file.FullName)
-                            try {
-                                if ($chunkStream.Length -ne $completedChunk.FileLength) {
-                                    throw 'The completed chunk file changed length.'
-                                }
-                                $chunkReader = [IO.StreamReader]::new($chunkStream)
-                                try {
-                                    $rawContent = $chunkReader.ReadToEnd()
-                                    if ($chunkStream.Position -ne $completedChunk.FileLength -or
-                                        $chunkStream.Length -ne $completedChunk.FileLength) {
-                                        throw 'The completed chunk file changed length while being read.'
-                                    }
-                                } finally {
-                                    $chunkReader.Dispose()
-                                }
-                            } finally {
-                                $chunkStream.Dispose()
+                            if ($null -eq $completedChunk.FileLength -or $null -eq $completedChunk.EventCount) {
+                                throw 'The completed chunk metadata is incomplete.'
                             }
-                            # Chunks use a fixed envelope. Keep copying the event JSON without deserializing the rows.
-                            $eventsTokenIndex = $rawContent.IndexOf('"Events":[', [StringComparison]::Ordinal)
-                            $trailer = [regex]::Match($rawContent, '\],"EventCount":([0-9]+)\}\s*\z')
-                            $chunkCount = $completedChunk.EventCount
-                            if ($eventsTokenIndex -lt 0 -or -not $trailer.Success -or $trailer.Index -lt ($eventsTokenIndex + 10) -or
-                                $trailer.Groups[1].Value -cne [string]$chunkCount) {
+                            $expectedLength = [long]$completedChunk.FileLength
+                            $chunkCount = [long]$completedChunk.EventCount
+                            if ($expectedLength -lt 0 -or $chunkCount -lt 0) {
+                                throw 'The completed chunk metadata is invalid.'
+                            }
+
+                            $chunkStream = [IO.File]::OpenRead($file.FullName)
+                            if ($chunkStream.Length -ne $expectedLength) {
+                                throw 'The completed chunk file changed length.'
+                            }
+
+                            # Chunks use a fixed UTF-8 envelope. Validate bounded header/trailer bytes and stream event bytes directly.
+                            $headerReadLength = [int][Math]::Min([long]$headerBuffer.Length, $expectedLength)
+                            & $readExact $chunkStream $headerBuffer $headerReadLength
+
+                            $headerStart = if ($headerReadLength -ge 3 -and $headerBuffer[0] -eq 0xEF -and $headerBuffer[1] -eq 0xBB -and $headerBuffer[2] -eq 0xBF) { 3 } else { 0 }
+                            $tokenOffset = -1
+                            $maxTokenOffset = $headerReadLength - $eventsTokenBytes.Length
+                            for ($i = $headerStart; $i -le $maxTokenOffset; $i++) {
+                                $matched = $true
+                                for ($j = 0; $j -lt $eventsTokenBytes.Length; $j++) {
+                                    if ($headerBuffer[$i + $j] -ne $eventsTokenBytes[$j]) {
+                                        $matched = $false
+                                        break
+                                    }
+                                }
+                                if ($matched) {
+                                    $tokenOffset = $i
+                                    break
+                                }
+                            }
+                            if ($tokenOffset -lt 0 -or $headerStart -ge $headerReadLength -or $headerBuffer[$headerStart] -ne 0x7B -or
+                                ($tokenOffset -ne ($headerStart + 1) -and $headerBuffer[$tokenOffset - 1] -ne 0x2C)) {
                                 throw 'The chunk file does not contain a complete Events payload.'
                             }
-                            $eventsJson = $rawContent.Substring($eventsTokenIndex + 10, $trailer.Index - ($eventsTokenIndex + 10))
-                            if (($eventsJson.Length -eq 0) -ne ($chunkCount -eq 0)) {
+                            $eventsStart = [long]($tokenOffset + $eventsTokenBytes.Length)
+
+                            $trailerReadLength = [int][Math]::Min([long]$trailerBuffer.Length, $expectedLength)
+                            $trailerWindowStart = $expectedLength - [long]$trailerReadLength
+                            $null = $chunkStream.Seek($trailerWindowStart, [IO.SeekOrigin]::Begin)
+                            & $readExact $chunkStream $trailerBuffer $trailerReadLength
+
+                            $trailerEnd = $trailerReadLength
+                            while ($trailerEnd -gt 0 -and ($trailerBuffer[$trailerEnd - 1] -eq 0x20 -or
+                                    $trailerBuffer[$trailerEnd - 1] -eq 0x09 -or
+                                    $trailerBuffer[$trailerEnd - 1] -eq 0x0A -or
+                                    $trailerBuffer[$trailerEnd - 1] -eq 0x0D -or
+                                    $trailerBuffer[$trailerEnd - 1] -eq 0x0B -or
+                                    $trailerBuffer[$trailerEnd - 1] -eq 0x0C)) {
+                                $trailerEnd--
+                            }
+                            $expectedTrailerBytes = [Text.Encoding]::ASCII.GetBytes(('],"EventCount":' + $chunkCount.ToString([Globalization.CultureInfo]::InvariantCulture) + '}'))
+                            $trailerOffset = $trailerEnd - $expectedTrailerBytes.Length
+                            $trailerMatched = ($trailerOffset -ge 0)
+                            if ($trailerMatched) {
+                                for ($j = 0; $j -lt $expectedTrailerBytes.Length; $j++) {
+                                    if ($trailerBuffer[$trailerOffset + $j] -ne $expectedTrailerBytes[$j]) {
+                                        $trailerMatched = $false
+                                        break
+                                    }
+                                }
+                            }
+                            $eventsEnd = $trailerWindowStart + [long]$trailerOffset
+                            if (-not $trailerMatched -or $eventsEnd -lt $eventsStart) {
+                                throw 'The chunk file does not contain a complete Events payload.'
+                            }
+
+                            $payloadLength = $eventsEnd - $eventsStart
+                            if (($payloadLength -eq ([long]0)) -ne ($chunkCount -eq ([long]0))) {
                                 throw 'The chunk file event count does not match its payload.'
                             }
+
+                            if ($payloadLength -gt ([long]0)) {
+                                $null = $chunkStream.Seek($eventsStart, [IO.SeekOrigin]::Begin)
+                                $wroteSeparator = $false
+                                $remaining = $payloadLength
+                                while ($remaining -gt ([long]0)) {
+                                    $toRead = [int][Math]::Min([long]$copyBuffer.Length, $remaining)
+                                    $bytesRead = $chunkStream.Read($copyBuffer, 0, $toRead)
+                                    if ($bytesRead -le 0) {
+                                        throw 'The completed chunk file changed length while being read.'
+                                    }
+                                    try {
+                                        if (-not $isFirstEvent -and -not $wroteSeparator) {
+                                            $stage.WriteByte(0x2C)
+                                            $wroteSeparator = $true
+                                        }
+                                        $stage.Write($copyBuffer, 0, $bytesRead)
+                                    } catch {
+                                        $stageWriteFailed = $true
+                                        throw
+                                    }
+                                    $remaining -= [long]$bytesRead
+                                }
+                                if ($chunkStream.Position -ne $eventsEnd) {
+                                    throw 'The completed chunk file changed length while being read.'
+                                }
+                                $chunkCopied = $true
+                            }
+                            if ($chunkStream.Length -ne $expectedLength) {
+                                throw 'The completed chunk file changed length while being read.'
+                            }
+                            $chunkStream.Dispose()
+                            $chunkStream = $null
                         }
                         catch {
+                            if ($chunkStream) {
+                                try { $chunkStream.Dispose() } catch { $null = $_ }
+                                $chunkStream = $null
+                            }
+                            if ($stageWriteFailed) {
+                                throw
+                            }
+                            $chunkReadFailed = $true
+                            $chunkReadError = $_.Exception.Message
+                        }
+
+                        if ($chunkReadFailed) {
+                            if ($stage.Position -ne $stageStartPosition) {
+                                $stage.SetLength($stageStartPosition)
+                                $null = $stage.Seek($stageStartPosition, [IO.SeekOrigin]::Begin)
+                            }
                             if (-not $AllowPartial) {
-                                throw "Device timeline chunk file '$($file.Name)' could not be read: $($_.Exception.Message). Re-run with -AllowPartial to skip unreadable completed chunks."
+                                throw "Device timeline chunk file '$($file.Name)' could not be read: $chunkReadError. Re-run with -AllowPartial to skip unreadable completed chunks."
                             }
 
-                            Write-Warning "Skipping unreadable device timeline chunk file '$($file.Name)': $($_.Exception.Message)"
+                            Write-Warning "Skipping unreadable device timeline chunk file '$($file.Name)': $chunkReadError"
                             continue
                         }
-                        finally {
-                            $rawContent = $null
-                        }
 
-                        if ($eventsJson.Length -gt 0) {
-                            if (-not $isFirstEvent) { $exportWriter.Write(',') }
-                            $exportWriter.Write($eventsJson)
+                        if ($chunkCopied) {
                             $isFirstEvent = $false
                             $exportedEventCount += $chunkCount
                         }
+
                         # GC periodically
                         if ($fileIndex % 50 -eq 0) {
                             [System.GC]::Collect()
                         }
                     }
-                    $exportWriter.Write(']')
-                    $exportWriter.Dispose()
+                    $stage.WriteByte(0x5D)
+                    $stage.Flush()
+                    $stage.Dispose()
+                    $stage = $null
                     # Open the destination only after assembling a valid export. Write through any existing
                     # link and preserve the permissions and ownership of an existing destination file.
                     $stagedExport = [IO.File]::OpenRead($stagingPath)
@@ -1179,7 +1292,6 @@
                         $stagedExport.Dispose()
                     }
                 } finally {
-                    if ($exportWriter) { $exportWriter.Dispose() }
                     if ($stage) { $stage.Dispose() }
                     if ($ownsStage) { [IO.File]::Delete($stagingPath) }
                 }

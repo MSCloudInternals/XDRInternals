@@ -286,6 +286,7 @@ function Invoke-XdrPasskeyAuthentication {
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,
         [string]$KeyVaultApiVersion = '7.4',
+        [switch]$ConfirmApplication,
         [string]$UserAgent
     )
 
@@ -479,8 +480,15 @@ function Invoke-XdrPasskeyAuthentication {
 
     if ([int]$firstResponse.StatusCode -ge 400) { throw 'Entra assertion rejected; details suppressed.' }
     $firstState = Read-XdrPasskeyAssertionResponse -Response $firstResponse
-    if ($firstState.pgid -and $firstState.pgid -cne 'KmsiInterrupt') {
-        throw 'Entra assertion requires a pending interaction; details suppressed.'
+    if ($firstState.pgid -and $firstState.pgid -cne 'KmsiInterrupt' -and
+        -not ($firstState.pgid -ceq 'CmsiInterrupt' -and $ConfirmApplication)) {
+        $pageKind = switch -CaseSensitive ($firstState.pgid) {
+            'CmsiInterrupt' { 'CmsiInterrupt' }
+            'ConvergedSignIn' { 'ConvergedSignIn' }
+            'ConvergedError' { 'ConvergedError' }
+            default { 'unclassified' }
+        }
+        throw "Entra assertion requires a pending interaction ($pageKind); details suppressed."
     }
 
     if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
@@ -540,6 +548,7 @@ function Invoke-XdrPasskeyAuthentication {
     $loopCount = 0
     $lastPageId = $null
     $authFailed = $false
+    $applicationConfirmed = $false
 
     while ($debug -and $debug.pgid -in $interruptHandlers.Keys) {
         $currentPageId = $debug.pgid
@@ -547,6 +556,17 @@ function Invoke-XdrPasskeyAuthentication {
             $authFailed = $true
             Write-Verbose "Stuck in interrupt loop (lastPageId: $lastPageId, currentPageId: $currentPageId, loopCount: $loopCount)"
             break
+        }
+        if ($currentPageId -ceq 'CmsiInterrupt') {
+            if (-not $ConfirmApplication -or $applicationConfirmed) {
+                throw 'Application confirmation is required or already submitted.'
+            }
+            foreach ($field in 'canary', 'sFT', 'correlationId', 'sCtx') {
+                if ($debug.$field -isnot [string] -or [string]::IsNullOrWhiteSpace($debug.$field)) {
+                    throw 'Application confirmation state is missing or malformed.'
+                }
+            }
+            $applicationConfirmed = $true
         }
         $lastPageId = $currentPageId
         $handler = $interruptHandlers[$currentPageId]

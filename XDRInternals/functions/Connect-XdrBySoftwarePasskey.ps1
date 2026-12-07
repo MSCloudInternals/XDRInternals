@@ -78,6 +78,8 @@
 
         [string]$TenantId,
 
+        [switch]$ConfirmApplication,
+
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,
         [string]$KeyVaultApiVersion = '7.4',
@@ -92,6 +94,7 @@
             KeyFilePath        = $KeyFilePath
             KeyVaultApiVersion = $KeyVaultApiVersion
             UserAgent          = $UserAgent
+            ConfirmApplication = $ConfirmApplication
         }
         if ($KeyVaultTenantId) { $passkeyParams.KeyVaultTenantId = $KeyVaultTenantId }
         if ($KeyVaultClientId) { $passkeyParams.KeyVaultClientId = $KeyVaultClientId }

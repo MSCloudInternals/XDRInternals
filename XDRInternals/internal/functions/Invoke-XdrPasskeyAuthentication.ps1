@@ -316,29 +316,7 @@ function Read-XdrPasskeyAssertionResponse {
     if ($null -eq $Response -or $Response.Content -isnot [string]) { throw 'Entra login returned an invalid response.' }
     $content = $Response.Content
     if ($content.Length -gt 2097152) { throw 'Entra login returned an oversized response.' }
-    $start=-1
-    $config=[regex]::Match($content,'\$Config\s*=\s*\{')
-    if ($config.Success) { $start=$config.Index+$config.Length-1 }
-    elseif (-not $content.TrimStart().StartsWith('{')) { throw 'Entra login returned an invalid configuration.' }
-    $json = $content
-    if ($start -ge 0) {
-        $depth=0;$inString=$false;$escaped=$false;$end=-1
-        for ($index=$start;$index -lt $content.Length;$index++) {
-            $character=$content[$index]
-            if ($inString) {
-                if ($escaped) { $escaped=$false }
-                elseif ($character -eq '\') { $escaped=$true }
-                elseif ($character -eq '"') { $inString=$false }
-            } elseif ($character -eq '"') { $inString=$true }
-            elseif ($character -eq '{') { $depth++ }
-            elseif ($character -eq '}') {
-                $depth--
-                if ($depth -eq 0) { $end=$index;break }
-            }
-        }
-        if ($end -lt 0) { throw 'Entra login returned malformed configuration JSON.' }
-        $json = $content.Substring($start, $end - $start + 1)
-    }
+    $json = Get-XdrEntraConfigurationJson -Content $content
     $document = $null
     try {
         $document = [System.Text.Json.JsonDocument]::Parse($json)

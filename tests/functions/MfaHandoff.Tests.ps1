@@ -74,6 +74,44 @@
             } | Should -Throw '*unexpected bootstrap status*'
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         }
+
+        It 'checks the terminal page after posting the form' {
+            $script:XdrPortalHandoffResponses.Enqueue(@{StatusCode = 200; Content = '{"pgid":"ConvergedConsent"}'})
+            $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            {
+                Resolve-XdrAuthenticationResponse -Response (Get-FixturePortalForm) -Session $session
+            } | Should -Throw '*requires consent or blocked sign-in*'
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        }
+
+        It 'does not publish the public Defender session after a terminal <Label>' -ForEach @(
+            @{Label = 'consent page'; Content = '{"pgid":"ConvergedConsent"}'; ExpectedError = '*requires consent or blocked sign-in*'}
+            @{Label = 'error code'; Content = '{"sErrorCode":53003}'; ExpectedError = '*unsuccessful authentication response*'}
+            @{Label = 'multiline configuration error'; Content = ('<script>$Config = {' + "`n" + '"sErrorCode":53003' + "`n" + '};</script>'); ExpectedError = '*unsuccessful authentication response*'}
+            @{Label = 'malformed configuration'; Content = '<script>$Config = {"sErrorCode":53003'; ExpectedError = '*malformed authentication response*'}
+        ) {
+            Mock Set-XdrConnectionSettings {}
+            $script:XdrPortalHandoffResponses.Enqueue(@{})
+            $script:XdrPortalHandoffResponses.Enqueue((Get-FixturePortalForm))
+            $script:XdrPortalHandoffResponses.Enqueue(@{StatusCode = 200; Content = $Content})
+
+            { Connect-XdrByEstsCookie -EstsAuthCookieValue 'fixture-cookie' } | Should -Throw $ExpectedError
+            Should -Invoke Set-XdrConnectionSettings -Times 0 -Exactly
+        }
+
+        It 'checks the terminal response after the fifth redirect for <Label>' -ForEach @(
+            @{Label = 'consent'; Last = @{StatusCode = 200; Content = '{"pgid":"ConvergedConsent"}'}; ExpectedError = '*requires consent or blocked sign-in*'}
+            @{Label = 'another redirect'; Last = @{StatusCode = 302; Headers = @{Location = '/next'}}; ExpectedError = '*exceeded the redirect limit*'}
+        ) {
+            $redirect = @{StatusCode = 302; Headers = @{Location = '/next'}}
+            for ($index = 0; $index -lt 4; $index++) {
+                $script:XdrPortalHandoffResponses.Enqueue($redirect)
+            }
+            $script:XdrPortalHandoffResponses.Enqueue($Last)
+            $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            { Resolve-XdrAuthenticationResponse -Response $redirect -Session $session } | Should -Throw $ExpectedError
+            Should -Invoke Invoke-WebRequest -Times 5 -Exactly
+        }
     }
 
     Describe 'Credential application confirmation' {
@@ -131,6 +169,47 @@
             { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw '*requires consent or blocked sign-in*'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+        }
+
+        It 'refuses to use an existing cookie after <Label>' -ForEach @(
+            @{Label = 'a redirect without Location'; Location = $null; ExpectedError = '*invalid redirect*'}
+            @{Label = 'a failed redirect target'; Location = 'https://login.microsoftonline.com/fixture-error'; ExpectedError = '*unsuccessful response*'}
+            @{Label = 'an OAuth error callback with a JSON body'; Location = 'msauth.com.msauth.unsignedapp://auth?error=access_denied'; ExpectedError = '*invalid completion callback*'}
+        ) {
+            $script:XdrConfirmationLocation = $Location
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                @{StatusCode = 302; Content = '{}'; Headers = @{Location = $script:XdrConfirmationLocation}}
+            }
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/fixture-error' } { @{StatusCode = 500} }
+
+            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw $ExpectedError
+            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+        }
+
+        It 'rejects an explicit Entra error in an HTTP 200 confirmation response with <_>' -ForEach @('compact JSON', 'multiline JSON') {
+            $script:XdrConfirmationBody = if ($_ -eq 'multiline JSON') {
+                '{' + "`n" + '"sErrorCode":53003' + "`n" + '}'
+            } else {
+                '{"sErrorCode":53003}'
+            }
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                @{StatusCode = 200; Content = $script:XdrConfirmationBody}
+            }
+
+            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw '*unsuccessful authentication response*'
+            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+        }
+
+        It 'accepts the expected native success callback without requesting it' {
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                @{StatusCode = 302; Headers = @{Location = 'msauth.com.msauth.unsignedapp://auth?code=fixture'}}
+            }
+
+            Connect-XdrByCredential @script:credentialArgs -ConfirmApplication | Should -BeExactly 'fixture-connected'
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like 'msauth.*' }
         }
 
         It 'completes password plus <_> before confirming the application' -ForEach @('PhoneAppNotification', 'PhoneAppOTP') {

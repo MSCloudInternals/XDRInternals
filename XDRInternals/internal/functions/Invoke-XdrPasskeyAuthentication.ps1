@@ -195,6 +195,44 @@ function Get-XdrKeyVaultAccessToken {
 # Legacy field aliases accepted:  userName -> username,  rpId -> relyingParty,
 #   methodId -> credentialId,  keyValue -> privateKey,  counter -> signCount
 
+function Read-XdrPasskeyAssertionResponse {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Response)
+    $content=[string]$Response.Content
+    if ($content.Length -gt 2097152) { throw 'Entra login returned an oversized response.' }
+    $start=-1
+    $config=[regex]::Match($content,'\$Config\s*=\s*\{')
+    if ($config.Success) { $start=$config.Index+$config.Length-1 }
+    elseif ($content.TrimStart().StartsWith('{')) { $start=$content.IndexOf('{') }
+    if ($start -lt 0) { return @{} }
+    $depth=0;$inString=$false;$escaped=$false;$end=-1
+    for ($index=$start;$index -lt $content.Length;$index++) {
+        $character=$content[$index]
+        if ($inString) {
+            if ($escaped) { $escaped=$false }
+            elseif ($character -eq '\') { $escaped=$true }
+            elseif ($character -eq '"') { $inString=$false }
+        } elseif ($character -eq '"') { $inString=$true }
+        elseif ($character -eq '{') { $depth++ }
+        elseif ($character -eq '}') {
+            $depth--
+            if ($depth -eq 0) { $end=$index;break }
+        }
+    }
+    if ($end -lt 0) { throw 'Entra login returned malformed configuration JSON.' }
+    try { $state=$content.Substring($start,$end-$start+1) | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch { throw 'Entra login returned malformed configuration JSON.' }
+    if ($state -isnot [System.Collections.IDictionary]) { throw 'Entra login returned invalid configuration.' }
+    if ($state.error -or $state.sErrorCode -or $state.strServiceExceptionMessage -or $state.sErrTxt -or $state.errorCode) {
+        foreach ($field in 'sErrorCode', 'errorCode', 'error') {
+            if ([string]$state[$field] -cmatch '\A(?:AADSTS)?([0-9]{5,8})\z') {
+                throw "Entra assertion rejected ($($Matches[1])); details suppressed."
+            }
+        }
+        throw 'Entra assertion rejected; details suppressed.'
+    }
+    return $state
+}
+
 function Invoke-XdrPasskeyAuthentication {
     <#
     .SYNOPSIS
@@ -437,26 +475,35 @@ function Invoke-XdrPasskeyAuthentication {
     }
 
     Write-Verbose "Submitting passkey assertion..."
-    $null = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+    $firstResponse = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+
+    if ([int]$firstResponse.StatusCode -ge 400) { throw 'Entra assertion rejected; details suppressed.' }
+    $firstState = Read-XdrPasskeyAssertionResponse -Response $firstResponse
+    if ($firstState.pgid -and $firstState.pgid -cne 'KmsiInterrupt') {
+        throw 'Entra assertion requires a pending interaction; details suppressed.'
+    }
 
     if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
 
-    # SSO reload
-    $loginUri = "https://login.microsoftonline.com/common/login?sso_reload=true"
-    $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
+    $debug = $firstState
+    if (-not $firstState.pgid) {
+        # SSO reload is only submitted after an assertion response without an error or pending page.
+        $loginUri = "https://login.microsoftonline.com/common/login?sso_reload=true"
+        $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
 
-    Write-Verbose "Submitting SSO reload..."
-    $respFinalize = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+        Write-Verbose "Submitting SSO reload..."
+        $respFinalize = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
 
-    if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+        if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+
+        $debug = $null
+        if ($respFinalize.Content -match '{(.*)}') {
+            try { $debug = $Matches[0] | ConvertFrom-Json } catch { $debug = $null }
+        }
+    }
     #endregion
 
     #region Handle interrupt pages (CmsiInterrupt, KmsiInterrupt, ConvergedSignIn)
-    $debug = $null
-    if ($respFinalize.Content -match '{(.*)}') {
-        try { $debug = $Matches[0] | ConvertFrom-Json } catch { $debug = $null }
-    }
-
     $interruptHandlers = @{
         "CmsiInterrupt" = @{
             Uri    = "https://login.microsoftonline.com/appverify"

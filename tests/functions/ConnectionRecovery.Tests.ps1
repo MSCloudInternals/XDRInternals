@@ -136,7 +136,7 @@
             } -MockWith {
                 @{
                     InputFields = @('code', 'id_token', 'state', 'session_state', 'correlation_id') |
-                        ForEach-Object { @{ name = $_; value = "fixture-$_" } }
+                        ForEach-Object { @{ name = $_; type = 'hidden'; value = "fixture-$_" } }
                 }
             }
             Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter {
@@ -144,6 +144,7 @@
             } -MockWith {
                 $WebSession.Cookies.Add([Net.Cookie]::new('sccauth', 'account-b', '/', 'security.microsoft.com'))
                 $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'token-b', '/', 'security.microsoft.com'))
+                @{ StatusCode = 200 }
             }
             Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
                 $Uri -like '*/TenantContext?*'

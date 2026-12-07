@@ -44,6 +44,11 @@
     .PARAMETER KeyVaultApiVersion
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
 
+    .PARAMETER ConfirmApplication
+        Opts in to one application confirmation for the configured Azure CLI public client. Off by default.
+        OAuth permission consent, MFA, and tenant policy prompts stop the sign-in. The continuation
+        uses page-bound Entra values and does not independently verify the displayed app name.
+
     .PARAMETER UserAgent
         User-Agent string for HTTP requests. Defaults to a browser-compatible Edge user agent.
 
@@ -88,7 +93,7 @@
     )
 
     process {
-        Write-Host "Authenticating with software passkey: $KeyFilePath"
+        Write-Host 'Authenticating with software passkey'
 
         $passkeyParams = @{
             KeyFilePath        = $KeyFilePath

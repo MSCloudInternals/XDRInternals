@@ -8,6 +8,20 @@
             foreach ($name in $Extra.Keys) { $body[$name] = $Extra[$name] }
             New-PasskeyResponse ($body | ConvertTo-Json -Compress)
         }
+        function New-FixturePreVerificationState {
+            @{
+                pgid='ConvergedSignIn'
+                sCrossDomainCanary='fixture-cross-domain'
+                sessionId='fixture-session'
+                sCtx='fixture-context'
+                canary='fixture-canary'
+                sFT='fixture-flow'
+            }
+        }
+        function Set-FixturePreVerification([hashtable]$State) {
+            $json = $State | ConvertTo-Json -Compress
+            $global:XdrPasskeyFixture.preVerification = New-PasskeyResponse ('<script>$Config=' + $json + ';</script>')
+        }
         function Invoke-FixturePasskey([switch]$Confirm) {
             Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -ConfirmApplication:$Confirm -ErrorAction Stop
         }
@@ -31,7 +45,7 @@
             requests = [Collections.Generic.List[object]]::new()
         }
         Add-FixtureResponse (New-PasskeyResponse '{"pgid":"ConvergedSignIn","sErrorCode":"50058","sFidoChallenge":"fixture-challenge","sFT":"fixture-start-flow","sCtx":"fixture-context","oGetCredTypeResult":{"FlowToken":"fixture-reload","Credentials":{"HasFido":true}}}')
-        Add-FixtureResponse (New-PasskeyResponse '{"sessionId":"fixture-session","sFT":"fixture-flow","sCtx":"fixture-context","canary":"fixture-canary"}')
+        Set-FixturePreVerification (New-FixturePreVerificationState)
         Mock Write-Host {} -ModuleName XDRInternals
         Mock Start-Sleep {} -ModuleName XDRInternals
         Mock ConvertTo-XdrPEMPrivateKey { 'fixture-pem' } -ModuleName XDRInternals
@@ -40,7 +54,11 @@
         Mock Invoke-RestMethod { throw 'Unexpected REST request in offline fixture.' } -ModuleName XDRInternals
         Mock Connect-XdrByEstsCookie { 'defender-handoff' } -ModuleName XDRInternals
         Mock Invoke-WebRequest {
-            $global:XdrPasskeyFixture.requests.Add(@{Uri=[string]$Uri;Method=$Method;Body=$Body;Limit=$MaximumRedirection})
+            $capturedBody = if ($null -ne $Body) { @{} + $Body }
+            $global:XdrPasskeyFixture.requests.Add(@{Uri=[string]$Uri;Method=$Method;Body=$capturedBody;Limit=$MaximumRedirection})
+            if ($Uri -eq 'https://login.microsoft.com/common/fido/get?uiflavor=Web') {
+                return $global:XdrPasskeyFixture.preVerification
+            }
             if ($Uri -eq 'https://login.microsoftonline.com/common/login') {
                 $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
             }
@@ -56,6 +74,56 @@
         Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*common/login?sso_reload=true' }
         Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $EstsAuthCookieValue -ceq 'fixture-cookie' }
+    }
+
+    It 'uses all five inputs from ConvergedSignIn pre-verification in the assertion POST' {
+        Add-FixtureResponse (New-PasskeyResponse)
+        Add-FixtureResponse (New-PasskeyResponse)
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
+
+        $assertion = $global:XdrPasskeyFixture.requests[2]
+        $assertion.Uri | Should -BeExactly 'https://login.microsoftonline.com/common/login'
+        $assertion.Method | Should -BeExactly 'Post'
+        $assertion.Body.assertion | Should -Not -BeNullOrEmpty
+        $assertion.Body.lmcCanary | Should -BeExactly 'fixture-cross-domain'
+        $assertion.Body.hpgrequestid | Should -BeExactly 'fixture-session'
+        $assertion.Body.ctx | Should -BeExactly 'fixture-context'
+        $assertion.Body.canary | Should -BeExactly 'fixture-canary'
+        $assertion.Body.flowToken | Should -BeExactly 'fixture-flow'
+    }
+    It 'refuses to post the assertion when pre-verification input <_> is missing' -ForEach @(
+        'sCrossDomainCanary', 'sessionId', 'sCtx', 'canary', 'sFT'
+    ) {
+        $state = New-FixturePreVerificationState
+        $state.Remove($_)
+        Set-FixturePreVerification $state
+        { Invoke-FixturePasskey } | Should -Throw '*invalid assertion inputs*'
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 2
+        Assert-NoFixtureDefenderSession
+    }
+    It 'rejects malformed pre-verification shape <Label> without posting the assertion' -ForEach @(
+        @{Label='blank field';Field='sFT';Value=' ';Message='*invalid assertion inputs*'},
+        @{Label='array field';Field='sessionId';Value=@('fixture');Message='*invalid assertion inputs*'},
+        @{Label='null field';Field='sCtx';Value=$null;Message='*invalid assertion inputs*'},
+        @{Label='array page';Field='pgid';Value=@('ConvergedSignIn');Message='*invalid page identifier*'},
+        @{Label='null page';Field='pgid';Value=$null;Message='*invalid page identifier*'}
+    ) {
+        $state = New-FixturePreVerificationState
+        $state[$Field] = $Value
+        Set-FixturePreVerification $state
+        { Invoke-FixturePasskey -Confirm } | Should -Throw $Message
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 2
+        Assert-NoFixtureDefenderSession
+    }
+    It 'rejects unexpected pre-verification page <_> even with valid assertion inputs and opt-in' -ForEach @(
+        'CmsiInterrupt', 'KmsiInterrupt', 'ConvergedConsent', 'UnexpectedFixturePage'
+    ) {
+        $state = New-FixturePreVerificationState
+        $state.pgid = $_
+        Set-FixturePreVerification $state
+        { Invoke-FixturePasskey -Confirm } | Should -Throw '*pre-verification requires an unsupported interaction*'
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 2
+        Assert-NoFixtureDefenderSession
     }
 
     It 'stops before reload on an unsuccessful first response: <Label>' -ForEach @(

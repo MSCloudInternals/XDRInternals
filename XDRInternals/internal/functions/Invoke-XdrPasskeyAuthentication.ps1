@@ -602,7 +602,16 @@ function Invoke-XdrPasskeyAuthentication {
         loginCanary       = $sessionInfo.canary
     }
     $responseInfo = (Invoke-XdrPasskeyLoginRequest -Uri $verifyUrl -Method Post -Body $bodyVerify -Session $session).State
-    if ($responseInfo.pgid) { throw 'Entra passkey pre-verification requires an unsupported interaction.' }
+    # The FIDO endpoint can label a ready-to-submit assertion as ConvergedSignIn.
+    # Only this pre-verification stage accepts that page with complete assertion inputs.
+    if ($responseInfo.pgid -and $responseInfo.pgid -cne 'ConvergedSignIn') {
+        throw 'Entra passkey pre-verification requires an unsupported interaction.'
+    }
+    foreach ($name in 'sCrossDomainCanary', 'sessionId', 'sCtx', 'canary', 'sFT') {
+        if ($responseInfo[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($responseInfo[$name])) {
+            throw 'Entra passkey pre-verification returned incomplete or invalid assertion inputs.'
+        }
+    }
     #endregion
 
     #region Submit passkey assertion

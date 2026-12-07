@@ -76,6 +76,7 @@
         - lastModificationDateTimeUtc: Last modification timestamp
         - platform: Target platform (e.g., Windows, Linux, macOS)
         - filters: Filter criteria for the collection rule
+        - tags: Device tags the rule applies to when scope is 'Tags' (included in YAML output when present)
         - version: Rule version number
         - updateKey: Optimistic concurrency control key
     #>
@@ -186,19 +187,23 @@ function ConvertTo-CustomCollectionYaml {
         }
 
         # Prepare rule object for YAML conversion (exclude metadata, only keep schema fields)
-        $yamlRule = [ordered]@{
-            name       = $rule.ruleName
-            enabled    = $rule.isEnabled
-            platform   = $rule.platform
-            scope      = $rule.scope
-            table      = $rule.table
-            actionType = $rule.actionType
+        $yamlRule = [ordered]@{ name = $rule.ruleName }
+
+        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
+            $yamlRule.description = $rule.ruleDescription
         }
 
-        # Add description if present
-        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
-            $yamlRule.Insert(1, 'description', $rule.ruleDescription)
+        $yamlRule.enabled = $rule.isEnabled
+        $yamlRule.platform = $rule.platform
+        $yamlRule.scope = $rule.scope
+
+        # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
+        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+            $yamlRule.tags = $rule.tags
         }
+
+        $yamlRule.table = $rule.table
+        $yamlRule.actionType = $rule.actionType
 
         # Convert filters to simplified format (remove expressionType properties)
         $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters

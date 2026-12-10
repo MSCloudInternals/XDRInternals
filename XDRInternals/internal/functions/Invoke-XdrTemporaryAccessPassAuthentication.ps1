@@ -136,16 +136,16 @@
             $response = Invoke-WebRequest @requestParams -ErrorAction Stop
             $parsedState = Get-XdrAuthStateFromResponse -Response $response
 
-            if ($parsedState.sErrorCode -and [string]$parsedState.sErrorCode -ne '0') {
-                throw 'Entra reported an unsuccessful TAP authentication response.'
-            }
-
             $formPost = Get-XdrHtmlFormPost -Response $response
             if ($response.StatusCode -eq 200 -and $formPost) {
                 $currentUrl = Resolve-XdrAuthAbsoluteUri -Uri $formPost.Action -BaseUri $currentUrl
                 $currentMethod = 'POST'
                 $currentBody = $formPost.Body
                 continue
+            }
+
+            if ($parsedState -and $parsedState.sErrorCode) {
+                throw "TAP authentication failed ($($parsedState.sErrorCode)): $($parsedState.sErrTxt)"
             }
 
             break

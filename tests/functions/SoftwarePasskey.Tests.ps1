@@ -22,10 +22,8 @@
             $json = $State | ConvertTo-Json -Compress
             $global:XdrPasskeyFixture.preVerification = New-PasskeyResponse ('<script>$Config=' + $json + ';</script>')
         }
-        function Invoke-FixturePasskey([switch]$Confirm) {
-            $params = @{KeyFilePath = $script:key; ErrorAction = 'Stop'}
-            if ($PSBoundParameters.ContainsKey('Confirm')) { $params.ConfirmApplication = $Confirm }
-            Connect-XdrBySoftwarePasskey @params
+        function Invoke-FixturePasskey {
+            Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -ErrorAction Stop
         }
         function Assert-NoFixtureDefenderSession {
             Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
@@ -169,7 +167,7 @@
         Assert-NoFixtureDefenderSession
     }
 
-    It 'automatically confirms an application returned by reload with the switch omitted' {
+    It 'automatically confirms an application returned by reload' {
         Add-FixtureResponse (New-PasskeyResponse)
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
         Add-FixtureResponse (New-PasskeyResponse)
@@ -178,14 +176,13 @@
         $global:XdrPasskeyFixture.requests[4].Uri | Should -BeExactly 'https://login.microsoftonline.com/appverify'
     }
 
-    It 'submits only the appropriate continuation for an immediate <Page> with switch value <Confirm>' -ForEach @(
-        @{Page='CmsiInterrupt'; Endpoint='appverify'; Confirm=$true},
-        @{Page='CmsiInterrupt'; Endpoint='appverify'; Confirm=$false},
-        @{Page='KmsiInterrupt'; Endpoint='kmsi'; Confirm=$false}
+    It 'submits only the appropriate continuation for an immediate <Page>' -ForEach @(
+        @{Page='CmsiInterrupt'; Endpoint='appverify'},
+        @{Page='KmsiInterrupt'; Endpoint='kmsi'}
     ) {
         Add-FixtureResponse (New-PasskeyPage $Page @{clientId='04b07795-8ddb-461a-bbee-02f9e1bf7b46'})
         Add-FixtureResponse (New-PasskeyResponse)
-        Invoke-FixturePasskey -Confirm:$Confirm | Should -BeExactly 'defender-handoff'
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
         $global:XdrPasskeyFixture.requests.Count | Should -Be 4
         $global:XdrPasskeyFixture.requests[3].Uri | Should -BeExactly "https://login.microsoftonline.com/$Endpoint"
     }
@@ -339,14 +336,14 @@
         Assert-NoFixtureDefenderSession
     }
 
-    It 'uses Key Vault options and forwards explicit confirmation without contacting a tenant' {
+    It 'uses Key Vault options and automatically confirms the expected application' {
         @{
             username='test@example.invalid';userHandle='fixture-handle';credentialId='fixture-credential'
             keyVault=@{vaultName='fixture-vault';keyName='fixture-key'}
         } | ConvertTo-Json | Set-Content -LiteralPath $script:key
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
         Add-FixtureResponse (New-PasskeyResponse)
-        Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -ConfirmApplication -KeyVaultTenantId 'fixture-tenant' -KeyVaultClientId 'fixture-managed-identity' -KeyVaultApiVersion '7.5' -ErrorAction Stop |
+        Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -KeyVaultTenantId 'fixture-tenant' -KeyVaultClientId 'fixture-managed-identity' -KeyVaultApiVersion '7.5' -ErrorAction Stop |
             Should -BeExactly 'defender-handoff'
         Should -Invoke Get-XdrKeyVaultAccessToken -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $KeyVaultTenantId -eq 'fixture-tenant' -and $KeyVaultClientId -eq 'fixture-managed-identity'

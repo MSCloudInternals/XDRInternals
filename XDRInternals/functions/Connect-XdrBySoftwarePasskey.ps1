@@ -45,10 +45,6 @@
     .PARAMETER KeyVaultApiVersion
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
 
-    .PARAMETER ConfirmApplication
-        Retained for compatibility. The expected Azure CLI application is confirmed automatically,
-        including when this switch is omitted or explicitly set to false.
-
     .PARAMETER UserAgent
         User-Agent string for HTTP requests. Defaults to a browser-compatible Edge user agent.
 
@@ -76,7 +72,6 @@
         For use from Azure resources (VMs, Azure Functions, etc.).
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'ConfirmApplication', Justification = 'Preserve binding for scripts using the shipped switch. Confirmation is automatic.')]
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]
@@ -84,7 +79,6 @@
 
         [string]$TenantId,
 
-        [switch]$ConfirmApplication,
 
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,

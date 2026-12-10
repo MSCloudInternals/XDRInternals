@@ -992,7 +992,7 @@ function Invoke-XdrCredentialAuthentication {
                 $skipResponseState = Get-XdrAuthStateFromResponse -Response $skipResponse
             }
 
-            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session
+            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session -RejectErrors
             $authState = $skipOutcome.AuthState
         } else {
             throw "MFA registration is required for this account and cannot be skipped."
@@ -1058,7 +1058,7 @@ function Invoke-XdrCredentialAuthentication {
             }
             if ($handler.Body) { $reqParams.Body = & $handler.Body }
             $respFinalize = Invoke-WebRequest @reqParams
-            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session
+            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session -RejectErrors
         }
         Start-Sleep -Milliseconds 300
 

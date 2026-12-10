@@ -700,16 +700,14 @@ function Invoke-XdrPhoneSignInSubmitApprovedSession {
 
     $postUri = Resolve-XdrAuthAbsoluteUri -Uri $AuthState.urlPost
     $submitResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $postUri -Method Post -Session $Session -Body $body -ContentType 'application/x-www-form-urlencoded'
-    return Resolve-XdrAuthenticationResponse -Response $submitResponse -Session $Session
+    return Resolve-XdrAuthenticationResponse -Response $submitResponse -Session $Session -RejectErrors
 }
 
 function Complete-XdrPhoneSignInAuthentication {
     param($Outcome, [uri]$AuthorizationUri, [Microsoft.PowerShell.Commands.WebRequestSession]$Session)
 
     $state = $Outcome.AuthState
-    if ($state.sErrorCode -and [string]$state.sErrorCode -ne '0') {
-        throw 'Entra reported an unsuccessful phone sign-in response.'
-    }
+    Assert-XdrAuthenticationStateHasNoError -AuthState $state
     if ($state.pgid -ceq 'CmsiInterrupt') {
         $confirmation = Invoke-XdrEntraApplicationConfirmation -AuthState $state -AuthorizationUri $AuthorizationUri `
             -ExpectedClientId '80ccca67-54bd-44ab-8625-4b79c4dc7775' -Session $Session

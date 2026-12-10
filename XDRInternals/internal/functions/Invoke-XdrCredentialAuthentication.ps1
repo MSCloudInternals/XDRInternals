@@ -404,16 +404,20 @@ function Get-XdrAllowedAuthStateFromResponse {
     if ($authState.pgid -in @('ConvergedConsent', 'TenantRestrictions', 'ConvergedError')) {
         throw 'Entra requires consent or blocked sign-in. Complete any required action in the browser.'
     }
-    if ($RejectErrors) {
-        foreach ($field in 'sErrorCode', 'errorCode', 'error', 'sErrTxt', 'strServiceExceptionMessage') {
-            $value = $authState.$field
-            if ($null -eq $value -or ($value -is [string] -and $value.Length -eq 0)) { continue }
-            if ($field -in @('sErrorCode', 'errorCode', 'error') -and
-                ($value -is [string] -or $value -is [int] -or $value -is [long]) -and [string]$value -ceq '0') { continue }
-            throw 'Entra reported an unsuccessful authentication response.'
-        }
-    }
+    if ($RejectErrors) { Assert-XdrAuthenticationStateHasNoError -AuthState $authState }
     return $authState
+}
+
+function Assert-XdrAuthenticationStateHasNoError {
+    param($AuthState)
+
+    foreach ($field in 'sErrorCode', 'iErrorCode', 'errorCode', 'error', 'sErrTxt', 'strServiceExceptionMessage') {
+        $value = $AuthState.$field
+        if ($null -eq $value -or ($value -is [string] -and $value.Length -eq 0)) { continue }
+        if ($field -in @('sErrorCode', 'iErrorCode', 'errorCode', 'error') -and
+            ($value -is [string] -or $value -is [int] -or $value -is [long]) -and [string]$value -ceq '0') { continue }
+        throw 'Entra reported an unsuccessful authentication response.'
+    }
 }
 
 function Complete-XdrSecurityPortalFormPost {
@@ -486,7 +490,8 @@ function Resolve-XdrAuthenticationResponse {
         [Parameter(Mandatory)]
         [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
         [uri]$NativeCallback,
-        [switch]$ValidateConfirmation
+        [switch]$ValidateConfirmation,
+        [switch]$RejectErrors
     )
 
     $currentResponse = $Response
@@ -509,7 +514,7 @@ function Resolve-XdrAuthenticationResponse {
             }
         }
         if (-not $ValidateConfirmation -or -not $location) {
-            $authState = Get-XdrAllowedAuthStateFromResponse -Response $currentResponse -RejectErrors:$ValidateConfirmation
+            $authState = Get-XdrAllowedAuthStateFromResponse -Response $currentResponse -RejectErrors:($ValidateConfirmation -or $RejectErrors)
             if ($authState -or $formSubmitted) { break }
             $formBody = Get-XdrSecurityPortalFormBody -Response $currentResponse
         } else {
@@ -569,13 +574,12 @@ function Resolve-XdrAuthenticationResponse {
     }
 }
 
-function Invoke-XdrEntraApplicationConfirmation {
+function Submit-XdrEntraApplicationConfirmation {
     param(
         $AuthState,
         [uri]$AuthorizationUri,
         [guid]$ExpectedClientId,
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
-        [uri]$NativeCallback
+        [Microsoft.PowerShell.Commands.WebRequestSession]$Session
     )
 
     $null = Assert-XdrPasskeyEntraUri $AuthorizationUri
@@ -608,6 +612,20 @@ function Invoke-XdrEntraApplicationConfirmation {
     if ([int]$response.StatusCode -in @(307, 308)) {
         throw 'Entra application confirmation refused a POST-preserving redirect.'
     }
+    return $response
+}
+
+function Invoke-XdrEntraApplicationConfirmation {
+    param(
+        $AuthState,
+        [uri]$AuthorizationUri,
+        [guid]$ExpectedClientId,
+        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
+        [uri]$NativeCallback
+    )
+
+    $response = Submit-XdrEntraApplicationConfirmation -AuthState $AuthState -AuthorizationUri $AuthorizationUri `
+        -ExpectedClientId $ExpectedClientId -Session $Session
     Resolve-XdrAuthenticationResponse -Response $response -Session $Session -NativeCallback $NativeCallback -ValidateConfirmation
 }
 
@@ -987,7 +1005,7 @@ function Invoke-XdrCredentialAuthentication {
                 $skipResponseState = Get-XdrAuthStateFromResponse -Response $skipResponse
             }
 
-            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session
+            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session -RejectErrors
             $authState = $skipOutcome.AuthState
         } else {
             throw "MFA registration is required for this account and cannot be skipped."
@@ -1053,7 +1071,7 @@ function Invoke-XdrCredentialAuthentication {
             }
             if ($handler.Body) { $reqParams.Body = & $handler.Body }
             $respFinalize = Invoke-WebRequest @reqParams
-            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session
+            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session -RejectErrors
         }
         Start-Sleep -Milliseconds 300
 

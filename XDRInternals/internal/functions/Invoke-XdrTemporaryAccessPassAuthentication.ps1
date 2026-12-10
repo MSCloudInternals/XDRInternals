@@ -118,76 +118,64 @@
     $currentMethod = 'POST'
     $currentBody = $encodedLoginBody
 
-    $applicationConfirmed = $false
     for ($step = 0; $step -lt 15; $step++) {
-        $contentType = if ($currentMethod -eq 'POST') { 'application/x-www-form-urlencoded' }
-        $response = Invoke-XdrRedirectCapturingWebRequest -Uri $currentUrl -Method $currentMethod -Session $session `
-            -Body $currentBody -ContentType $contentType
-        $parsedState = Get-XdrAllowedAuthStateFromResponse -Response $response -RejectErrors
-
-        while ($parsedState.pgid -eq 'CmsiInterrupt') {
-            if ($applicationConfirmed) {
-                throw 'Entra repeated the application confirmation prompt.'
+        try {
+            $requestParams = @{
+                Uri                = $currentUrl
+                Method             = $currentMethod
+                WebSession         = $session
+                UseBasicParsing    = $true
+                MaximumRedirection = 0
+                Verbose            = $false
             }
-            if ([int]$response.StatusCode -ne 200) {
-                throw 'Entra returned an unsuccessful TAP authentication response.'
+            if ($currentMethod -eq 'POST' -and $null -ne $currentBody) {
+                $requestParams['Body'] = $currentBody
+                $requestParams['ContentType'] = 'application/x-www-form-urlencoded'
             }
-            $applicationConfirmed = $true
-            $response = Submit-XdrEntraApplicationConfirmation -AuthState $parsedState -AuthorizationUri $authUrl `
-                -ExpectedClientId $clientId -Session $session
-            $currentUrl = 'https://login.microsoftonline.com/appverify'
-            $parsedState = Get-XdrAllowedAuthStateFromResponse -Response $response -RejectErrors
-        }
 
-        $statusCode = [int]$response.StatusCode
-        if ($statusCode -in @(301, 302, 303, 307, 308)) {
+            $response = Invoke-WebRequest @requestParams -ErrorAction Stop
+            $parsedState = Get-XdrAuthStateFromResponse -Response $response
+
+            if ($parsedState.sErrorCode -and [string]$parsedState.sErrorCode -ne '0') {
+                throw 'Entra reported an unsuccessful TAP authentication response.'
+            }
+
+            $formPost = Get-XdrHtmlFormPost -Response $response
+            if ($response.StatusCode -eq 200 -and $formPost) {
+                $currentUrl = Resolve-XdrAuthAbsoluteUri -Uri $formPost.Action -BaseUri $currentUrl
+                $currentMethod = 'POST'
+                $currentBody = $formPost.Body
+                continue
+            }
+
+            break
+        } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+            $response = $_.Exception.Response
+            $statusCode = [int]$response.StatusCode
+
+            if ($statusCode -lt 300 -or $statusCode -ge 400) {
+                throw
+            }
+
             $location = Get-XdrResponseLocation -Response $response
             if (-not $location) {
                 throw 'TAP authentication redirected without a Location header.'
             }
 
-            $destination = [uri](Resolve-XdrAuthAbsoluteUri -Uri $location -BaseUri $currentUrl)
-            $query = [System.Web.HttpUtility]::ParseQueryString($destination.Query)
-            $fragment = [System.Web.HttpUtility]::ParseQueryString($destination.Fragment.TrimStart('#'))
-            if (@(($query.AllKeys + $fragment.AllKeys) | Where-Object { $_ -like 'error*' }).Count -gt 0) {
-                throw 'Entra reported an unsuccessful TAP authentication redirect.'
-            }
-            if ($destination.AbsoluteUri -match '[#?&]code=') {
-                if ($applicationConfirmed) {
-                    $codes = @(
-                        foreach ($parameters in $query, $fragment) {
-                            if ($parameters.AllKeys -contains 'code') { $parameters.GetValues('code') }
-                        }
-                    )
-                    if ($destination.GetLeftPart([UriPartial]::Path) -cne ([uri]$redirectUri).AbsoluteUri -or
-                        $destination.UserInfo -or $codes.Count -ne 1 -or [string]::IsNullOrWhiteSpace($codes[0])) {
-                        throw 'Entra application confirmation returned an invalid TAP completion redirect.'
-                    }
-                }
+            $resolvedLocation = Resolve-XdrAuthAbsoluteUri -Uri $location -BaseUri $currentUrl
+            if ($resolvedLocation -match '[#?&]code=') {
                 break
             }
 
-            $currentUrl = $destination.AbsoluteUri
+            if ($resolvedLocation -match 'error=') {
+                throw "TAP authentication failed: $resolvedLocation"
+            }
+
+            $currentUrl = $resolvedLocation
             $currentMethod = 'GET'
             $currentBody = $null
-        } elseif ($statusCode -ge 200 -and $statusCode -lt 300) {
-            $formPost = Get-XdrHtmlFormPost -Response $response
-            if ($statusCode -ne 200 -or -not $formPost) { break }
-
-            $currentUrl = Resolve-XdrAuthAbsoluteUri -Uri $formPost.Action -BaseUri $currentUrl
-            $currentMethod = 'POST'
-            $currentBody = $formPost.Body
-        } else {
-            throw 'Entra returned an unsuccessful TAP authentication response.'
+            continue
         }
-
-        if ($applicationConfirmed) {
-            $null = Assert-XdrPasskeyEntraUri ([uri]$currentUrl)
-        }
-    }
-
-    if ($step -ge 15) {
-        throw 'TAP authentication exceeded the continuation limit.'
     }
 
     $bestCookie = Get-XdrBestEstsCookieValue -Session $session

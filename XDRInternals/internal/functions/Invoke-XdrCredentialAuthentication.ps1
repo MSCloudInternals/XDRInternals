@@ -574,12 +574,13 @@ function Resolve-XdrAuthenticationResponse {
     }
 }
 
-function Submit-XdrEntraApplicationConfirmation {
+function Invoke-XdrEntraApplicationConfirmation {
     param(
         $AuthState,
         [uri]$AuthorizationUri,
         [guid]$ExpectedClientId,
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session
+        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
+        [uri]$NativeCallback
     )
 
     $null = Assert-XdrPasskeyEntraUri $AuthorizationUri
@@ -612,20 +613,6 @@ function Submit-XdrEntraApplicationConfirmation {
     if ([int]$response.StatusCode -in @(307, 308)) {
         throw 'Entra application confirmation refused a POST-preserving redirect.'
     }
-    return $response
-}
-
-function Invoke-XdrEntraApplicationConfirmation {
-    param(
-        $AuthState,
-        [uri]$AuthorizationUri,
-        [guid]$ExpectedClientId,
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
-        [uri]$NativeCallback
-    )
-
-    $response = Submit-XdrEntraApplicationConfirmation -AuthState $AuthState -AuthorizationUri $AuthorizationUri `
-        -ExpectedClientId $ExpectedClientId -Session $Session
     Resolve-XdrAuthenticationResponse -Response $response -Session $Session -NativeCallback $NativeCallback -ValidateConfirmation
 }
 
@@ -1005,7 +992,7 @@ function Invoke-XdrCredentialAuthentication {
                 $skipResponseState = Get-XdrAuthStateFromResponse -Response $skipResponse
             }
 
-            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session -RejectErrors
+            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session
             $authState = $skipOutcome.AuthState
         } else {
             throw "MFA registration is required for this account and cannot be skipped."
@@ -1071,7 +1058,7 @@ function Invoke-XdrCredentialAuthentication {
             }
             if ($handler.Body) { $reqParams.Body = & $handler.Body }
             $respFinalize = Invoke-WebRequest @reqParams
-            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session -RejectErrors
+            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session
         }
         Start-Sleep -Milliseconds 300
 

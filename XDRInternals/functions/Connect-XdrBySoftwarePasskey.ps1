@@ -44,11 +44,6 @@
     .PARAMETER KeyVaultApiVersion
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
 
-    .PARAMETER ConfirmApplication
-        Opts in to one application confirmation for the configured Azure CLI public client. Off by default.
-        OAuth permission consent, MFA, and tenant policy prompts stop the sign-in. The continuation
-        uses page-bound Entra values and does not independently verify the displayed app name.
-
     .PARAMETER UserAgent
         User-Agent string for HTTP requests. Defaults to a browser-compatible Edge user agent.
 
@@ -83,8 +78,6 @@
 
         [string]$TenantId,
 
-        [switch]$ConfirmApplication,
-
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,
         [string]$KeyVaultApiVersion = '7.4',
@@ -99,7 +92,6 @@
             KeyFilePath        = $KeyFilePath
             KeyVaultApiVersion = $KeyVaultApiVersion
             UserAgent          = $UserAgent
-            ConfirmApplication = $ConfirmApplication
         }
         if ($KeyVaultTenantId) { $passkeyParams.KeyVaultTenantId = $KeyVaultTenantId }
         if ($KeyVaultClientId) { $passkeyParams.KeyVaultClientId = $KeyVaultClientId }

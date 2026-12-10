@@ -92,52 +92,19 @@
         Write-Verbose "Initiating authentication flow to $SecurityPortalUri"
         $SecurityPortal = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $session -Method Get -Uri $SecurityPortalUri -Verbose:$false
 
-        # Error handling for missing for edge cases
-        if ( $SecurityPortal.InputFields.name -notcontains "code" ) {
-            try {
-                $SecurityPortal.Content -match '{(.*)}' | Out-Null
-                $SessionInformation_SecurityPortal = $Matches[0] | ConvertFrom-Json
-            } catch {
-                throw "Failed to complete authentication flow. Please verify the ESTSAUTH cookie value."
+        $body = Get-XdrSecurityPortalFormBody -Response $SecurityPortal
+        if (-not $body) {
+            $authState = Get-XdrAuthStateFromResponse -Response $SecurityPortal
+            if ([string]$authState.sErrorCode -eq '50058') {
+                throw 'Session information is not sufficient for single-sign-on.'
             }
-            if ($SessionInformation_SecurityPortal.sErrorCode -eq "50058") {
-                throw "Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value."
-            } elseif ($SessionInformation_SecurityPortal.sErrorCode) {
-                throw "Authentication flow failed with error code: $($SessionInformation_SecurityPortal.sErrorCode). Please verify the ESTSAUTH cookie value."
-            } else {
-                throw "Authentication flow failed. Please verify the ESTSAUTH cookie value."
+            if ($authState.sErrorCode -is [string] -and $authState.sErrorCode -cmatch '\A[0-9]{5,8}\z') {
+                throw "Authentication flow failed with error code: $($authState.sErrorCode). Please verify the ESTSAUTH cookie value."
             }
+            throw 'Failed to complete authentication flow. Please verify the ESTSAUTH cookie value.'
         }
 
-        $requiredFields = @("code", "id_token", "state", "session_state", "correlation_id")
-        Write-Verbose "Input fields received: $($SecurityPortal.InputFields.name -join ', ')"
-
-        # Check if all required fields are present in returned input fields
-        foreach ($field in $requiredFields) {
-            if (-not ($SecurityPortal.InputFields.name -contains $field)) {
-                $SecurityPortal.Content -match '{(.*)}' | Out-Null
-                $SessionInformation = $Matches[0] | ConvertFrom-Json
-                Write-Verbose "Session information received: $($SessionInformation | ConvertTo-Json -Depth 5)"
-                throw "Required field '$field' is missing from the response."
-            }
-        }
-        $SessionCookies = $session.Cookies.GetCookies('https://security.microsoft.com') | Select-Object -ExpandProperty Name
-        Write-Verbose "Session cookies: $( $SessionCookies -join ', ' )"
-        Write-Host "Successfully signed into to XDR portal using ESTSAUTH cookie."
-        Write-Host "Exchange the received authorization code for session cookies."
-
-        # Invoke a POST request to get the session cookies for security.microsoft.com
-        $Body = @{
-            code           = $SecurityPortal.InputFields | Where-Object { $_.name -eq "code" } | Select-Object -ExpandProperty value
-            id_token       = $SecurityPortal.InputFields | Where-Object { $_.name -eq "id_token" } | Select-Object -ExpandProperty value
-            state          = $SecurityPortal.InputFields | Where-Object { $_.name -eq "state" } | Select-Object -ExpandProperty value
-            session_state  = $SecurityPortal.InputFields | Where-Object { $_.name -eq "session_state" } | Select-Object -ExpandProperty value
-            correlation_id = $SecurityPortal.InputFields | Where-Object { $_.name -eq "correlation_id" } | Select-Object -ExpandProperty value
-        }
-        Write-Verbose "POST Headers: $($Headers | Out-String)"
-        $null = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $session -Method Post -Uri $SecurityPortalUri -Body $Body -Verbose:$false
-        $SessionCookies = $session.Cookies.GetCookies('https://security.microsoft.com') | Select-Object -ExpandProperty Name
-        Write-Verbose "Session cookies: $( $SessionCookies -join ', ' )"
+        $null = Complete-XdrSecurityPortalFormPost -Body $body -Session $session -PortalUri $SecurityPortalUri
         Write-Host "Successfully obtained XDR session cookies."
         # Save session and headers in script scope
         Set-XdrConnectionSettings -WebSession $session

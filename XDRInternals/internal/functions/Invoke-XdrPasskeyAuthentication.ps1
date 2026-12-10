@@ -316,29 +316,7 @@ function Read-XdrPasskeyAssertionResponse {
     if ($null -eq $Response -or $Response.Content -isnot [string]) { throw 'Entra login returned an invalid response.' }
     $content = $Response.Content
     if ($content.Length -gt 2097152) { throw 'Entra login returned an oversized response.' }
-    $start=-1
-    $config=[regex]::Match($content,'\$Config\s*=\s*\{')
-    if ($config.Success) { $start=$config.Index+$config.Length-1 }
-    elseif (-not $content.TrimStart().StartsWith('{')) { throw 'Entra login returned an invalid configuration.' }
-    $json = $content
-    if ($start -ge 0) {
-        $depth=0;$inString=$false;$escaped=$false;$end=-1
-        for ($index=$start;$index -lt $content.Length;$index++) {
-            $character=$content[$index]
-            if ($inString) {
-                if ($escaped) { $escaped=$false }
-                elseif ($character -eq '\') { $escaped=$true }
-                elseif ($character -eq '"') { $inString=$false }
-            } elseif ($character -eq '"') { $inString=$true }
-            elseif ($character -eq '{') { $depth++ }
-            elseif ($character -eq '}') {
-                $depth--
-                if ($depth -eq 0) { $end=$index;break }
-            }
-        }
-        if ($end -lt 0) { throw 'Entra login returned malformed configuration JSON.' }
-        $json = $content.Substring($start, $end - $start + 1)
-    }
+    $json = Get-XdrEntraConfigurationJson -Content $content
     $document = $null
     try {
         $document = [System.Text.Json.JsonDocument]::Parse($json)
@@ -414,11 +392,6 @@ function Invoke-XdrPasskeyAuthentication {
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
         Update this if a newer stable API version is available and required.
 
-    .PARAMETER ConfirmApplication
-        Opts in to one application confirmation for the configured Azure CLI public client. Off by default.
-        OAuth permission consent, MFA, and tenant policy prompts stop the sign-in. The continuation
-        uses page-bound Entra values and does not independently verify the displayed app name.
-
     .PARAMETER UserAgent
         User-Agent string for HTTP requests.
 
@@ -439,7 +412,6 @@ function Invoke-XdrPasskeyAuthentication {
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,
         [string]$KeyVaultApiVersion = '7.4',
-        [switch]$ConfirmApplication,
         [string]$UserAgent
     )
 
@@ -531,9 +503,6 @@ function Invoke-XdrPasskeyAuthentication {
     $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
     $session.UserAgent = $UserAgent
 
-    if ($ConfirmApplication) {
-        Assert-XdrPasskeyApplicationClient -Page @{} -AuthorizationUri $authUrl -ExpectedClientId $expectedClientId
-    }
     Write-Verbose 'Initiating Entra authentication flow'
     $sessionInfo = (Invoke-XdrPasskeyLoginRequest -Uri $authUrl -Session $session -AllowNoSession).State
     if ($sessionInfo.pgid -and $sessionInfo.pgid -cne 'ConvergedSignIn') {
@@ -650,7 +619,6 @@ function Invoke-XdrPasskeyAuthentication {
     $applicationConfirmed = $false
     for ($interrupts = 0; $page.pgid; $interrupts++) {
         if ($page.pgid -ceq 'CmsiInterrupt') {
-            if (-not $ConfirmApplication) { throw 'Application confirmation requires explicit opt-in.' }
             if ($applicationConfirmed) { throw 'Application confirmation was already submitted.' }
             Assert-XdrPasskeyApplicationClient -Page $page -AuthorizationUri $authUrl -ExpectedClientId $expectedClientId
         }

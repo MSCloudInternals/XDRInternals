@@ -6,7 +6,8 @@
     .DESCRIPTION
         Performs a full Entra ID web login flow programmatically (no browser required),
         handling password submission and MFA challenges, then establishes an authenticated
-        session to the Defender XDR portal.
+        session to the Defender XDR portal. A confirmation prompt for the expected Entra
+        application is handled automatically once.
 
         Supported MFA methods:
           - PhoneAppOTP: Authenticator app TOTP code (computed automatically from -TotpSecret)
@@ -47,10 +48,6 @@
         If not specified, the function auto-selects PhoneAppOTP only when -TotpSecret is provided
         and that method is actually offered. When multiple supported inline methods are available,
         you are prompted to choose.
-
-    .PARAMETER ConfirmApplication
-        Allows one Entra confirmation prompt for the expected sign-in application.
-        Supply only when you intend to confirm that application.
 
     .PARAMETER TenantId
         The Defender XDR tenant ID to connect to. If not provided, the default tenant is used.
@@ -104,9 +101,7 @@
 
         [string]$TenantId,
 
-        [string]$UserAgent = (Get-XdrDefaultUserAgent),
-
-        [switch]$ConfirmApplication
+        [string]$UserAgent = (Get-XdrDefaultUserAgent)
     )
 
     process {
@@ -162,7 +157,6 @@
         }
         if ($TotpSecret) { $credParams.TotpSecret = $TotpSecret }
         if ($MfaMethod) { $credParams.MfaMethod = $MfaMethod }
-        if ($ConfirmApplication) { $credParams.ConfirmApplication = $true }
 
         $estsAuth = Invoke-XdrCredentialAuthentication @credParams
 

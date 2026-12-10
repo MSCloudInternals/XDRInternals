@@ -23,7 +23,9 @@
             $global:XdrPasskeyFixture.preVerification = New-PasskeyResponse ('<script>$Config=' + $json + ';</script>')
         }
         function Invoke-FixturePasskey([switch]$Confirm) {
-            Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -ConfirmApplication:$Confirm -ErrorAction Stop
+            $params = @{KeyFilePath = $script:key; ErrorAction = 'Stop'}
+            if ($PSBoundParameters.ContainsKey('Confirm')) { $params.ConfirmApplication = $Confirm }
+            Connect-XdrBySoftwarePasskey @params
         }
         function Assert-NoFixtureDefenderSession {
             Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
@@ -111,7 +113,7 @@
         $state = New-FixturePreVerificationState
         $state[$Field] = $Value
         Set-FixturePreVerification $state
-        { Invoke-FixturePasskey -Confirm } | Should -Throw $Message
+        { Invoke-FixturePasskey } | Should -Throw $Message
         $global:XdrPasskeyFixture.requests.Count | Should -Be 2
         Assert-NoFixtureDefenderSession
     }
@@ -121,7 +123,7 @@
         $state = New-FixturePreVerificationState
         $state.pgid = $_
         Set-FixturePreVerification $state
-        { Invoke-FixturePasskey -Confirm } | Should -Throw '*pre-verification requires an unsupported interaction*'
+        { Invoke-FixturePasskey } | Should -Throw '*pre-verification requires an unsupported interaction*'
         $global:XdrPasskeyFixture.requests.Count | Should -Be 2
         Assert-NoFixtureDefenderSession
     }
@@ -143,7 +145,7 @@
     ) {
         Add-FixtureResponse (New-PasskeyResponse $Content $Status)
         $failure = $null
-        try { $null = Invoke-FixturePasskey -Confirm } catch { $failure = $_.Exception.Message }
+        try { $null = Invoke-FixturePasskey } catch { $failure = $_.Exception.Message }
         $failure | Should -BeLike $Message
         $failure | Should -Not -Match 'SYNTHETIC-SECRET'
         $global:XdrPasskeyFixture.requests.Count | Should -Be 3
@@ -167,23 +169,18 @@
         Assert-NoFixtureDefenderSession
     }
 
-    It 'blocks an unconfirmed application before reload or appverify' {
-        Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
-        { Invoke-FixturePasskey } | Should -Throw '*explicit opt-in*'
-        $global:XdrPasskeyFixture.requests.Count | Should -Be 3
-        Assert-NoFixtureDefenderSession
-    }
-
-    It 'stops on application confirmation returned by reload without opt-in' {
+    It 'automatically confirms an application returned by reload with the switch omitted' {
         Add-FixtureResponse (New-PasskeyResponse)
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
-        { Invoke-FixturePasskey } | Should -Throw '*explicit opt-in*'
-        $global:XdrPasskeyFixture.requests.Count | Should -Be 4
-        Assert-NoFixtureDefenderSession
+        Add-FixtureResponse (New-PasskeyResponse)
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 5
+        $global:XdrPasskeyFixture.requests[4].Uri | Should -BeExactly 'https://login.microsoftonline.com/appverify'
     }
 
-    It 'submits only the appropriate continuation for an immediate <Page>' -ForEach @(
+    It 'submits only the appropriate continuation for an immediate <Page> with switch value <Confirm>' -ForEach @(
         @{Page='CmsiInterrupt'; Endpoint='appverify'; Confirm=$true},
+        @{Page='CmsiInterrupt'; Endpoint='appverify'; Confirm=$false},
         @{Page='KmsiInterrupt'; Endpoint='kmsi'; Confirm=$false}
     ) {
         Add-FixtureResponse (New-PasskeyPage $Page @{clientId='04b07795-8ddb-461a-bbee-02f9e1bf7b46'})
@@ -200,7 +197,7 @@
         @{Field='applicationId';Value=$null}
     ) {
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt @{$Field=$Value})
-        { Invoke-FixturePasskey -Confirm } | Should -Throw '*conflicting or invalid client*'
+        { Invoke-FixturePasskey } | Should -Throw '*conflicting or invalid client*'
         $global:XdrPasskeyFixture.requests.Count | Should -Be 3
         Assert-NoFixtureDefenderSession
     }
@@ -220,7 +217,7 @@
         @{Field='correlationId';Value=@('fixture')}, @{Field='sCtx';Value=1}
     ) {
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt @{$Field=$Value})
-        { Invoke-FixturePasskey -Confirm } | Should -Throw '*continuation state is missing or malformed*'
+        { Invoke-FixturePasskey } | Should -Throw '*continuation state is missing or malformed*'
         $global:XdrPasskeyFixture.requests.Count | Should -Be 3
         Assert-NoFixtureDefenderSession
     }
@@ -229,7 +226,7 @@
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
         if ($_) { Add-FixtureResponse (New-PasskeyPage KmsiInterrupt) }
         Add-FixtureResponse (New-PasskeyPage CmsiInterrupt)
-        { Invoke-FixturePasskey -Confirm } | Should -Throw '*already submitted*'
+        { Invoke-FixturePasskey } | Should -Throw '*already submitted*'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
         Assert-NoFixtureDefenderSession
     }
@@ -250,7 +247,7 @@
             'kmsi' { Add-FixtureResponse (New-PasskeyPage KmsiInterrupt) }
         }
         Add-FixtureResponse (New-PasskeyResponse $Content $Status)
-        { Invoke-FixturePasskey -Confirm } | Should -Throw $Message
+        { Invoke-FixturePasskey } | Should -Throw $Message
         $global:XdrPasskeyFixture.requests.Count | Should -Be 4
         Assert-NoFixtureDefenderSession
     }

@@ -392,11 +392,6 @@ function Invoke-XdrPasskeyAuthentication {
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
         Update this if a newer stable API version is available and required.
 
-    .PARAMETER ConfirmApplication
-        Opts in to one application confirmation for the configured Azure CLI public client. Off by default.
-        OAuth permission consent, MFA, and tenant policy prompts stop the sign-in. The continuation
-        uses page-bound Entra values and does not independently verify the displayed app name.
-
     .PARAMETER UserAgent
         User-Agent string for HTTP requests.
 
@@ -417,7 +412,6 @@ function Invoke-XdrPasskeyAuthentication {
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,
         [string]$KeyVaultApiVersion = '7.4',
-        [switch]$ConfirmApplication,
         [string]$UserAgent
     )
 
@@ -509,9 +503,6 @@ function Invoke-XdrPasskeyAuthentication {
     $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
     $session.UserAgent = $UserAgent
 
-    if ($ConfirmApplication) {
-        Assert-XdrPasskeyApplicationClient -Page @{} -AuthorizationUri $authUrl -ExpectedClientId $expectedClientId
-    }
     Write-Verbose 'Initiating Entra authentication flow'
     $sessionInfo = (Invoke-XdrPasskeyLoginRequest -Uri $authUrl -Session $session -AllowNoSession).State
     if ($sessionInfo.pgid -and $sessionInfo.pgid -cne 'ConvergedSignIn') {
@@ -628,7 +619,6 @@ function Invoke-XdrPasskeyAuthentication {
     $applicationConfirmed = $false
     for ($interrupts = 0; $page.pgid; $interrupts++) {
         if ($page.pgid -ceq 'CmsiInterrupt') {
-            if (-not $ConfirmApplication) { throw 'Application confirmation requires explicit opt-in.' }
             if ($applicationConfirmed) { throw 'Application confirmation was already submitted.' }
             Assert-XdrPasskeyApplicationClient -Page $page -AuthorizationUri $authUrl -ExpectedClientId $expectedClientId
         }

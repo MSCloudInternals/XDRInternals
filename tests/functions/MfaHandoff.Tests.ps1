@@ -145,28 +145,32 @@
 
         AfterEach { $script:XdrCredentialFixturePage = $null }
 
-        It 'requires opt-in before sending application confirmation' {
-            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*requires explicit opt-in*'
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
-        }
-
         It 'confirms the expected application once without allowing automatic redirects' {
-            Connect-XdrByCredential @script:credentialArgs -ConfirmApplication | Should -BeExactly 'fixture-connected'
+            Connect-XdrByCredential @script:credentialArgs | Should -BeExactly 'fixture-connected'
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
                 $Uri -like '*/appverify' -and $MaximumRedirection -eq 0
             }
         }
 
-        It 'rejects another application even with opt-in' {
+        It 'stops a repeated application confirmation even when a cookie was set' {
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                @{StatusCode = 200; Content = ($script:XdrCredentialFixturePage | ConvertTo-Json -Compress)}
+            }
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*repeated the application confirmation*'
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
+            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+        }
+
+        It 'rejects another application before confirming' {
             $script:XdrCredentialFixturePage.clientId = '00000000-0000-0000-0000-000000000001'
-            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw '*conflicting or invalid client identifier*'
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*conflicting or invalid client identifier*'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
         }
 
         It 'stops before Defender handoff when Entra requires consent' {
             $script:XdrCredentialFixturePage.pgid = 'ConvergedConsent'
-            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw '*requires consent or blocked sign-in*'
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*requires consent or blocked sign-in*'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
         }
@@ -183,7 +187,7 @@
             }
             Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/fixture-error' } { @{StatusCode = 500} }
 
-            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw $ExpectedError
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw $ExpectedError
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
         }
 
@@ -198,7 +202,7 @@
                 @{StatusCode = 200; Content = $script:XdrConfirmationBody}
             }
 
-            { Connect-XdrByCredential @script:credentialArgs -ConfirmApplication } | Should -Throw '*unsuccessful authentication response*'
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*unsuccessful authentication response*'
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
         }
 
@@ -208,12 +212,21 @@
                 @{StatusCode = 302; Headers = @{Location = 'msauth.com.msauth.unsignedapp://auth?code=fixture'}}
             }
 
-            Connect-XdrByCredential @script:credentialArgs -ConfirmApplication | Should -BeExactly 'fixture-connected'
+            Connect-XdrByCredential @script:credentialArgs | Should -BeExactly 'fixture-connected'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like 'msauth.*' }
         }
 
-        It 'completes password plus <_> before confirming the application' -ForEach @('PhoneAppNotification', 'PhoneAppOTP') {
-            $method = $_
+        It 'handles <Label> after password plus <Method>' -ForEach @(
+            foreach ($method in 'PhoneAppNotification', 'PhoneAppOTP') {
+                @{Label = 'automatic confirmation'; Method = $method; Page = 'CmsiInterrupt'; ExpectedError = $null; Posts = 1}
+                @{Label = 'client mismatch'; Method = $method; Page = 'CmsiInterrupt'; ExpectedError = '*conflicting or invalid client identifier*'; Posts = 0}
+                @{Label = 'consent'; Method = $method; Page = 'ConvergedConsent'; ExpectedError = '*requires consent or blocked sign-in*'; Posts = 0}
+            }
+        ) {
+            $confirmationState = $script:XdrCredentialFixturePage.Clone()
+            $confirmationState.pgid = $Page
+            if ($Label -eq 'client mismatch') { $confirmationState.clientId = '00000000-0000-0000-0000-000000000001' }
+            $script:XdrMfaCompletionBody = $confirmationState | ConvertTo-Json -Compress
             $script:XdrCredentialFixturePage = @{
                 pgid = 'ConvergedTFA'
                 arrUserProofs = @(@{authMethodId = $method})
@@ -227,13 +240,18 @@
             Mock Invoke-RestMethod { [pscustomobject]@{ Success = $true; ResultValue = 'Success'; FlowToken = 'approved' } }
             Mock Invoke-XdrSasProcessAuth {
                 if ($BeginAuth.FlowToken -ne 'approved') { throw 'MFA did not complete.' }
-                @{ Outcome = @{ AuthState = [pscustomobject]@{ pgid = 'CmsiInterrupt' } } }
+                @{ Outcome = (Resolve-XdrAuthenticationResponse -Response @{Content = $script:XdrMfaCompletionBody} -Session $Session) }
             }
 
-            $output = @(Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' -ConfirmApplication -Verbose 4>&1)
-
-            $output[-1] | Should -BeExactly 'fixture-connected'
-            ($output -join ' ') | Should -Not -Match '123456'
+            if ($ExpectedError) {
+                { Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' } | Should -Throw $ExpectedError
+                Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            } else {
+                $output = @(Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' -Verbose 4>&1)
+                $output[-1] | Should -BeExactly 'fixture-connected'
+                ($output -join ' ') | Should -Not -Match '123456'
+            }
+            Should -Invoke Invoke-WebRequest -Times $Posts -Exactly -ParameterFilter { $Uri -like '*/appverify' }
             Should -Invoke Invoke-XdrSasProcessAuth -Times 1 -Exactly -ParameterFilter { $SelectedMethod -eq $method }
             if ($method -eq 'PhoneAppOTP') {
                 Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
@@ -247,23 +265,48 @@
         }
     }
 
-    Describe 'PhoneSignIn SAS handoff' {
-        It 'uses approval polling and completes the validated Defender form without a password' {
+    Describe 'PhoneSignIn application confirmation and handoff' {
+        It 'handles <Label> after <Flow> phone approval and only hands off valid sessions' -ForEach @(
+            foreach ($flow in 'SAS', 'RemoteNGC') {
+                @{Flow = $flow; Label = 'no confirmation'; Pending = $null; Terminal = '{}'; Posts = 0; Sessions = 1; ExpectedError = $null}
+                @{Flow = $flow; Label = 'automatic confirmation'; Pending = 'CmsiInterrupt'; Terminal = '{}'; Posts = 1; Sessions = 1; ExpectedError = $null}
+                @{Flow = $flow; Label = 'client mismatch'; Pending = 'CmsiInterrupt'; Terminal = '{}'; Posts = 0; Sessions = 0; ExpectedError = '*conflicting or invalid client identifier*'}
+                @{Flow = $flow; Label = 'consent'; Pending = 'ConvergedConsent'; Terminal = '{}'; Posts = 0; Sessions = 0; ExpectedError = '*requires consent or blocked sign-in*'}
+                @{Flow = $flow; Label = 'repeated confirmation'; Pending = 'CmsiInterrupt'; Terminal = '{"pgid":"CmsiInterrupt"}'; Posts = 1; Sessions = 0; ExpectedError = '*repeated the application confirmation*'}
+                @{Flow = $flow; Label = 'terminal error'; Pending = 'CmsiInterrupt'; Terminal = '{"sErrorCode":53003}'; Posts = 1; Sessions = 0; ExpectedError = '*unsuccessful authentication response*'}
+            }
+        ) {
+            $confirmationState = @{pgid = $Pending; canary = 'fixture-canary'; sFT = 'fixture-flow'; sCtx = 'fixture-context'; correlationId = 'fixture-correlation'}
+            if ($Label -eq 'client mismatch') { $confirmationState.clientId = '00000000-0000-0000-0000-000000000001' }
+            $script:XdrPhoneCompletionBody = if ($Pending) { $confirmationState | ConvertTo-Json -Compress } else { '{}' }
+            $script:XdrPhoneTerminalBody = $Terminal
             Mock Invoke-XdrSasBeginAuth { [pscustomobject]@{ FlowToken = 'fixture-pending' } }
             Mock Invoke-XdrSasPushNotificationPolling { @{ BeginAuth = [pscustomobject]@{ FlowToken = 'fixture-approved' } } }
             Mock Invoke-XdrSasProcessAuth {
                 if ($BeginAuth.FlowToken -ne 'fixture-approved') { throw 'Phone approval did not complete.' }
                 $Session.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
-                @{ Outcome = @{ AuthState = $null } }
+                @{ Outcome = (Resolve-XdrAuthenticationResponse -Response @{Content = $script:XdrPhoneCompletionBody} -Session $Session) }
             }
+            Mock Test-XdrPhoneSignInSasReady { $script:XdrPhoneTestFlow -eq 'SAS' }
+            $script:XdrPhoneTestFlow = $Flow
+            Mock Invoke-XdrPhoneSignInGetCredentialType { @{Credentials = @{RemoteNgcParams = @{SessionIdentifier = 'fixture-remote'}}} }
+            Mock Invoke-XdrPhoneSignInStartRemoteNgcChallenge { @{SessionIdentifier = 'fixture-remote'; FlowToken = 'fixture-flow'} }
+            Mock Invoke-XdrPhoneSignInPollSession {}
             Mock Set-XdrConnectionSettings {}
             Mock Invoke-WebRequest {
                 switch -Wildcard ("$Method $Uri") {
                     'Get https://security.microsoft.com/' {
-                        return @{Headers = @{Location = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?fixture=1'}}
+                        return @{Headers = @{Location = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=80ccca67-54bd-44ab-8625-4b79c4dc7775'}}
                     }
                     'Get https://login.microsoftonline.com/common/oauth2/v2.0/authorize?*' {
-                        return @{Content = '{"arrUserProofs":[{"authMethodId":"PhoneAppNotification"}],"urlBeginAuth":"/common/SAS/BeginAuth","urlEndAuth":"/common/SAS/EndAuth","urlPost":"/common/SAS/ProcessAuth"}'}
+                        return @{Content = '{"arrUserProofs":[{"authMethodId":"PhoneAppNotification"}],"urlBeginAuth":"/common/SAS/BeginAuth","urlEndAuth":"/common/SAS/EndAuth","urlPost":"/common/SAS/ProcessAuth","urlGetOneTimeCode":"/common/GetOneTimeCode","sFT":"fixture-flow"}'}
+                    }
+                    'Post https://login.microsoftonline.com/common/SAS/ProcessAuth' {
+                        $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                        return @{Content = $script:XdrPhoneCompletionBody}
+                    }
+                    'Post https://login.microsoftonline.com/appverify' {
+                        return @{StatusCode = 200; Content = $script:XdrPhoneTerminalBody}
                     }
                     'Get https://login.microsoftonline.com/error' { return @{} }
                     'Get https://security.microsoft.com/?tid=*' {
@@ -280,13 +323,19 @@
                 }
             }
 
-            Connect-XdrByPhoneSignIn -Username 'fixture@example.invalid' -TenantId '00000000-0000-0000-0000-000000000001'
+            $signIn = { Connect-XdrByPhoneSignIn -Username 'fixture@example.invalid' -TenantId '00000000-0000-0000-0000-000000000001' -ErrorAction Stop }
+            if ($ExpectedError) { $signIn | Should -Throw $ExpectedError } else { & $signIn }
 
-            Should -Invoke Invoke-XdrSasPushNotificationPolling -Times 1 -Exactly -ParameterFilter { $SelectedMethod -eq 'PhoneAppNotification' }
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Invoke-WebRequest -Times $Posts -Exactly -ParameterFilter {
+                $Method -eq 'Post' -and $Uri -like '*/appverify' -and $MaximumRedirection -eq 0
+            }
+            $sasApprovals = [int]($Flow -eq 'SAS')
+            Should -Invoke Invoke-XdrSasPushNotificationPolling -Times $sasApprovals -Exactly -ParameterFilter { $SelectedMethod -eq 'PhoneAppNotification' }
+            Should -Invoke Invoke-XdrPhoneSignInPollSession -Times (1 - $sasApprovals) -Exactly
+            Should -Invoke Invoke-WebRequest -Times $Sessions -Exactly -ParameterFilter {
                 $Method -eq 'Post' -and $Uri -like 'https://security.microsoft.com/*' -and $Body.Count -eq 5 -and $MaximumRedirection -eq 0
             }
-            Should -Invoke Set-XdrConnectionSettings -Times 1 -Exactly
+            Should -Invoke Set-XdrConnectionSettings -Times $Sessions -Exactly
         }
     }
 }

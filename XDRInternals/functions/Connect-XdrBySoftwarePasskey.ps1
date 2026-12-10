@@ -6,6 +6,7 @@
     .DESCRIPTION
         Performs passkey (FIDO2/WebAuthn) authentication against Microsoft Entra ID using a credential
         stored in a JSON file, then establishes an authenticated session to the Defender XDR portal.
+        A confirmation prompt for the expected Entra application is handled automatically once.
 
         Two passkey types are supported, auto-detected from the credential file:
 
@@ -45,9 +46,8 @@
         Azure Key Vault REST API version to use for the Sign operation. Defaults to '7.4'.
 
     .PARAMETER ConfirmApplication
-        Opts in to one application confirmation for the configured Azure CLI public client. Off by default.
-        OAuth permission consent, MFA, and tenant policy prompts stop the sign-in. The continuation
-        uses page-bound Entra values and does not independently verify the displayed app name.
+        Retained for compatibility. The expected Azure CLI application is confirmed automatically,
+        including when this switch is omitted or explicitly set to false.
 
     .PARAMETER UserAgent
         User-Agent string for HTTP requests. Defaults to a browser-compatible Edge user agent.
@@ -55,7 +55,7 @@
     .EXAMPLE
         Connect-XdrBySoftwarePasskey -KeyFilePath ".github\secadmin.passkey"
 
-        Authenticates using a local passkey stored in a JSON file.
+        Authenticates using a local passkey and handles any expected application confirmation automatically.
 
     .EXAMPLE
         Connect-XdrBySoftwarePasskey -KeyFilePath ".\kv-passkey.json" -TenantId "8612f621-73ca-4c12-973c-0da732bc44c2"
@@ -76,6 +76,7 @@
         For use from Azure resources (VMs, Azure Functions, etc.).
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'ConfirmApplication', Justification = 'Preserve binding for scripts using the shipped switch. Confirmation is automatic.')]
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]
@@ -99,7 +100,6 @@
             KeyFilePath        = $KeyFilePath
             KeyVaultApiVersion = $KeyVaultApiVersion
             UserAgent          = $UserAgent
-            ConfirmApplication = $ConfirmApplication
         }
         if ($KeyVaultTenantId) { $passkeyParams.KeyVaultTenantId = $KeyVaultTenantId }
         if ($KeyVaultClientId) { $passkeyParams.KeyVaultClientId = $KeyVaultClientId }

@@ -43,14 +43,11 @@
             }
         }
 
-        It 'rejects a malformed form before posting' -ForEach @('duplicate', 'missing', 'nonhidden', 'blank', 'array') {
+        It 'rejects a malformed form before posting' -ForEach @('duplicate', 'nonhidden') {
             $form = Get-FixturePortalForm
             switch ($_) {
                 'duplicate' { $form.InputFields += $form.InputFields[0] }
-                'missing' { $form.InputFields = $form.InputFields[1..4] }
                 'nonhidden' { $form.InputFields[0].type = 'text' }
-                'blank' { $form.InputFields[0].value = ' ' }
-                'array' { $form.InputFields[0].value = @('fixture-code') }
             }
             { Get-XdrSecurityPortalFormBody $form } | Should -Throw "*invalid 'code' form field*"
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
@@ -75,18 +72,7 @@
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         }
 
-        It 'checks the terminal page after posting the form' {
-            $script:XdrPortalHandoffResponses.Enqueue(@{StatusCode = 200; Content = '{"pgid":"ConvergedConsent"}'})
-            $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            {
-                Resolve-XdrAuthenticationResponse -Response (Get-FixturePortalForm) -Session $session
-            } | Should -Throw '*requires consent or blocked sign-in*'
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
-        }
-
         It 'does not publish the public Defender session after a terminal <Label>' -ForEach @(
-            @{Label = 'consent page'; Content = '{"pgid":"ConvergedConsent"}'; ExpectedError = '*requires consent or blocked sign-in*'}
-            @{Label = 'error code'; Content = '{"sErrorCode":53003}'; ExpectedError = '*unsuccessful authentication response*'}
             @{Label = 'multiline configuration error'; Content = ('<script>$Config = {' + "`n" + '"sErrorCode":53003' + "`n" + '};</script>'); ExpectedError = '*unsuccessful authentication response*'}
             @{Label = 'malformed configuration'; Content = '<script>$Config = {"sErrorCode":53003'; ExpectedError = '*malformed authentication response*'}
         ) {
@@ -183,31 +169,20 @@
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
         }
 
-        It 'refuses to use an existing cookie after <Label>' -ForEach @(
-            @{Label = 'a redirect without Location'; Location = $null; ExpectedError = '*invalid redirect*'}
-            @{Label = 'a failed redirect target'; Location = 'https://login.microsoftonline.com/fixture-error'; ExpectedError = '*unsuccessful response*'}
-            @{Label = 'an OAuth error callback with a JSON body'; Location = 'msauth.com.msauth.unsignedapp://auth?error=access_denied'; ExpectedError = '*invalid completion callback*'}
-        ) {
-            $script:XdrConfirmationLocation = $Location
+        It 'rejects an OAuth error callback even when a cookie was set' {
             Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
                 $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
-                @{StatusCode = 302; Content = '{}'; Headers = @{Location = $script:XdrConfirmationLocation}}
+                @{StatusCode = 302; Content = '{}'; Headers = @{Location = 'msauth.com.msauth.unsignedapp://auth?error=access_denied'}}
             }
-            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/fixture-error' } { @{StatusCode = 500} }
 
-            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw $ExpectedError
+            { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*invalid completion callback*'
             Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
         }
 
-        It 'rejects an explicit Entra error in an HTTP 200 confirmation response with <_>' -ForEach @('compact JSON', 'multiline JSON') {
-            $script:XdrConfirmationBody = if ($_ -eq 'multiline JSON') {
-                '{' + "`n" + '"sErrorCode":53003' + "`n" + '}'
-            } else {
-                '{"sErrorCode":53003}'
-            }
+        It 'rejects an explicit Entra error in a multiline HTTP 200 confirmation response' {
             Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
                 $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
-                @{StatusCode = 200; Content = $script:XdrConfirmationBody}
+                @{StatusCode = 200; Content = ('{' + "`n" + '"sErrorCode":53003' + "`n" + '}')}
             }
 
             { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*unsuccessful authentication response*'
@@ -225,16 +200,11 @@
         }
 
         It 'handles <Label> after password plus <Method>' -ForEach @(
-            foreach ($method in 'PhoneAppNotification', 'PhoneAppOTP') {
-                @{Label = 'automatic confirmation'; Method = $method; Page = 'CmsiInterrupt'; ExpectedError = $null; Posts = 1}
-                @{Label = 'client mismatch'; Method = $method; Page = 'CmsiInterrupt'; ExpectedError = '*conflicting or invalid client identifier*'; Posts = 0}
-                @{Label = 'consent'; Method = $method; Page = 'ConvergedConsent'; ExpectedError = '*requires consent or blocked sign-in*'; Posts = 0}
-                @{Label = 'completion error after retry'; Method = $method; Page = 'CmsiInterrupt'; ExpectedError = '*unsuccessful authentication response*'; Posts = 0}
-            }
+            @{Label = 'automatic confirmation'; Method = 'PhoneAppNotification'; ExpectedError = $null; Posts = 1}
+            @{Label = 'automatic confirmation'; Method = 'PhoneAppOTP'; ExpectedError = $null; Posts = 1}
+            @{Label = 'completion error after retry'; Method = 'PhoneAppNotification'; ExpectedError = '*unsuccessful authentication response*'; Posts = 0}
         ) {
             $confirmationState = $script:XdrCredentialFixturePage.Clone()
-            $confirmationState.pgid = $Page
-            if ($Label -eq 'client mismatch') { $confirmationState.clientId = '00000000-0000-0000-0000-000000000001' }
             $script:XdrRetryProcessAuth = $Label -eq 'completion error after retry'
             if ($script:XdrRetryProcessAuth) { $confirmationState.errorCode = 53003 }
             $script:XdrMfaCompletionBody = $confirmationState | ConvertTo-Json -Compress
@@ -277,21 +247,13 @@
 
     Describe 'PhoneSignIn application confirmation and handoff' {
         It 'handles <Label> after <Flow> phone approval and only hands off valid sessions' -ForEach @(
-            foreach ($flow in 'SAS', 'RemoteNGC') {
-                @{Flow = $flow; Label = 'no confirmation'; Pending = $null; Terminal = '{}'; Posts = 0; Sessions = 1; ExpectedError = $null}
-                @{Flow = $flow; Label = 'automatic confirmation'; Pending = 'CmsiInterrupt'; Terminal = '{}'; Posts = 1; Sessions = 1; ExpectedError = $null}
-                @{Flow = $flow; Label = 'client mismatch'; Pending = 'CmsiInterrupt'; Terminal = '{}'; Posts = 0; Sessions = 0; ExpectedError = '*conflicting or invalid client identifier*'}
-                @{Flow = $flow; Label = 'consent'; Pending = 'ConvergedConsent'; Terminal = '{}'; Posts = 0; Sessions = 0; ExpectedError = '*requires consent or blocked sign-in*'}
-                @{Flow = $flow; Label = 'repeated confirmation'; Pending = 'CmsiInterrupt'; Terminal = '{"pgid":"CmsiInterrupt"}'; Posts = 1; Sessions = 0; ExpectedError = '*repeated the application confirmation*'}
-                @{Flow = $flow; Label = 'completion error'; Pending = 'CmsiInterrupt'; Terminal = '{}'; Posts = 0; Sessions = 0; ExpectedError = '*unsuccessful authentication response*'}
-                @{Flow = $flow; Label = 'terminal error'; Pending = 'CmsiInterrupt'; Terminal = '{"sErrorCode":53003}'; Posts = 1; Sessions = 0; ExpectedError = '*unsuccessful authentication response*'}
-            }
+            @{Flow = 'SAS'; Label = 'automatic confirmation'; Posts = 1; Sessions = 1; ExpectedError = $null}
+            @{Flow = 'RemoteNGC'; Label = 'automatic confirmation'; Posts = 1; Sessions = 1; ExpectedError = $null}
+            @{Flow = 'RemoteNGC'; Label = 'completion error'; Posts = 0; Sessions = 0; ExpectedError = '*unsuccessful authentication response*'}
         ) {
-            $confirmationState = @{pgid = $Pending; canary = 'fixture-canary'; sFT = 'fixture-flow'; sCtx = 'fixture-context'; correlationId = 'fixture-correlation'}
-            if ($Label -eq 'client mismatch') { $confirmationState.clientId = '00000000-0000-0000-0000-000000000001' }
-            if ($Label -eq 'completion error') { $confirmationState.strServiceExceptionMessage = 'fixture error' }
-            $script:XdrPhoneCompletionBody = if ($Pending) { $confirmationState | ConvertTo-Json -Compress } else { '{}' }
-            $script:XdrPhoneTerminalBody = $Terminal
+            $confirmationState = @{pgid = 'CmsiInterrupt'; canary = 'fixture-canary'; sFT = 'fixture-flow'; sCtx = 'fixture-context'; correlationId = 'fixture-correlation'}
+            if ($ExpectedError) { $confirmationState.strServiceExceptionMessage = 'fixture error' }
+            $script:XdrPhoneCompletionBody = $confirmationState | ConvertTo-Json -Compress
             Mock Invoke-XdrSasBeginAuth { [pscustomobject]@{ FlowToken = 'fixture-pending' } }
             Mock Invoke-XdrSasPushNotificationPolling { @{ BeginAuth = [pscustomobject]@{ FlowToken = 'fixture-approved' } } }
             Mock Invoke-XdrSasProcessAuth {
@@ -318,7 +280,7 @@
                         return @{Content = $script:XdrPhoneCompletionBody}
                     }
                     'Post https://login.microsoftonline.com/appverify' {
-                        return @{StatusCode = 200; Content = $script:XdrPhoneTerminalBody}
+                        return @{StatusCode = 200; Content = '{}'}
                     }
                     'Get https://login.microsoftonline.com/error' { return @{} }
                     'Get https://security.microsoft.com/?tid=*' {

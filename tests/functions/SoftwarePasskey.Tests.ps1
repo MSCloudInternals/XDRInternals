@@ -115,7 +115,7 @@
         $global:XdrPasskeyFixture.requests.Count | Should -Be 2
         Assert-NoFixtureDefenderSession
     }
-    It 'rejects unexpected pre-verification page <_> even with valid assertion inputs and opt-in' -ForEach @(
+    It 'rejects unexpected pre-verification page <_> even with valid assertion inputs' -ForEach @(
         'CmsiInterrupt', 'KmsiInterrupt', 'ConvergedConsent', 'UnexpectedFixturePage'
     ) {
         $state = New-FixturePreVerificationState

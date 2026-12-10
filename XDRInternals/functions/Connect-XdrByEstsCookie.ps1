@@ -96,7 +96,7 @@
         if (-not $body) {
             $authState = Get-XdrAuthStateFromResponse -Response $SecurityPortal
             if ([string]$authState.sErrorCode -eq '50058') {
-                throw 'Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value.'
+                throw 'Session information is not sufficient for single-sign-on.'
             }
             if ($authState.sErrorCode -is [string] -and $authState.sErrorCode -cmatch '\A[0-9]{5,8}\z') {
                 throw "Authentication flow failed with error code: $($authState.sErrorCode). Please verify the ESTSAUTH cookie value."

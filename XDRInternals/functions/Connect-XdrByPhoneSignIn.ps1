@@ -7,8 +7,7 @@
         Starts the Defender portal phone sign-in flow without launching a browser, shows the
         number returned by Entra ID when available, waits for Microsoft Authenticator approval,
         captures the resulting ESTSAUTH cookie, and then passes it to Connect-XdrByEstsCookie
-        to establish the Defender XDR session. After approval, a confirmation prompt for the
-        expected Defender application is handled automatically once.
+        to establish the Defender XDR session.
 
     .PARAMETER Username
         Optional username to use for phone sign-in.

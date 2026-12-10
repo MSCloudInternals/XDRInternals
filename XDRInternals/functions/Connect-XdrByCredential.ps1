@@ -6,8 +6,7 @@
     .DESCRIPTION
         Performs a full Entra ID web login flow programmatically (no browser required),
         handling password submission and MFA challenges, then establishes an authenticated
-        session to the Defender XDR portal. A confirmation prompt for the expected Entra
-        application is handled automatically once.
+        session to the Defender XDR portal.
 
         Supported MFA methods:
           - PhoneAppOTP: Authenticator app TOTP code (computed automatically from -TotpSecret)

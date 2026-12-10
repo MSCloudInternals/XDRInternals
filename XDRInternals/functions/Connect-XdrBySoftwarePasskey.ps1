@@ -6,7 +6,6 @@
     .DESCRIPTION
         Performs passkey (FIDO2/WebAuthn) authentication against Microsoft Entra ID using a credential
         stored in a JSON file, then establishes an authenticated session to the Defender XDR portal.
-        A confirmation prompt for the expected Entra application is handled automatically once.
 
         Two passkey types are supported, auto-detected from the credential file:
 
@@ -51,7 +50,7 @@
     .EXAMPLE
         Connect-XdrBySoftwarePasskey -KeyFilePath ".github\secadmin.passkey"
 
-        Authenticates using a local passkey and handles any expected application confirmation automatically.
+        Authenticates using a local passkey stored in a JSON file.
 
     .EXAMPLE
         Connect-XdrBySoftwarePasskey -KeyFilePath ".\kv-passkey.json" -TenantId "8612f621-73ca-4c12-973c-0da732bc44c2"
@@ -78,7 +77,6 @@
         [string]$KeyFilePath,
 
         [string]$TenantId,
-
 
         [string]$KeyVaultTenantId,
         [string]$KeyVaultClientId,

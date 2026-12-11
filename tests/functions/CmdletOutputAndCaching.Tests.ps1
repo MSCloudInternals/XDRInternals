@@ -425,6 +425,62 @@ filters:
         }
     }
 
+    It 'clears tags on YAML updates to Organization and inherits omitted tags for Tags scope' {
+        $ruleId = '22222222-2222-2222-2222-222222222222'
+        $rulePath = Join-Path $TestDrive 'custom-collection-update.yaml'
+        $rule = [ordered]@{
+            name       = 'Existing Rule'
+            enabled    = $false
+            platform   = 'Windows'
+            scope      = 'Organization'
+            table      = 'DeviceEvents'
+            actionType = 'RegistryValueSet'
+            filters    = @{}
+        }
+        Mock Get-XdrTenantContext {
+            @{ AuthInfo = @{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Get-XdrEndpointConfigurationCustomCollectionRule {
+            [pscustomobject]@{
+                ruleId = '22222222-2222-2222-2222-222222222222'
+                scope  = 'Tags'
+                tags   = @('Servers')
+            }
+        } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat { @{} } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {} -ModuleName XDRInternals
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+
+        function global:ConvertFrom-Yaml {
+            [CmdletBinding()]
+            param([string]$Yaml)
+
+            ConvertFrom-Json -InputObject $Yaml -AsHashtable
+        }
+
+        try {
+            $rule | ConvertTo-Json | Set-Content -LiteralPath $rulePath
+            Set-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -RuleId $ruleId -Confirm:$false -ErrorAction Stop
+
+            $rule.scope = 'Tags'
+            $rule | ConvertTo-Json | Set-Content -LiteralPath $rulePath
+            Set-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -RuleId $ruleId -Confirm:$false -ErrorAction Stop
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+        }
+
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $request = ConvertFrom-Json -InputObject $Body -AsHashtable
+            $Method -eq 'Put' -and $request.scope -eq 'Organization' -and
+            $request.Contains('tags') -and $null -eq $request.tags
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $request = ConvertFrom-Json -InputObject $Body -AsHashtable
+            $Method -eq 'Put' -and $request.scope -eq 'Tags' -and
+            $request.tags -is [array] -and $request.tags.Count -eq 1 -and $request.tags[0] -ceq 'Servers'
+        }
+    }
+
     It 'uses stable cache keys for paged incident retrieval' {
         Mock Get-XdrCache { $null } -ModuleName XDRInternals
         Mock Set-XdrCache {} -ModuleName XDRInternals

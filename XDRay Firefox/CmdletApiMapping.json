@@ -23,11 +23,11 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/{Id}"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions"
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions"
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/{Id}"
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingTableSchema",

@@ -28,6 +28,16 @@ function processRequest(request) {
     let matchedParams = null;
 
     for (const map of cmdletMapping) {
+        if (map.Method && map.Method !== method) continue;
+
+        if (map.Query !== undefined) {
+            const requestQuery = new URLSearchParams(url.search);
+            const mappingQuery = new URLSearchParams(map.Query);
+            requestQuery.sort();
+            mappingQuery.sort();
+            if (requestQuery.toString() !== mappingQuery.toString()) continue;
+        }
+
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');

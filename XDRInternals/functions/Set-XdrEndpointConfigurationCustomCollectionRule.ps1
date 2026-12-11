@@ -69,6 +69,8 @@
 
         Optional YAML properties:
         - description: Rule description (string)
+        - tags: Device tags the rule applies to. When omitted, the existing rule's tags are kept.
+          Use the same structure that Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML exports.
 
         When using InputObject, the following API properties are required:
         - ruleId: The rule identifier (GUID)
@@ -150,6 +152,14 @@
                             throw "No custom collection rule found with ruleId '$RuleId'. Use New-XdrEndpointConfigurationCustomCollectionRule to create a new rule."
                         }
 
+                        $tags = $existingRule.tags
+                        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+                            $tags = $rule.tags
+                        }
+                        if ($rule.scope -eq 'Tags' -and ($null -eq $tags -or @($tags).Count -eq 0)) {
+                            throw "Rule '$($rule.name)' has scope 'Tags' but no 'tags' property. Add the device tags the rule applies to, or set scope to 'Organization'."
+                        }
+
                         # Build API request body
                         $body = @{
                             ruleId              = $RuleId
@@ -161,7 +171,7 @@
                             actionType          = $rule.actionType
                             scope               = $rule.scope
                             filters             = ConvertTo-ApiFilterFormat -Filters $rule.filters
-                            tags                = $existingRule.tags
+                            tags                = $tags
                             createdBy           = $existingRule.createdBy
                             creationDateTimeUtc = $existingRule.creationDateTimeUtc
                             lastModifiedBy      = $lastModifiedBy

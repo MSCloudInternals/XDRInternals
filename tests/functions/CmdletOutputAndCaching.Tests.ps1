@@ -157,7 +157,7 @@ filters:
         Mock Clear-XdrCache {} -ModuleName XDRInternals
 
         function global:ConvertFrom-Yaml {
-            param([string]$Yaml)
+            param([string]$Yaml, [switch]$AllDocuments)
 
             [ordered]@{
                 name        = 'Pester Smoke Rule'
@@ -184,6 +184,191 @@ filters:
         Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $CacheKey -eq 'XdrEndpointConfigurationCustomCollectionRule'
         }
+    }
+
+    It 'includes API error details when custom collection rule creation fails' {
+        $rulePath = Join-Path $TestDrive 'custom-collection-rule-error.yaml'
+        'name: Pester Error Rule' | Set-Content -Path $rulePath -Encoding UTF8
+
+        Mock Get-XdrTenantContext {
+            [pscustomobject]@{
+                AuthInfo = [pscustomobject]@{
+                    UserName = 'pester@contoso.com'
+                }
+            }
+        } -ModuleName XDRInternals
+        Mock Get-XdrEndpointConfigurationCustomCollectionRule { @() } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat { @{ parsed = $true } } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+                [System.Exception]::new('Response status code does not indicate success: 400 (Bad Request).'),
+                'HttpError',
+                [System.Management.Automation.ErrorCategory]::InvalidOperation,
+                $null
+            )
+            $errorRecord.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"message":"ActionType is not supported for table"}')
+            throw $errorRecord
+        } -ModuleName XDRInternals
+
+        function global:ConvertFrom-Yaml {
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            [ordered]@{
+                name       = 'Pester Error Rule'
+                platform   = 'Windows'
+                scope      = 'Organization'
+                table      = 'DeviceEvents'
+                actionType = 'RegistryValueSet'
+                filters    = [ordered]@{ operator = 'And'; expressions = @() }
+            }
+        }
+
+        try {
+            New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false -ErrorVariable createErrors -ErrorAction SilentlyContinue
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+        }
+
+        $createError = @($createErrors | Where-Object { $_.Exception.Message -like 'Failed to create custom collection rule*' })
+        $createError | Should -HaveCount 1
+        $createError[0].Exception.Message | Should -Match '400 \(Bad Request\)'
+        $createError[0].Exception.Message | Should -Match 'ActionType is not supported for table'
+    }
+
+    It 'creates every rule from a multi-rule YAML file and continues past invalid rules' {
+        $rulePath = Join-Path $TestDrive 'custom-collection-rules-multi.yaml'
+        'name: placeholder' | Set-Content -Path $rulePath -Encoding UTF8
+
+        Mock Get-XdrTenantContext {
+            [pscustomobject]@{ AuthInfo = [pscustomobject]@{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Get-XdrEndpointConfigurationCustomCollectionRule { @() } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat { @{ parsed = $true } } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { [pscustomobject]@{ ruleId = [guid]::NewGuid().Guid } } -ModuleName XDRInternals
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+
+        function global:ConvertFrom-Yaml {
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            if (-not $AllDocuments) {
+                throw 'Expected -AllDocuments'
+            }
+            $validRule = { param($Name) @{ name = $Name; platform = 'Windows'; scope = 'Organization'; table = 'DeviceEvents'; actionType = 'RegistryValueSet'; filters = @{ operator = 'And'; expressions = @() } } }
+            & $validRule 'Rule One'
+            @{ name = 'Broken Rule'; platform = 'Windows' }
+            & $validRule 'Rule Three'
+            $null
+        }
+
+        try {
+            $result = New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false -ErrorVariable createErrors -ErrorAction SilentlyContinue
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+        }
+
+        @($result) | Should -HaveCount 2
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Body -match '"ruleName":\s*"Rule One"' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Body -match '"ruleName":\s*"Rule Three"' }
+        $ruleErrors = @($createErrors | Where-Object { $_.Exception.Message -like 'Failed to create custom collection rule*' })
+        $ruleErrors | Should -HaveCount 1
+        $ruleErrors[0].Exception.Message | Should -Match "'Broken Rule'.*Missing required property: scope"
+    }
+
+    It 'sends tags from YAML when creating a tag-scoped custom collection rule' {
+        $rulePath = Join-Path $TestDrive 'custom-collection-rule-tags.yaml'
+        'name: Pester Tag Rule' | Set-Content -Path $rulePath -Encoding UTF8
+
+        Mock Get-XdrTenantContext {
+            [pscustomobject]@{ AuthInfo = [pscustomobject]@{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Get-XdrEndpointConfigurationCustomCollectionRule { @() } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat { @{ parsed = $true } } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { [pscustomobject]@{ ruleId = '33333333-3333-3333-3333-333333333333' } } -ModuleName XDRInternals
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+
+        function global:ConvertFrom-Yaml {
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            @{
+                name       = 'Pester Tag Rule'
+                platform   = 'Windows'
+                scope      = 'Tags'
+                tags       = [System.Collections.Generic.List[object]]@('Servers')
+                table      = 'DeviceScriptEvents'
+                actionType = 'AmsiScriptContent'
+                filters    = @{ operator = 'And'; expressions = @() }
+            }
+        }
+
+        try {
+            $null = New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+        }
+
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Method -eq 'Post' -and $Body -match '"tags":\s*\[\s*"Servers"\s*\]'
+        }
+    }
+
+    It 'rejects tag-scoped custom collection rules without tags before calling the API' {
+        $rulePath = Join-Path $TestDrive 'custom-collection-rule-no-tags.yaml'
+        'name: Pester Missing Tags' | Set-Content -Path $rulePath -Encoding UTF8
+
+        Mock Get-XdrTenantContext {
+            [pscustomobject]@{ AuthInfo = [pscustomobject]@{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Get-XdrEndpointConfigurationCustomCollectionRule { @() } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {} -ModuleName XDRInternals
+
+        function global:ConvertFrom-Yaml {
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            @{
+                name       = 'Pester Missing Tags'
+                platform   = 'Windows'
+                scope      = 'Tags'
+                table      = 'DeviceScriptEvents'
+                actionType = 'AmsiScriptContent'
+                filters    = @{ operator = 'And'; expressions = @() }
+            }
+        }
+
+        try {
+            New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false -ErrorVariable createErrors -ErrorAction SilentlyContinue
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+        }
+
+        ($createErrors.Exception.Message -join "`n") | Should -Match "scope 'Tags' but no 'tags'"
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'exports tags of tag-scoped custom collection rules to YAML' {
+        function global:ConvertTo-Yaml {
+            param($Data)
+
+            $Data | ConvertTo-Json -Depth 10
+        }
+
+        try {
+            $yaml = InModuleScope XDRInternals {
+                ConvertTo-CustomCollectionYaml -Rules @([pscustomobject]@{
+                        ruleName   = 'Tagged Rule'
+                        isEnabled  = $false
+                        platform   = 'Windows'
+                        scope      = 'Tags'
+                        tags       = @('Servers')
+                        table      = 'DeviceScriptEvents'
+                        actionType = 'AmsiScriptContent'
+                        filters    = [pscustomobject]@{ operator = 'And'; expressions = @() }
+                    })
+            }
+        } finally {
+            Remove-Item Function:\ConvertTo-Yaml -ErrorAction SilentlyContinue
+        }
+
+        $yaml | Should -Match '"tags":\s*\[\s*"Servers"\s*\]'
     }
 
     It 'returns updated custom collection rules to the pipeline' {

@@ -31,6 +31,9 @@ function processRequest(request) {
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');
+        if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
+            (method !== map.Method || request.request.url !== map.ApiUri || request.request.postData)) continue;
+
         if (regex.test(url.pathname) || url.pathname.toLowerCase() === mappingPath.toLowerCase()) {
             matchedCmdlet = map.Cmdlet;
             matchedParams = map.Parameters;

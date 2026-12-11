@@ -4,27 +4,45 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
+async function loadPanel(browser) {
+    const folder = join(__dirname, '..', '..', browser);
+    const element = () => ({ style: {}, appendChild() {}, addEventListener() {} });
+    const fetchFile = async file => new Response(readFileSync(join(folder, file)));
+    let onRequestFinished;
+    let requestBody;
+    const context = vm.createContext({
+        URL,
+        URLSearchParams,
+        console,
+        fetch: fetchFile,
+        document: { getElementById: element, createElement: element },
+        chrome: {
+            devtools: { network: { onRequestFinished: {
+                addListener(listener) { onRequestFinished = listener; }
+            } } },
+            runtime: {
+                sendMessage(_message, callback) {
+                    callback(requestBody === undefined ? null : { success: true, body: JSON.stringify(requestBody) });
+                }
+            }
+        }
+    });
+    vm.runInContext(readFileSync(join(folder, 'panel.js'), 'utf8'), context);
+    await new Promise(resolve => setImmediate(resolve));
+
+    return {
+        fetchFile,
+        render(method, url, body) {
+            requestBody = body;
+            onRequestFinished({ request: { method, url } });
+            return vm.runInContext('generatePowerShellCode(capturedRequests.at(-1))', context);
+        }
+    };
+}
+
 for (const browser of ['XDRay', 'XDRay Firefox']) {
     test(`${browser} matches all attack disruption exclusion routes`, async () => {
-        const folder = join(__dirname, '..', '..', browser);
-        const element = () => ({ style: {}, appendChild() {}, addEventListener() {} });
-        const fetchFile = async file => new Response(readFileSync(join(folder, file)));
-        let onRequestFinished;
-        const context = vm.createContext({
-            URL,
-            console,
-            fetch: fetchFile,
-            document: { getElementById: element, createElement: element },
-            chrome: {
-                devtools: { network: { onRequestFinished: {
-                    addListener(listener) { onRequestFinished = listener; }
-                } } },
-                runtime: { sendMessage(_message, callback) { callback(null); } }
-            }
-        });
-        vm.runInContext(readFileSync(join(folder, 'panel.js'), 'utf8'), context);
-        await new Promise(resolve => setImmediate(resolve));
-
+        const { fetchFile, render } = await loadPanel(browser);
         const cmdlet = 'Get-XdrEndpointConfigurationAttackDisruptionExclusion';
         const mappings = (await (await fetchFile('CmdletApiMapping.json')).json())
             .filter(mapping => mapping.Cmdlet === cmdlet);
@@ -37,9 +55,35 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         ]) {
             const url = `https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/${path}`;
             assert.equal(mappings.find(mapping => mapping.ApiUri === url)?.Parameters.Type, `fixed:${type}`);
-            onRequestFinished({ request: { method: 'GET', url } });
-            const code = vm.runInContext('generatePowerShellCode(capturedRequests.at(-1))', context);
+            const code = render('GET', url);
             assert.equal(code, `# ${cmdlet}\n${cmdlet} -Type "${type}"`, path);
         }
+    });
+
+    test(`${browser} preserves the method and URL of saved-function captures`, async () => {
+        const { fetchFile, render } = await loadPanel(browser);
+        const base = 'https://security.microsoft.com/apiproxy';
+        const restored = `${base}/hunting/huntingService/savedFunctions`;
+        const legacy = `${base}/mtp/huntingService/savedFunctions`;
+        const detail = `${base}/mtp/huntingService/functions/defender/savedfunctions/42`;
+        const getter = 'Get-XdrAdvancedHuntingFunction';
+        const creator = 'New-XdrAdvancedHuntingFunction';
+        const mappings = await (await fetchFile('CmdletApiMapping.json')).json();
+        assert.deepEqual(mappings.find(mapping => mapping.ApiUri === restored), {
+            Cmdlet: getter, ApiUri: restored, Method: 'GET', Query: '', Parameters: {}
+        });
+
+        assert.equal(render('GET', restored), `# ${getter}\n${getter}`);
+        for (const [method, url] of [
+            ['POST', restored],
+            ['GET', `${restored}?pageIndex=2&filter=a%2Bb`],
+            ['GET', legacy]
+        ]) {
+            assert.equal(render(method, url), `Invoke-XdrRestMethod -Uri "${url}" -Method "${method}"`);
+        }
+
+        const body = { Name: 'Synthetic', Body: 'print 1' };
+        assert.equal(render('POST', legacy, body), `# ${creator}\n${creator} -KQLQuery "print 1" -Name "Synthetic"`);
+        assert.equal(render('GET', detail), `Invoke-XdrRestMethod -Uri "${detail}" -Method "GET"`);
     });
 }

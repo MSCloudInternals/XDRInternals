@@ -23,7 +23,10 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions",
+    "Method": "GET",
+    "Query": "",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
@@ -572,6 +575,7 @@
   {
     "Cmdlet": "New-XdrAdvancedHuntingFunction",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions",
+    "Method": "POST",
     "Parameters": {
       "Description": "body.Description",
       "FolderPath": "body.Path",

@@ -1,0 +1,222 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+async function loadCapture(browser) {
+    const folder = join(__dirname, '..', '..', browser);
+    const read = file => readFileSync(join(folder, file), 'utf8');
+    const element = () => ({
+        style: {},
+        children: [],
+        appendChild(child) { this.children.push(child); },
+        addEventListener() {}
+    });
+    const list = element();
+    let onBeforeRequest;
+    let onMessage;
+    let onRequestFinished;
+
+    vm.runInNewContext(read('background.js'), {
+        TextDecoder,
+        console: { log() {} },
+        setInterval() {},
+        setTimeout() {},
+        chrome: {
+            webRequest: { onBeforeRequest: {
+                addListener(listener) { onBeforeRequest = listener; }
+            } },
+            runtime: { onMessage: {
+                addListener(listener) { onMessage = listener; }
+            } }
+        }
+    });
+    vm.runInNewContext(read('panel.js'), {
+        URL,
+        URLSearchParams,
+        console,
+        fetch: async file => new Response(read(file)),
+        document: {
+            getElementById: id => id === 'request-list' ? list : element(),
+            createElement: element
+        },
+        chrome: {
+            devtools: { network: { onRequestFinished: {
+                addListener(listener) { onRequestFinished = listener; }
+            } } },
+            runtime: {
+                sendMessage(message, callback) { onMessage(message, {}, callback); }
+            }
+        }
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    return (request, background) => {
+        if (background) onBeforeRequest({ url: request.url, ...background });
+        onRequestFinished({ request });
+        const details = list.children.at(-1).children[1];
+        const urlIndex = details.children.findIndex(child => child.textContent === `# Full URL: ${request.url}`);
+        return details.children[urlIndex - 1].textContent;
+    };
+}
+
+const endpoints = [
+    ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
+    ['Get-XdrEndpointWebContentFilteringPolicy', '/mtp/userRequests/webcategory/policies']
+];
+const transportCheck = String.raw`
+$ErrorActionPreference = 'Stop'
+$captures = ConvertFrom-Json -InputObject $env:XDRAY_REPLAY_TEST_COMMANDS
+. ./XDRInternals/functions/Invoke-XdrRestMethod.ps1
+
+function Update-XdrConnectionSettings {}
+function Invoke-RestMethod {
+    param($Uri, $Method, $ContentType, $WebSession, $Headers, $Body)
+    @{
+        uri = $Uri
+        method = $Method
+        contentType = $ContentType
+        body = $Body
+        bodyBound = $PSBoundParameters.ContainsKey('Body')
+    }
+}
+
+$results = foreach ($capture in $captures) {
+    try {
+        $tokens = $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($capture, [ref]$tokens, [ref]$parseErrors)
+        $statements = $ast.EndBlock.Statements
+        if ($parseErrors.Count -or $statements.Count -ne 1 -or
+            $statements[0].PipelineElements.Count -ne 1) {
+            throw 'Expected a single replay command'
+        }
+        $command = $statements[0].PipelineElements[0]
+        if ($command.GetCommandName() -ne 'Invoke-XdrRestMethod' -or $command.Redirections.Count) {
+            throw 'Unexpected replay command'
+        }
+        $arguments = @{}
+        $elements = $command.CommandElements
+        for ($i = 1; $i -lt $elements.Count; $i += 2) {
+            $parameter = $elements[$i]
+            $value = $elements[$i + 1]
+            if ($parameter -isnot [System.Management.Automation.Language.CommandParameterAst] -or
+                $parameter.ParameterName -notin @('Uri', 'Method', 'ContentType', 'Body') -or
+                $value -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $value.StringConstantType -ne 'SingleQuoted') {
+                throw 'Expected a replay parameter with a single-quoted literal value'
+            }
+            $arguments.Add($parameter.ParameterName, $value.Value)
+        }
+        # Invoke only the known cmdlet, with literal values extracted from the syntax tree.
+        $transport = Invoke-XdrRestMethod @arguments
+        @{ bodyArgument = $arguments.Body; transport = $transport }
+    } catch {
+        @{ error = $_.Exception.Message }
+    }
+}
+ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
+`;
+
+function checkMockTransport(commands) {
+    const ps = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(transportCheck, 'utf16le').toString('base64')], {
+        cwd: join(__dirname, '..', '..'),
+        env: { ...process.env, XDRAY_REPLAY_TEST_COMMANDS: JSON.stringify(commands) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 15000
+    });
+    assert.ifError(ps.error);
+    assert.equal(ps.status, 0, ps.stderr);
+    return JSON.parse(ps.stdout);
+}
+
+const json = '{  "name": "D\'Angelo $tenant ‘one’ ‚two‛ “three”",\r\n "valid": false }\r\n';
+const plain = "D'Angelo's \u2018literal\u2019 \u201aquotes\u201b and $tenant with a backtick `";
+const raw = text => ({ raw: [{ bytes: new TextEncoder().encode(text) }] });
+const formType = 'application/x-www-form-urlencoded; charset=UTF-8';
+const formHeaders = [{ name: 'Content-Type', value: formType }];
+const orderedFields = [
+    { name: 'a', value: 'a+b' },
+    { name: 'b & c', value: "O'Neil $name" },
+    { name: 'a', value: 'a b' },
+    { name: 'empty' }
+];
+const orderedForm = 'a=a%2Bb&b+%26+c=O%27Neil+%24name&a=a+b&empty=';
+const groupedFields = { a: ['a+b', 'a b'], 'b & c': ["O'Neil $name"], empty: [''] };
+const groupedForm = 'a=a%2Bb&a=a+b&b+%26+c=O%27Neil+%24name&empty=';
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    for (const [cmdlet, path] of endpoints) {
+        const url = 'https://security.microsoft.com/apiproxy' + path;
+        const getter = `# ${cmdlet}\n${cmdlet}`;
+        const odataUrl = url + "?$filter=Name%20eq%20'O''Neil'&$select=Name&extra=a%2Bb&extra=";
+        const cached = (method, body) => ({ method, requestBody: raw(body) });
+        const cases = [
+            ['POST', { method: 'POST', url }],
+            ['GET with OData query', { method: 'GET', url: odataUrl }],
+            ['GET with empty query delimiter', { method: 'GET', url: url + '?' }],
+            ['GET with raw HAR JSON', { method: 'GET', url, postData: { text: json, mimeType: 'application/json' } },
+                null, json],
+            ['GET with HAR text and cached body', { method: 'GET', url, postData: { text: plain, mimeType: 'text/plain' } },
+                cached('GET', json), plain, 'text/plain'],
+            ['GET with an explicitly empty HAR body', { method: 'GET', url, postData: { text: '', mimeType: 'text/plain' } },
+                cached('GET', plain), '', 'text/plain'],
+            ['GET with raw background JSON', { method: 'GET', url }, cached('GET', json), json],
+            ['POST with raw background text', { method: 'POST', url: odataUrl }, cached('POST', plain), plain],
+            ['POST with stale GET body', { method: 'POST', url }, cached('GET', plain)],
+            ['POST with raw HAR form', { method: 'POST', url, postData: {
+                text: 'a=%2b%20', params: orderedFields, mimeType: formType
+            } }, null, 'a=%2b%20', formType],
+            ['POST with ordered HAR form fields', { method: 'POST', url, postData: {
+                params: orderedFields, mimeType: formType
+            } }, { method: 'POST', requestBody: { formData: groupedFields } }, orderedForm, formType],
+            ['POST with ordered HAR form fields and no cache', { method: 'POST', url, postData: {
+                params: orderedFields, mimeType: formType
+            } }, null, orderedForm, formType],
+            ['POST with exact raw cached form', { method: 'POST', url, postData: {
+                params: orderedFields, mimeType: formType
+            } }, cached('POST', 'a=%2b%20'), 'a=%2b%20', formType],
+            ['POST with grouped background form values', { method: 'POST', url, headers: formHeaders },
+                { method: 'POST', requestBody: { formData: groupedFields } }, groupedForm, formType],
+            ['POST with raw JSON shaped like grouped form values', { method: 'POST', url },
+                cached('POST', JSON.stringify(groupedFields)), JSON.stringify(groupedFields)],
+            ['POST with empty background body', { method: 'POST', url }, cached('POST', ''), ''],
+            ['POST with literal content type parameter', { method: 'POST', url, postData: {
+                text: plain, mimeType: "text/plain; name='D’Angelo $tenant'"
+            } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
+        ];
+
+        test(`${browser} ${cmdlet}: plain GET uses the named getter`, async () => {
+            const capture = await loadCapture(browser);
+            assert.equal(capture({ method: 'GET', url }, { method: 'GET' }), getter);
+            assert.equal(capture({ method: 'GET', url }, cached('POST', json)), getter);
+        });
+
+        test(`${browser} ${cmdlet}: generic replay through mocked PowerShell transport`, async t => {
+            const commands = [];
+            for (const [, request, background] of cases) {
+                commands.push((await loadCapture(browser))(request, background));
+            }
+            const results = checkMockTransport(commands);
+            assert.equal(results.length, cases.length);
+            for (const [index, [label, request, , body = null, contentType = 'application/json']] of cases.entries()) {
+                await t.test(label, () => {
+                    assert.deepEqual(results[index], {
+                        bodyArgument: body,
+                        transport: {
+                            uri: request.url,
+                            method: request.method,
+                            contentType,
+                            // Invoke-XdrRestMethod currently omits falsey bodies at the transport boundary.
+                            body: body || null,
+                            bodyBound: Boolean(body)
+                        }
+                    });
+                });
+            }
+        });
+    }
+}

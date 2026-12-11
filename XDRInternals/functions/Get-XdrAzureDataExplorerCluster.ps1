@@ -157,7 +157,7 @@
             if ($SubscriptionId) {
                 $subscriptions = foreach ($currentSubscriptionId in $SubscriptionId) {
                     try {
-                        $subscriptionMetadata = Invoke-XdrAzureResourceManagerRequest -Path "/subscriptions/$currentSubscriptionId?api-version=2022-12-01" -Token $token -TimeoutSec $RequestTimeout
+                        $subscriptionMetadata = Invoke-XdrAzureResourceManagerRequest -Path "/subscriptions/${currentSubscriptionId}?api-version=2022-12-01" -Token $token -TimeoutSec $RequestTimeout
                         [pscustomobject]@{
                             subscriptionId = $currentSubscriptionId
                             displayName    = $subscriptionMetadata.displayName

@@ -700,7 +700,27 @@ function Invoke-XdrPhoneSignInSubmitApprovedSession {
 
     $postUri = Resolve-XdrAuthAbsoluteUri -Uri $AuthState.urlPost
     $submitResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $postUri -Method Post -Session $Session -Body $body -ContentType 'application/x-www-form-urlencoded'
-    return Resolve-XdrAuthenticationResponse -Response $submitResponse -Session $Session
+    return Resolve-XdrAuthenticationResponse -Response $submitResponse -Session $Session -RejectErrors
+}
+
+function Complete-XdrPhoneSignInAuthentication {
+    param($Outcome, [uri]$AuthorizationUri, [Microsoft.PowerShell.Commands.WebRequestSession]$Session)
+
+    $state = $Outcome.AuthState
+    Assert-XdrAuthenticationStateHasNoError -AuthState $state
+    if ($state.pgid -ceq 'CmsiInterrupt') {
+        $confirmation = Invoke-XdrEntraApplicationConfirmation -AuthState $state -AuthorizationUri $AuthorizationUri `
+            -ExpectedClientId '80ccca67-54bd-44ab-8625-4b79c4dc7775' -Session $Session
+        if ($confirmation.AuthState.pgid -ceq 'CmsiInterrupt') {
+            throw 'Entra repeated the application confirmation prompt.'
+        }
+    }
+
+    $cookie = Get-XdrBestEstsCookieValue -Session $Session
+    if (-not $cookie) {
+        throw 'Phone sign-in completed, but no ESTSAUTH cookie was captured.'
+    }
+    return $cookie
 }
 
 function Invoke-XdrPhoneSignInAuthentication {
@@ -769,16 +789,7 @@ function Invoke-XdrPhoneSignInAuthentication {
     if (Test-XdrPhoneSignInSasReady -AuthState $authState) {
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         $sasOutcome = Invoke-XdrPhoneSignInSasAuthentication -Username $Username -AuthState $authState -Session $session -Deadline $deadline
-        $currentCookie = Get-XdrBestEstsCookieValue -Session $session
-        if ($currentCookie) {
-            return $currentCookie
-        }
-
-        if ($sasOutcome.Outcome.AuthState -and $sasOutcome.Outcome.AuthState.sErrorCode) {
-            throw "Phone sign-in failed with error $($sasOutcome.Outcome.AuthState.sErrorCode): $($sasOutcome.Outcome.AuthState.sErrTxt)"
-        }
-
-        throw 'Phone sign-in completed, but no ESTSAUTH cookie was captured.'
+        return Complete-XdrPhoneSignInAuthentication -Outcome $sasOutcome.Outcome -AuthorizationUri $authorizeUri -Session $session
     }
 
     try {
@@ -821,16 +832,7 @@ function Invoke-XdrPhoneSignInAuthentication {
             -SessionIdentifier $challenge.SessionIdentifier `
             -DisplayCode $displayCode
 
-        $currentCookie = Get-XdrBestEstsCookieValue -Session $session
-        if ($currentCookie) {
-            return $currentCookie
-        }
-
-        if ($submitResult.AuthState -and $submitResult.AuthState.sErrorCode) {
-            throw "Phone sign-in login submission failed with error $($submitResult.AuthState.sErrorCode): $($submitResult.AuthState.sErrTxt)"
-        }
-
-        throw 'Phone sign-in completed and approved, but no ESTSAUTH cookie was captured.'
+        return Complete-XdrPhoneSignInAuthentication -Outcome $submitResult -AuthorizationUri $authorizeUri -Session $session
     }
 
     # --- Fallback: fido/get bootstrap → SAS BeginAuth/EndAuth flow ---
@@ -841,16 +843,7 @@ function Invoke-XdrPhoneSignInAuthentication {
 
     if (Test-XdrPhoneSignInSasReady -AuthState $fidoBootstrap.AuthState) {
         $sasOutcome = Invoke-XdrPhoneSignInSasAuthentication -Username $Username -AuthState $fidoBootstrap.AuthState -Session $session -Deadline $deadline -BootstrapNumberCode $numberCode
-        $currentCookie = Get-XdrBestEstsCookieValue -Session $session
-        if ($currentCookie) {
-            return $currentCookie
-        }
-
-        if ($sasOutcome.Outcome.AuthState -and $sasOutcome.Outcome.AuthState.sErrorCode) {
-            throw "Phone sign-in failed with error $($sasOutcome.Outcome.AuthState.sErrorCode): $($sasOutcome.Outcome.AuthState.sErrTxt)"
-        }
-
-        throw 'Phone sign-in completed, but no ESTSAUTH cookie was captured.'
+        return Complete-XdrPhoneSignInAuthentication -Outcome $sasOutcome.Outcome -AuthorizationUri $authorizeUri -Session $session
     }
 
     $resumeHeaders = Get-XdrPhoneSignInBrowserHeaderSet `
@@ -867,16 +860,7 @@ function Invoke-XdrPhoneSignInAuthentication {
 
     if (Test-XdrPhoneSignInSasReady -AuthState $currentAuthState) {
         $sasOutcome = Invoke-XdrPhoneSignInSasAuthentication -Username $Username -AuthState $currentAuthState -Session $session -Deadline $deadline -BootstrapNumberCode $numberCode
-        $currentCookie = Get-XdrBestEstsCookieValue -Session $session
-        if ($currentCookie) {
-            return $currentCookie
-        }
-
-        if ($sasOutcome.Outcome.AuthState -and $sasOutcome.Outcome.AuthState.sErrorCode) {
-            throw "Phone sign-in failed with error $($sasOutcome.Outcome.AuthState.sErrorCode): $($sasOutcome.Outcome.AuthState.sErrTxt)"
-        }
-
-        throw 'Phone sign-in completed, but no ESTSAUTH cookie was captured.'
+        return Complete-XdrPhoneSignInAuthentication -Outcome $sasOutcome.Outcome -AuthorizationUri $authorizeUri -Session $session
     }
 
     if (Test-XdrPhoneSignInNativeBridgeFlow -AuthState $fidoBootstrap.AuthState) {

@@ -152,9 +152,12 @@
                             throw "No custom collection rule found with ruleId '$RuleId'. Use New-XdrEndpointConfigurationCustomCollectionRule to create a new rule."
                         }
 
-                        $tags = $existingRule.tags
-                        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
-                            $tags = $rule.tags
+                        $tags = $null
+                        if ($rule.scope -ne 'Organization') {
+                            $tags = $existingRule.tags
+                            if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+                                $tags = $rule.tags
+                            }
                         }
                         if ($rule.scope -eq 'Tags' -and ($null -eq $tags -or @($tags).Count -eq 0)) {
                             throw "Rule '$($rule.name)' has scope 'Tags' but no 'tags' property. Add the device tags the rule applies to, or set scope to 'Organization'."

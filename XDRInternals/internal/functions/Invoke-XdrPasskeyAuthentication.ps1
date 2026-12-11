@@ -195,6 +195,170 @@ function Get-XdrKeyVaultAccessToken {
 # Legacy field aliases accepted:  userName -> username,  rpId -> relyingParty,
 #   methodId -> credentialId,  keyValue -> privateKey,  counter -> signCount
 
+function Assert-XdrPasskeyEntraUri {
+    param($Uri)
+
+    $parsed = $null
+    if (-not [uri]::TryCreate([string]$Uri, [UriKind]::Absolute, [ref]$parsed) -or
+        $parsed.Scheme -cne 'https' -or $parsed.Port -ne 443 -or $parsed.UserInfo -or
+        $parsed.Host -notin @('login.microsoftonline.com', 'login.microsoft.com', 'login.windows.net')) {
+        throw 'Untrusted Entra passkey request URL.'
+    }
+    return $parsed
+}
+
+function Invoke-XdrPasskeyLoginRequest {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)]$Session,
+        [ValidateSet('Get', 'Post')][string]$Method = 'Get',
+        [System.Collections.IDictionary]$Body,
+        [switch]$AllowNoSession,
+        [uri]$NativeCallback
+    )
+
+    $current = Assert-XdrPasskeyEntraUri $Uri
+    for ($redirects = 0; $redirects -le 10; $redirects++) {
+        $request = @{
+            Uri = $current.AbsoluteUri
+            Method = $Method
+            WebSession = $Session
+            MaximumRedirection = 0
+            SkipHttpErrorCheck = $true
+            UseBasicParsing = $true
+            Verbose = $false
+            Debug = $false
+        }
+        if ($null -ne $Body) { $request.Body = $Body }
+        $transportErrors = @()
+        try {
+            # PowerShell emits a nonterminating error alongside the response when redirects are disabled.
+            $responses = @(Invoke-WebRequest @request -ErrorAction SilentlyContinue -ErrorVariable transportErrors)
+            if ($responses.Count -ne 1 -or $null -eq $responses[0]) { throw 'Missing or ambiguous response.' }
+            $response = $responses[0]
+            $status = $response.StatusCode
+            if (($status -isnot [int] -and $status -isnot [System.Net.HttpStatusCode]) -or
+                [int]$status -lt 200 -or [int]$status -ge 400) {
+                throw 'Unsuccessful response.'
+            }
+            foreach ($record in $transportErrors) {
+                if ($record.FullyQualifiedErrorId -cne 'MaximumRedirectExceeded,Microsoft.PowerShell.Commands.InvokeWebRequestCommand' -or
+                    $status -notin @(301, 302, 303, 307, 308)) { throw 'Unexpected transport error.' }
+            }
+        } catch {
+            $Error.Remove($_)
+            throw 'Entra passkey request failed; details suppressed.'
+        } finally {
+            foreach ($record in $transportErrors) { $Error.Remove($record) }
+        }
+
+        if ([int]$status -lt 300) {
+            return @{State = (Read-XdrPasskeyAssertionResponse -Response $response -AllowNoSession:$AllowNoSession); Completed = $false}
+        }
+        if ($status -notin @(301, 302, 303, 307, 308)) { throw 'Unexpected Entra passkey redirect status.' }
+        if ($status -in @(307, 308) -and $Method -eq 'Post') { throw 'Entra passkey request refused a POST-preserving redirect.' }
+        if ($redirects -eq 10) { throw 'Entra passkey request exceeded the redirect limit.' }
+
+        $locations = @($response.Headers.Location)
+        if ($locations.Count -ne 1 -or ($locations[0] -isnot [string] -and $locations[0] -isnot [uri]) -or
+            [string]::IsNullOrWhiteSpace([string]$locations[0])) {
+            throw 'Invalid Entra passkey redirect.'
+        }
+        try {
+            $next = [uri]::new($current, [string]$locations[0])
+        } catch {
+            $Error.Remove($_)
+            throw 'Invalid Entra passkey redirect.'
+        }
+
+        # A successful native callback is terminal. It is never sent as a web request.
+        if ($NativeCallback -and $current.Host -eq 'login.microsoftonline.com' -and
+            $next.GetLeftPart([UriPartial]::Path) -ceq $NativeCallback.AbsoluteUri) {
+            $query = [System.Web.HttpUtility]::ParseQueryString($next.Query)
+            $codes = @($query.GetValues('code'))
+            if ($next.UserInfo -or $next.Fragment -or $codes.Count -ne 1 -or [string]::IsNullOrWhiteSpace($codes[0]) -or
+                @($query.AllKeys | Where-Object { $_ -like 'error*' }).Count -gt 0) {
+                throw 'Invalid Entra passkey completion callback.'
+            }
+            return @{State = @{}; Completed = $true}
+        }
+
+        $current = Assert-XdrPasskeyEntraUri $next.AbsoluteUri
+        $Method = 'Get'
+        $Body = $null
+    }
+}
+
+function Assert-XdrPasskeyApplicationClient {
+    param([System.Collections.IDictionary]$Page, [uri]$AuthorizationUri, [guid]$ExpectedClientId)
+
+    $query = [System.Web.HttpUtility]::ParseQueryString($AuthorizationUri.Query)
+    $clients = @($query.GetValues('client_id'))
+    $client = [guid]::Empty
+    if ($clients.Count -ne 1 -or -not [guid]::TryParse($clients[0], [ref]$client) -or $client -ne $ExpectedClientId) {
+        throw 'Application confirmation requires the expected Entra public client.'
+    }
+    foreach ($name in 'appId', 'clientId', 'client_id', 'applicationId', 'sClientId') {
+        if (-not $Page.Contains($name)) { continue }
+        $value = $Page[$name]
+        if ($value -isnot [string] -or -not [guid]::TryParse($value, [ref]$client) -or $client -ne $ExpectedClientId) {
+            throw 'Application confirmation returned a conflicting or invalid client identifier.'
+        }
+    }
+}
+
+function Read-XdrPasskeyAssertionResponse {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param($Response, [switch]$AllowNoSession)
+    if ($null -eq $Response -or $Response.Content -isnot [string]) { throw 'Entra login returned an invalid response.' }
+    $content = $Response.Content
+    if ($content.Length -gt 2097152) { throw 'Entra login returned an oversized response.' }
+    $json = Get-XdrEntraConfigurationJson -Content $content
+    $document = $null
+    try {
+        $document = [System.Text.Json.JsonDocument]::Parse($json)
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            throw 'Invalid Entra configuration object.'
+        }
+        $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($property in $document.RootElement.EnumerateObject()) {
+            if (-not $names.Add($property.Name)) { throw 'Ambiguous Entra configuration fields.' }
+        }
+        $decoded = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
+    } catch {
+        $Error.Remove($_)
+        throw 'Entra login returned malformed configuration JSON or ambiguous configuration fields.'
+    } finally {
+        if ($null -ne $document) { $document.Dispose() }
+    }
+    $state = @{}
+    foreach ($name in $decoded.Keys) { $state[$name] = $decoded[$name] }
+    if ($state.Contains('pgid') -and ($state.pgid -isnot [string] -or [string]::IsNullOrWhiteSpace($state.pgid))) {
+        throw 'Entra login returned an invalid page identifier.'
+    }
+    # A signed-out start may still offer the requested user's FIDO challenge.
+    $noSession = $AllowNoSession -and $state.pgid -ceq 'ConvergedSignIn' -and [string]$state.sErrorCode -ceq '50058' -and
+        $state.oGetCredTypeResult.Credentials.HasFido -eq $true -and
+        -not [string]::IsNullOrWhiteSpace($state.sFidoChallenge) -and
+        -not [string]::IsNullOrWhiteSpace($state.sFT) -and -not [string]::IsNullOrWhiteSpace($state.sCtx)
+    foreach ($name in 'sErrorCode', 'errorCode', 'error', 'sErrTxt', 'strServiceExceptionMessage') {
+        if ($name -eq 'sErrorCode' -and $noSession) { continue }
+        $value = $state[$name]
+        if ($null -eq $value -or ($value -is [string] -and $value.Length -eq 0)) { continue }
+        if ($name -in 'sErrorCode', 'errorCode', 'error' -and
+            (($value -is [int] -or $value -is [long]) -and $value -eq 0)) { continue }
+        if ($name -in 'sErrorCode', 'errorCode', 'error' -and ($value -is [string] -or $value -is [long] -or $value -is [int]) -and
+            [string]$value -cmatch '\A(?:AADSTS)?([0-9]{5,8})\z') {
+            throw "Entra login was denied ($($Matches[1])); details suppressed."
+        }
+        throw 'Entra login was denied; details suppressed.'
+    }
+    return $state
+}
+
 function Invoke-XdrPasskeyAuthentication {
     <#
     .SYNOPSIS
@@ -262,13 +426,13 @@ function Invoke-XdrPasskeyAuthentication {
 
     #region Load credential file
     if (-not (Test-Path $KeyFilePath)) {
-        throw "Credential file not found: $KeyFilePath"
+        throw 'Passkey credential file not found.'
     }
-    Write-Verbose "Loading credential file: $KeyFilePath"
     try {
-        $keyData = Get-Content $KeyFilePath -Raw | ConvertFrom-Json
+        $keyData = Get-Content -LiteralPath $KeyFilePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        throw "Invalid JSON in credential file '$KeyFilePath': $($_.Exception.Message)"
+        $Error.Remove($_)
+        throw 'Could not read the passkey credential file; details suppressed.'
     }
 
     $targetUser = if ($null -ne $keyData.username) { $keyData.username } else { $keyData.userName }
@@ -289,8 +453,6 @@ function Invoke-XdrPasskeyAuthentication {
     if (-not $credentialId) { throw "Credential file is missing 'credentialId' field" }
     $credentialId = ($credentialId.TrimEnd('=') -replace '\+', '-' -replace '/', '_') | ForEach-Object { ConvertFrom-XdrUuidToBase64Url $_ }
 
-    Write-Verbose "User: $targetUser | RP ID: $rpId | Origin: $origin"
-    Write-Verbose "Credential ID: $($credentialId.Substring(0, [Math]::Min(20, $credentialId.Length)))..."
     #endregion
 
     #region Determine signing mode and prepare credentials
@@ -305,7 +467,7 @@ function Invoke-XdrPasskeyAuthentication {
     $signCount = [int]$signCount
 
     if ($useKeyVault) {
-        Write-Verbose "Key Vault passkey detected (vault: $($keyData.keyVault.vaultName), key: $($keyData.keyVault.keyName))"
+        Write-Verbose 'Key Vault passkey detected'
         $kvInfo = @{
             vaultName = $keyData.keyVault.vaultName
             keyName   = $keyData.keyVault.keyName
@@ -321,15 +483,18 @@ function Invoke-XdrPasskeyAuthentication {
         try {
             $privateKeyPem = ConvertTo-XdrPEMPrivateKey -PrivateKey $privateKeySource
         } catch {
-            throw "Failed to parse private key from credential file: $($_.Exception.Message)"
+            $Error.Remove($_)
+            throw 'Could not parse the passkey private key; details suppressed.'
         }
     }
     #endregion
 
     #region Establish session and initiate FIDO2 authentication flow
+    $expectedClientId = [guid]'04b07795-8ddb-461a-bbee-02f9e1bf7b46'
+    $callback = 'msauth.com.msauth.unsignedapp://auth'
     $authUrl = "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize" +
                "?response_type=code" +
-               "&redirect_uri=msauth.com.msauth.unsignedapp://auth" +
+               "&redirect_uri=$callback" +
                "&scope=https://graph.microsoft.com/.default" +
                "&client_id=04b07795-8ddb-461a-bbee-02f9e1bf7b46" +
                "&sso_reload=true" +
@@ -338,18 +503,14 @@ function Invoke-XdrPasskeyAuthentication {
     $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
     $session.UserAgent = $UserAgent
 
-    Write-Verbose "Initiating authentication flow for $targetUser..."
-    $initialResponse = Invoke-WebRequest -UseBasicParsing -Uri $authUrl -Method Get -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
-
-    if (-not ($initialResponse.Content -match '{(.*)}')) {
-        throw "Unexpected response from Entra ID authentication endpoint. The auth URL may have changed or the account is not configured for FIDO2."
+    Write-Verbose 'Initiating Entra authentication flow'
+    $sessionInfo = (Invoke-XdrPasskeyLoginRequest -Uri $authUrl -Session $session -AllowNoSession).State
+    if ($sessionInfo.pgid -and $sessionInfo.pgid -cne 'ConvergedSignIn') {
+        throw 'Entra login start requires an unsupported interaction.'
     }
-    $sessionInfo = $Matches[0] | ConvertFrom-Json
-
-    if (-not $sessionInfo.oGetCredTypeResult.Credentials.HasFido -or -not $sessionInfo.sFidoChallenge) {
-        $hasFido = $sessionInfo.oGetCredTypeResult.Credentials.HasFido
-        $hasChallenge = [bool]$sessionInfo.sFidoChallenge
-        throw "Passkey authentication not available for '$targetUser'. HasFido: $hasFido, Challenge present: $hasChallenge. Verify the account has a passkey registered."
+    if ($sessionInfo.oGetCredTypeResult.Credentials.HasFido -ne $true -or
+        $sessionInfo.sFidoChallenge -isnot [string] -or [string]::IsNullOrWhiteSpace($sessionInfo.sFidoChallenge)) {
+        throw 'Entra login did not offer a FIDO2 challenge.'
     }
 
     $serverChallenge = [System.Text.Encoding]::ASCII.GetBytes($sessionInfo.sFidoChallenge)
@@ -376,7 +537,8 @@ function Invoke-XdrPasskeyAuthentication {
     try {
         $crypto = New-XdrPasskeySignature @cryptoParams
     } catch {
-        throw "Passkey assertion generation failed: $($_.Exception.Message)"
+        $Error.Remove($_)
+        throw 'Passkey assertion generation failed; details suppressed.'
     }
 
     $fidoPayload = [ordered]@{
@@ -408,18 +570,16 @@ function Invoke-XdrPasskeyAuthentication {
         username          = $targetUser
         loginCanary       = $sessionInfo.canary
     }
-    try {
-        $respVerify = Invoke-WebRequest -UseBasicParsing -Uri $verifyUrl -Method Post -Body $bodyVerify -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
-        if ($respVerify.StatusCode -ge 400) {
-            throw "Pre-verification failed with HTTP $($respVerify.StatusCode)"
+    $responseInfo = (Invoke-XdrPasskeyLoginRequest -Uri $verifyUrl -Method Post -Body $bodyVerify -Session $session).State
+    # The FIDO endpoint can label a ready-to-submit assertion as ConvergedSignIn.
+    # Only this pre-verification stage accepts that page with complete assertion inputs.
+    if ($responseInfo.pgid -and $responseInfo.pgid -cne 'ConvergedSignIn') {
+        throw 'Entra passkey pre-verification requires an unsupported interaction.'
+    }
+    foreach ($name in 'sCrossDomainCanary', 'sessionId', 'sCtx', 'canary', 'sFT') {
+        if ($responseInfo[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($responseInfo[$name])) {
+            throw 'Entra passkey pre-verification returned incomplete or invalid assertion inputs.'
         }
-        if (-not ($respVerify.Content -match '{(.*)}')) {
-            throw "Unexpected response format from pre-verification endpoint"
-        }
-        $responseInfo = $Matches[0] | ConvertFrom-Json
-        Write-Verbose "Pre-verification completed"
-    } catch {
-        throw "Pre-verification request failed: $($_.Exception.Message)"
     }
     #endregion
 
@@ -436,109 +596,83 @@ function Invoke-XdrPasskeyAuthentication {
         flowToken    = $responseInfo.sFT
     }
 
-    Write-Verbose "Submitting passkey assertion..."
-    $null = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
-
+    Write-Verbose 'Submitting passkey assertion'
+    $result = Invoke-XdrPasskeyLoginRequest -Uri $loginUri -Method Post -Body $payload -Session $session -NativeCallback $callback
+    $page = $result.State
+    # The assertion response can request KMSI or app confirmation. A sign-in restart stops here.
+    if ($page.pgid -and $page.pgid -cnotin @('KmsiInterrupt', 'CmsiInterrupt')) {
+        throw 'Entra assertion requires an unsupported pending interaction.'
+    }
     if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
 
-    # SSO reload
-    $loginUri = "https://login.microsoftonline.com/common/login?sso_reload=true"
-    $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
-
-    Write-Verbose "Submitting SSO reload..."
-    $respFinalize = Invoke-WebRequest -UseBasicParsing -Uri $loginUri -Method Post -Body $payload -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
-
-    if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+    if (-not $result.Completed -and -not $page.pgid) {
+        # Reload follows an assertion response without an error or pending interaction.
+        $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
+        Write-Verbose 'Submitting SSO reload'
+        $page = (Invoke-XdrPasskeyLoginRequest -Uri "${loginUri}?sso_reload=true" -Method Post -Body $payload -Session $session -NativeCallback $callback).State
+        if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+    }
     #endregion
 
-    #region Handle interrupt pages (CmsiInterrupt, KmsiInterrupt, ConvergedSignIn)
-    $debug = $null
-    if ($respFinalize.Content -match '{(.*)}') {
-        try { $debug = $Matches[0] | ConvertFrom-Json } catch { $debug = $null }
-    }
-
-    $interruptHandlers = @{
-        "CmsiInterrupt" = @{
-            Uri    = "https://login.microsoftonline.com/appverify"
-            Method = "Post"
-            Body   = { @{
-                ContinueAuth    = "true"
-                i19             = Get-Random -Minimum 1000 -Maximum 9999
-                canary          = $debug.canary
-                iscsrfspeedbump = "false"
-                flowToken       = $debug.sFT
-                hpgrequestid    = $debug.correlationId
-                ctx             = $debug.sCtx
-            } }
-        }
-        "KmsiInterrupt" = @{
-            Uri    = "https://login.microsoftonline.com/kmsi"
-            Method = "Post"
-            Body   = { @{
-                LoginOptions = 1
-                type         = 28
-                ctx          = $debug.sCtx
-                hpgrequestid = $debug.correlationId
-                flowToken    = $debug.sFT
-                canary       = $debug.canary
-                i19          = 4130
-            } }
-        }
-        "ConvergedSignIn" = @{
-            Uri    = { $sessionId = if ($null -ne $debug.arrSessions -and $null -ne $debug.arrSessions[0].id) { $debug.arrSessions[0].id } else { $debug.sessionId }; "$($debug.urlLogin)&sessionid=$sessionId" }
-            Method = "Get"
-        }
-    }
-
-    $loopCount = 0
+    #region Handle Entra continuation pages
     $lastPageId = $null
-    $authFailed = $false
-
-    while ($debug -and $debug.pgid -in $interruptHandlers.Keys) {
-        $currentPageId = $debug.pgid
-        if ($currentPageId -eq $lastPageId -or ++$loopCount -gt 10) {
-            $authFailed = $true
-            Write-Verbose "Stuck in interrupt loop (lastPageId: $lastPageId, currentPageId: $currentPageId, loopCount: $loopCount)"
-            break
+    $applicationConfirmed = $false
+    for ($interrupts = 0; $page.pgid; $interrupts++) {
+        if ($page.pgid -ceq 'CmsiInterrupt') {
+            if ($applicationConfirmed) { throw 'Application confirmation was already submitted.' }
+            Assert-XdrPasskeyApplicationClient -Page $page -AuthorizationUri $authUrl -ExpectedClientId $expectedClientId
         }
-        $lastPageId = $currentPageId
-        $handler = $interruptHandlers[$currentPageId]
-        Write-Verbose "Handling interrupt: $currentPageId"
-
-        $reqParams = @{
-            Uri                = if ($handler.Uri -is [scriptblock]) { & $handler.Uri } else { $handler.Uri }
-            Method             = $handler.Method
-            WebSession         = $session
-            UseBasicParsing    = $true
-            SkipHttpErrorCheck = $true
-            MaximumRedirection = 10
-            Verbose            = $false
-        }
-        if ($handler.Body) { $reqParams.Body = & $handler.Body }
-
-        $respFinalize = Invoke-WebRequest @reqParams
-        Start-Sleep -Milliseconds 300
-
-        $debug = $null
-        if ($respFinalize.Content -match '{(.*)}') {
-            try {
-                $debug = $Matches[0] | ConvertFrom-Json
-                if (-not $debug.pgid) { break }  # No page ID means interrupts are done
-            } catch {
-                break
+        if ($interrupts -ge 10 -or $page.pgid -ceq $lastPageId) { throw 'Entra passkey continuation did not complete.' }
+        $lastPageId = $page.pgid
+        $method = 'Get'
+        $body = $null
+        switch -CaseSensitive ($page.pgid) {
+            { $_ -cin @('CmsiInterrupt', 'KmsiInterrupt') } {
+                foreach ($name in 'canary', 'sFT', 'correlationId', 'sCtx') {
+                    if ($page[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($page[$name])) {
+                        throw 'Entra passkey continuation state is missing or malformed.'
+                    }
+                }
+                $method = 'Post'
+                $body = @{canary=$page.canary; flowToken=$page.sFT; hpgrequestid=$page.correlationId; ctx=$page.sCtx}
+                if ($page.pgid -ceq 'CmsiInterrupt') {
+                    $uri = 'https://login.microsoftonline.com/appverify'
+                    $body.ContinueAuth = 'true'
+                    $body.iscsrfspeedbump = 'false'
+                    $body.i19 = Get-Random -Minimum 1000 -Maximum 9999
+                    $applicationConfirmed = $true
+                } else {
+                    $uri = 'https://login.microsoftonline.com/kmsi'
+                    $body.LoginOptions = 1
+                    $body.type = 28
+                    $body.i19 = 4130
+                }
             }
-        } else {
-            break
+            'ConvergedSignIn' {
+                $sessionId = if ($page.arrSessions -and $page.arrSessions[0].id) { $page.arrSessions[0].id } else { $page.sessionId }
+                if ($page.urlLogin -isnot [string] -or [string]::IsNullOrWhiteSpace($page.urlLogin) -or
+                    $sessionId -isnot [string] -or [string]::IsNullOrWhiteSpace($sessionId)) {
+                    throw 'Entra session continuation state is missing or malformed.'
+                }
+                try {
+                    $target = [uri]::new([uri]'https://login.microsoftonline.com/', $page.urlLogin)
+                } catch {
+                    $Error.Remove($_)
+                    throw 'Invalid Entra session continuation URL.'
+                }
+                $null = Assert-XdrPasskeyEntraUri $target.AbsoluteUri
+                if ($target.Host -ne 'login.microsoftonline.com' -or $target.Fragment) { throw 'Untrusted Entra session continuation URL.' }
+                $builder = [UriBuilder]::new($target)
+                $query = [System.Web.HttpUtility]::ParseQueryString($builder.Query)
+                $query.Set('sessionid', $sessionId)
+                $builder.Query = $query.ToString()
+                $uri = $builder.Uri.AbsoluteUri
+            }
+            default { throw 'Entra login requires an unsupported pending interaction.' }
         }
-    }
-
-    if ($authFailed) {
-        $hint = if ($useKeyVault) {
-            "Key Vault signature validation failed. Verify Key Vault permissions (Crypto User / Sign), key name, and vault name."
-        } else {
-            "Passkey signature validation failed. Verify the credential ID and private key in the credential file."
-        }
-        throw "Authentication failed during passkey validation. $hint"
+        Write-Verbose "Handling interrupt: $($page.pgid)"
+        $page = (Invoke-XdrPasskeyLoginRequest -Uri $uri -Method $method -Body $body -Session $session -NativeCallback $callback).State
+        Start-Sleep -Milliseconds 300
     }
     #endregion
 
@@ -560,7 +694,10 @@ function Invoke-XdrPasskeyAuthentication {
         $allCookies | Where-Object Name -EQ "ESTSAUTHLIGHT"
     ) | Where-Object { $_ } | Sort-Object { $_.Value.Length } -Descending | Select-Object -First 1
 
-    Write-Verbose "Obtained $($bestCookie.Name) cookie (length: $($bestCookie.Value.Length))"
+    if (-not $bestCookie -or [string]::IsNullOrWhiteSpace($bestCookie.Value)) {
+        throw 'Entra login completed without a supported authentication cookie.'
+    }
+    Write-Verbose 'Obtained an Entra authentication cookie'
     return $bestCookie.Value
     #endregion
 }

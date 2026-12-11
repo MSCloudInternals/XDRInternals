@@ -23,6 +23,7 @@ chrome.devtools.network.onRequestFinished.addListener(request => {
 function processRequest(request) {
     const url = new URL(request.request.url);
     const method = request.request.method;
+    const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
     const path = url.pathname + url.search;
 
     // Extract headers
@@ -38,12 +39,21 @@ function processRequest(request) {
     let matchedParams = null;
 
     for (const map of cmdletMapping) {
+        if (map.Method && map.Method !== method) continue;
+
+        if (map.Query !== undefined) {
+            const requestQuery = new URLSearchParams(url.search);
+            const mappingQuery = new URLSearchParams(map.Query);
+            requestQuery.sort();
+            mappingQuery.sort();
+            if (requestQuery.toString() !== mappingQuery.toString()) continue;
+        }
+
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');
 
-        if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
-            (method !== map.Method || request.request.url !== map.ApiUri || request.request.postData)) continue;
+        if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' && request.request.url !== map.ApiUri) continue;
 
         if (regex.test(url.pathname)) {
             matchedCmdlet = map.Cmdlet;
@@ -63,21 +73,27 @@ function processRequest(request) {
     chrome.runtime.sendMessage(
         { type: 'GET_REQUEST_BODY', url: request.request.url },
         (response) => {
+            const backgroundBody = response?.success ? response.body : null;
             let body = null;
 
-            if (response && response.success && response.body) {
+            if (backgroundBody) {
                 try {
-                    body = JSON.parse(response.body);
+                    body = JSON.parse(backgroundBody);
                 } catch (e) {
-                    body = response.body;
+                    body = backgroundBody;
                 }
             }
+
+            const schemaBody = schemaRequest ? request.request.postData?.text || backgroundBody : null;
+            const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
+                (request.request.postData || schemaBody != null);
 
             const requestData = {
                 method: method,
                 url: request.request.url,
                 headers: headers,
-                cmdlet: matchedCmdlet || 'Invoke-XdrRestMethod',
+                cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
+                schemaBody,
                 parameters: matchedParams,
                 body: body,
                 timestamp: new Date().toISOString()
@@ -240,6 +256,11 @@ function generatePowerShellCode(data) {
     }
 
     // Only use Invoke-XdrRestMethod when no native cmdlet is found
+    if (data.schemaBody != null) {
+        const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)} -Body ${quote(data.schemaBody)}`;
+    }
+
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;
 
     if (data.body) {

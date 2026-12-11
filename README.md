@@ -107,6 +107,8 @@ Get-XdrTenantContext -Force
 | Get-XdrEndpointDeviceVendor                                     | Retrieves all device vendors from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceWindowsReleaseVersion                      | Retrieves all Windows release versions from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointLicenseReport                                    | Retrieves license usage report for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |
+| Get-XdrEndpointWebContentFilteringPolicy                        | Retrieves Defender for Endpoint web content filtering policies. |
 | Get-XdrExposureManagementRecommendations                        | Retrieves recommendations from Exposure Management. |
 | Get-XdrIdentityAlertThreshold                                   | Retrieves alert threshold configuration for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationDirectoryServiceAccount             | Retrieves directory service accounts for Microsoft Defender for Identity. |

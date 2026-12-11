@@ -125,6 +125,8 @@
         "Get-XdrEndpointDeviceVendor",
         "Get-XdrEndpointDeviceWindowsReleaseVersion",
         "Get-XdrEndpointLicenseReport",
+        "Get-XdrEndpointOnboardingStatus",
+        "Get-XdrEndpointWebContentFilteringPolicy",
         "Get-XdrExposureManagementRecommendations",
         "Get-XdrIdentityAlertThreshold",
         "Get-XdrIdentityConfigurationDirectoryServiceAccount",

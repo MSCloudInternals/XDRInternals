@@ -55,18 +55,43 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 
         const background = {
             success: true,
+            method: 'GET',
             body: '{"fixture":"$name","apostrophe":"it\'s"}'
         };
         assert.equal(render({ method: 'GET', url: schemaUrl }, background),
             `Invoke-XdrRestMethod -Uri '${schemaUrl}' -Method 'GET' -Body '{"fixture":"$name","apostrophe":"it''s"}'`);
 
+        const stalePost = { ...background, method: 'POST' };
+        assert.equal(render({ method: 'GET', url: schemaUrl }, stalePost), `# ${cmdlet}\n${cmdlet}`);
+        const queriedUrl = schemaUrl + '?';
+        assert.equal(render({ method: 'GET', url: queriedUrl }, stalePost),
+            `Invoke-XdrRestMethod -Uri "${queriedUrl}" -Method "GET"`);
+
         const harOnly = { method: 'GET', url: schemaUrl, postData: { text: 'fixture=one%20two' } };
         const harReplay = `Invoke-XdrRestMethod -Uri '${schemaUrl}' -Method 'GET' -Body 'fixture=one%20two'`;
         assert.equal(render(harOnly), harReplay);
         assert.equal(render(harOnly, background), harReplay);
+        assert.equal(render(harOnly, stalePost), harReplay);
+
+        const mimeType = 'application/x-www-form-urlencoded; charset=UTF-8';
+        const params = [
+            { name: 'n ame+', value: 'a+b & café' },
+            { name: 'empty', value: '' },
+            { name: 'n ame+', value: '=second%' }
+        ];
+        const form = { method: 'POST', url: queriedUrl, postData: { mimeType, params } };
+        const formReplay = `Invoke-XdrRestMethod -Uri '${queriedUrl}' -Method 'POST' -ContentType '${mimeType}'`;
+        assert.equal(render(form),
+            `${formReplay} -Body 'n+ame%2B=a%2Bb+%26+caf%C3%A9&empty=&n+ame%2B=%3Dsecond%25'`);
+        assert.equal(render({ ...form, postData: { ...form.postData, text: 'from=text%20only' } }),
+            `${formReplay} -Body 'from=text%20only'`);
+        assert.equal(render(form, { success: true, method: 'POST', body: 'raw=one%20two' }),
+            `${formReplay} -Body 'raw=one%20two'`);
+        assert.equal(render({ ...form, postData: { mimeType: 'multipart/form-data; boundary=fixture', params } }),
+            `Invoke-XdrRestMethod -Uri "${queriedUrl}" -Method "POST"`);
 
         const otherUrl = schemaUrl + '?$fixture=1';
-        assert.equal(render({ method: 'POST', url: otherUrl }, { success: true, body: 'false' }),
+        assert.equal(render({ method: 'POST', url: otherUrl }, { success: true, method: 'POST', body: 'false' }),
             `Invoke-XdrRestMethod -Uri '${otherUrl}' -Method 'POST' -Body 'false'`);
     });
 }

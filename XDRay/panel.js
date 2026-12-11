@@ -73,7 +73,9 @@ function processRequest(request) {
     chrome.runtime.sendMessage(
         { type: 'GET_REQUEST_BODY', url: request.request.url },
         (response) => {
-            const backgroundBody = response?.success ? response.body : null;
+            // The background cache is keyed by URL, so another verb can own the entry.
+            const backgroundBody = response?.success && (!schemaRequest || !response.method || response.method === method)
+                ? response.body : null;
             let body = null;
 
             if (backgroundBody) {
@@ -84,9 +86,14 @@ function processRequest(request) {
                 }
             }
 
-            const schemaBody = schemaRequest ? request.request.postData?.text || backgroundBody : null;
+            const postData = schemaRequest ? request.request.postData : null;
+            const isUrlEncoded = postData?.mimeType?.split(';', 1)[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
+            let schemaBody = schemaRequest ? postData?.text ?? backgroundBody : null;
+            if (schemaBody == null && isUrlEncoded && Array.isArray(postData.params)) {
+                schemaBody = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
+            }
             const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
-                (request.request.postData || schemaBody != null);
+                (postData || schemaBody != null);
 
             const requestData = {
                 method: method,
@@ -94,6 +101,7 @@ function processRequest(request) {
                 headers: headers,
                 cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
                 schemaBody,
+                schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
                 body: body,
                 timestamp: new Date().toISOString()
@@ -258,7 +266,8 @@ function generatePowerShellCode(data) {
     // Only use Invoke-XdrRestMethod when no native cmdlet is found
     if (data.schemaBody != null) {
         const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
-        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)} -Body ${quote(data.schemaBody)}`;
+        const contentType = data.schemaContentType ? ` -ContentType ${quote(data.schemaContentType)}` : '';
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(data.schemaBody)}`;
     }
 
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;

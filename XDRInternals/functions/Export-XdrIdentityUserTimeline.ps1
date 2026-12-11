@@ -143,7 +143,12 @@
             [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($identityJson))
         ).ToLowerInvariant()
 
-        $outputPath = [System.IO.Path]::GetFullPath($Path)
+        $provider = $null
+        $drive = $null
+        $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') {
+            throw "Path '$Path' must use the FileSystem provider."
+        }
         if ([System.IO.Path]::GetExtension($outputPath) -ine '.ndjson') {
             throw "Path '$Path' must use the .ndjson extension."
         }
@@ -197,6 +202,9 @@
             try {
                 $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
                     ConvertFrom-Json -AsHashtable -Depth 20 -ErrorAction Stop
+                if ($manifest -isnot [System.Collections.IDictionary]) {
+                    throw 'The manifest must contain a JSON object.'
+                }
             }
             catch {
                 throw "Manifest '$manifestPath' could not be read. Use -Force to start a new export. $($_.Exception.Message)"
@@ -206,7 +214,21 @@
             throw "Path '$outputPath' already exists without resumable state. Use -Force to replace it."
         }
 
-        $compatible = $false
+        $chunks = [System.Collections.Generic.List[object]]::new()
+        $chunkEnd = $rangeEnd
+        $index = 0
+        while ($chunkEnd -gt $rangeStart) {
+            $chunkStart = $chunkEnd.AddHours(-$chunkHours)
+            if ($chunkStart -lt $rangeStart) { $chunkStart = $rangeStart }
+            $chunks.Add([PSCustomObject]@{
+                    Index = $index; FromDate = $chunkStart; ToDate = $chunkEnd
+                    DurationTicks = ($chunkEnd - $chunkStart).Ticks; Attempt = 0
+                    FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $index, $chunkStart, $chunkEnd)
+                })
+            $index++
+            $chunkEnd = $chunkStart
+        }
+
         if ($manifest) {
             $compatible =
                 [int]$manifest.SchemaVersion -eq 2 -and
@@ -219,6 +241,26 @@
                 [string]$manifest.PaginationStrategy -eq $paginationStrategy
             if (-not $compatible) {
                 throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
+            }
+            # Validate the entire mapping before checking, deleting, or publishing any parts.
+            $invalidPlan = "Manifest '$manifestPath' does not match the requested chunk plan. Use -Force to discard it or choose another Path."
+            if ($manifest.Chunks -isnot [array] -or $manifest.Chunks.Count -ne $chunks.Count) {
+                throw $invalidPlan
+            }
+            foreach ($plannedChunk in $chunks) {
+                $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
+                try {
+                    $matchesPlan = $manifestChunk -is [System.Collections.IDictionary] -and
+                        $manifestChunk.Index -is [long] -and $manifestChunk.Index -eq $plannedChunk.Index -and
+                        ([datetime]$manifestChunk.FromDateUtc).ToUniversalTime().Ticks -eq $plannedChunk.FromDate.Ticks -and
+                        ([datetime]$manifestChunk.ToDateUtc).ToUniversalTime().Ticks -eq $plannedChunk.ToDate.Ticks -and
+                        $manifestChunk.DurationTicks -is [long] -and $manifestChunk.DurationTicks -eq $plannedChunk.DurationTicks -and
+                        $manifestChunk.FileName -is [string] -and $manifestChunk.FileName -ceq $plannedChunk.FileName
+                }
+                catch {
+                    throw $invalidPlan
+                }
+                if (-not $matchesPlan) { throw $invalidPlan }
             }
         }
 
@@ -300,21 +342,6 @@
         if ($manifest) { $null = & $assertPublicationDestination }
 
         if (-not $manifest) {
-            $chunks = [System.Collections.Generic.List[object]]::new()
-            $chunkEnd = $rangeEnd
-            $index = 0
-            while ($chunkEnd -gt $rangeStart) {
-                $chunkStart = $chunkEnd.AddHours(-$chunkHours)
-                if ($chunkStart -lt $rangeStart) { $chunkStart = $rangeStart }
-                $chunks.Add([PSCustomObject]@{
-                        Index = $index; FromDate = $chunkStart; ToDate = $chunkEnd
-                        DurationTicks = ($chunkEnd - $chunkStart).Ticks
-                        FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $index, $chunkStart, $chunkEnd)
-                    })
-                $index++
-                $chunkEnd = $chunkStart
-            }
-
             $manifestChunks = @(
                 foreach ($plannedChunk in $chunks) {
                     [ordered]@{
@@ -344,9 +371,10 @@
         }
 
         New-Item -Path $partsPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        foreach ($manifestChunk in @($manifest.Chunks)) {
+        foreach ($plannedChunk in $chunks) {
+            $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
             if ([string]$manifestChunk.Status -eq 'Completed') {
-                $partPath = Join-Path $partsPath ([string]$manifestChunk.FileName)
+                $partPath = Join-Path $partsPath $plannedChunk.FileName
                 $validPart = Test-Path -LiteralPath $partPath -PathType Leaf
                 if ($validPart) { $validPart = (Get-Item -LiteralPath $partPath).Length -eq [long]$manifestChunk.FileBytes }
                 if ($validPart) {
@@ -383,11 +411,11 @@
             CookieData = $cookieData; HeadersData = $headersData
         }
         $pendingChunks = @(
-            foreach ($manifestChunk in @($manifest.Chunks | Where-Object Status -eq 'Pending' | Sort-Object { [int]$_.Index })) {
-                [PSCustomObject]@{
-                    Index = [int]$manifestChunk.Index; FromDate = [datetime]$manifestChunk.FromDateUtc
-                    ToDate = [datetime]$manifestChunk.ToDateUtc; DurationTicks = [long]$manifestChunk.DurationTicks
-                    FileName = [string]$manifestChunk.FileName; Attempt = [int]$manifestChunk.AttemptCount
+            foreach ($plannedChunk in $chunks) {
+                $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
+                if ($manifestChunk.Status -eq 'Pending') {
+                    $plannedChunk.Attempt = [int]$manifestChunk.AttemptCount
+                    $plannedChunk
                 }
             }
         )
@@ -448,7 +476,7 @@
                         [void]$activeJobs.Remove($job)
                     }
 
-                    $manifestChunk = @($manifest.Chunks | Where-Object { [int]$_.Index -eq [int]$result.ChunkIndex })[0]
+                    $manifestChunk = $manifest.Chunks[$job.Chunk.Index]
                     $manifestChunk.RetryCount = [int]$manifestChunk.RetryCount + [int]$result.RetryCount
                     $manifestChunk.RewindCount = [int]$manifestChunk.RewindCount + [int]$result.RewindCount
                     $manifestChunk.DuplicateRepresentationCount = [long]$manifestChunk.DuplicateRepresentationCount + [long]$result.DuplicateRepresentationCount
@@ -472,11 +500,8 @@
                         $manifestChunk.FileSha256 = $null; $manifestChunk.MissingTimestampCount = 0L
                         $manifestChunk.BoundaryTimestampCount = 0L; $manifestChunk.Error = $result.Error
                         $manifestChunk.DuplicateRepresentationCount = 0L
-                        $chunkQueue.Enqueue([PSCustomObject]@{
-                                Index = [int]$manifestChunk.Index; FromDate = [datetime]$manifestChunk.FromDateUtc
-                                ToDate = [datetime]$manifestChunk.ToDateUtc; DurationTicks = [long]$manifestChunk.DurationTicks
-                                FileName = [string]$manifestChunk.FileName; Attempt = $nextAttempt
-                            })
+                        $job.Chunk.Attempt = $nextAttempt
+                        $chunkQueue.Enqueue($job.Chunk)
                         Write-Information "Restarting identity timeline window $($manifestChunk.Index) with a fresh request context after $($result.FailureClass)." -InformationAction Continue
                     }
                     else {
@@ -536,9 +561,10 @@
         }
 
         $orderedParts = @(
-            foreach ($manifestChunk in @($manifest.Chunks | Sort-Object { [int]$_.Index })) {
+            foreach ($plannedChunk in $chunks) {
+                $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
                 [PSCustomObject]@{
-                    FilePath = Join-Path $partsPath ([string]$manifestChunk.FileName)
+                    FilePath = Join-Path $partsPath $plannedChunk.FileName
                     FileSha256 = [string]$manifestChunk.FileSha256; EventCount = [long]$manifestChunk.EventCount
                 }
             }

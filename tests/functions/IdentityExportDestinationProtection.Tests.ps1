@@ -8,14 +8,15 @@
             $parts = "$output.parts"
             $null = New-Item $parts -ItemType Directory
             $old = "{`"id`":`"A`"}`n"; $new = "{`"id`":`"B`"}`n"; $changed = "{`"id`":`"C`"}`n"
-            $part = Join-Path $parts 'chunk_0000.ndjson'
+            $from = [datetime]'2026-01-01T00:00:00Z'; $to = $from.AddHours(1)
+            $partName = 'chunk_0000_{0:yyyyMMddTHHmmssfffZ}_{1:yyyyMMddTHHmmssfffZ}.ndjson' -f $from, $to
+            $part = Join-Path $parts $partName
             [IO.File]::WriteAllText($part, $new)
             if ($Destination -ne 'Missing') { [IO.File]::WriteAllText($output, $(if ($Destination -eq 'A') { $old } else { $changed })) }
             $oldHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($old))).ToLowerInvariant()
             $newHash = (Get-FileHash $part).Hash.ToLowerInvariant()
             $ids = [ordered]@{ aad = '11111111-1111-1111-1111-111111111111'; upn = 'user@contoso.com' } | ConvertTo-Json -Compress
             $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($ids))).ToLowerInvariant()
-            $from = [datetime]'2026-01-01T00:00:00Z'; $to = $from.AddHours(1)
             $manifest = [ordered]@{
                 SchemaVersion = 2; State = $State; IdentityFingerprint = $fingerprint; IdentitySelector = 'Upn'
                 FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o'); ChunkHours = 12; PageSize = 1000
@@ -24,7 +25,7 @@
                 Replacement = $(if ($Replacement) { @{ FileBytes = [Text.Encoding]::UTF8.GetByteCount($old); FileSha256 = $oldHash } } else { $null })
                 Chunks = @(@{
                     Index = 0; FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o'); DurationTicks = ($to - $from).Ticks
-                    FileName = 'chunk_0000.ndjson'; Status = 'Completed'; EventCount = 1; PageCount = 1; RetryCount = 0
+                    FileName = $partName; Status = 'Completed'; EventCount = 1; PageCount = 1; RetryCount = 0
                     RewindCount = 0; AttemptCount = 0; FileBytes = (Get-Item $part).Length; FileSha256 = $newHash
                     MissingTimestampCount = 0; BoundaryTimestampCount = 0; ElapsedSeconds = 0; Error = $null; DuplicateRepresentationCount = 0
                 })

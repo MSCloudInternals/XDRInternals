@@ -154,6 +154,7 @@
                 $partWriter = [System.IO.StreamWriter]::new($partStream, [System.Text.UTF8Encoding]::new($false), 1MB, $true)
                 $partWriter.NewLine = "`n"
 
+                $observedBoundaryKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                 while ($true) {
                     $requestBody = @{
                         count           = [int]$sharedParameters.PageSize
@@ -281,6 +282,7 @@
                         $pageRows.Add([PSCustomObject]@{
                                 Timestamp = $timestamp
                                 UnixSecond = $timestampUnixSecond
+                                Key = $eventKey
                                 Json = ($eventItem | ConvertTo-Json -Depth 100 -Compress)
                             })
                     }
@@ -291,8 +293,18 @@
                         throw "Chunk $chunkIndex cannot prove completeness because one API timestamp second filled a complete $([int]$sharedParameters.PageSize)-row page at $($pageOldestTimestamp.ToString('o'))."
                     }
 
+                    # A replay must include every logical event already observed at the withheld second.
+                    if (-not $observedBoundaryKeys.IsSubsetOf($pageKeys)) {
+                        $failureClass = 'PartialResponse'
+                        throw "Chunk $chunkIndex : Timeline replay lost rows already observed at its boundary."
+                    }
+                    $observedBoundaryKeys.Clear()
+
                     foreach ($row in $pageRows) {
                         if ($pageIsFull -and $row.UnixSecond -eq $pageOldestUnixSecond) {
+                            if ($row.Timestamp -ge $chunkFromDate -and $row.Timestamp -lt $chunkToDate) {
+                                $null = $observedBoundaryKeys.Add($row.Key)
+                            }
                             continue
                         }
                         if ($null -ne $lastCommittedTimestamp -and $row.Timestamp -gt $lastCommittedTimestamp) {

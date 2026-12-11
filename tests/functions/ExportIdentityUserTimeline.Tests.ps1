@@ -36,6 +36,8 @@
             Should -Throw -ExpectedMessage '*cannot exceed 180 days*'
         { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:FromDate.AddHours(1) -Path (Join-Path $TestDrive 'wrong.json') } |
             Should -Throw -ExpectedMessage '*.ndjson extension*'
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:FromDate.AddHours(1) -Path 'Env:identity.ndjson' } |
+            Should -Throw -ExpectedMessage '*must use the FileSystem provider*'
     }
 
     It 'uses exclusive API bounds to implement a logical half-open interval' {
@@ -192,19 +194,25 @@
         }
     }
 
-    It 'uses timestamp keyset pages without losing the tied boundary group' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
+    It 'checks previously observed timestamp ties with <Scenario>' -ForEach @(
+        @{ Scenario = 'complete replay'; Replay = @('40a', '40b', '30'); Complete = $true }
+        @{ Scenario = 'rotated replay'; Replay = @('40a', '40c', '30'); Complete = $false }
+        @{ Scenario = 'empty replay'; Replay = @(); Complete = $false }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Replay = $Replay; Complete = $Complete } {
+            $script:BoundaryReplay = $Replay
+            $TestRoot = (New-Item -Path (Join-Path $TestRoot ([guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
             Mock Invoke-RestMethod {
                 param($Body)
                 $request = $Body | ConvertFrom-Json
                 $to = [long]$request.filters.Timeframe.between[1]
                 $pages = @{
                     '1767229200' = @('50', '40a', '40b')
-                    '1767228001' = @('40a', '40b', '30')
+                    '1767228001' = $script:BoundaryReplay
                     '1767227401' = @('30')
                 }
                 $events = @($pages["$to"] | ForEach-Object {
-                        $minute = ([string]$_ -replace '[ab]$')
+                        $minute = ([string]$_ -replace '[abc]$')
                         [PSCustomObject]@{ EventId = $_; Timestamp = "2026-01-01T00:$minute`:00Z" }
                     })
                 [PSCustomObject]@{ count = $events.Count; data = $events; errors = [PSCustomObject]@{} }
@@ -215,6 +223,14 @@
             $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
 
             $result = & $worker $chunk $shared $status
+            if (-not $Complete) {
+                $result.Success | Should -BeFalse
+                $result.FailureClass | Should -Be 'PartialResponse'
+                $result.Error | Should -BeLike '*replay lost rows already observed*'
+                Test-Path -LiteralPath $result.FilePath | Should -BeFalse
+                Test-Path -LiteralPath "$($result.FilePath).partial" | Should -BeFalse
+                return
+            }
             $ids = @(Get-Content -LiteralPath $result.FilePath | ForEach-Object { ($_ | ConvertFrom-Json).EventId })
 
             $result.Success | Should -BeTrue -Because $result.Error
@@ -300,7 +316,14 @@
         } -ModuleName XDRInternals
         $outputPath = Join-Path $TestDrive 'identity.ndjson'
 
-        $result = Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath
+        Push-Location -LiteralPath $TestDrive
+        try {
+            $result = Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path './identity.ndjson'
+        }
+        finally {
+            Pop-Location
+        }
+        $result.OutputPath | Should -BeExactly $outputPath
         $manifest = Get-Content -LiteralPath "$outputPath.manifest.json" -Raw | ConvertFrom-Json
         $chunks = @(Get-Content -LiteralPath $outputPath | ForEach-Object { ($_ | ConvertFrom-Json).chunk })
 
@@ -614,6 +637,22 @@
 
         { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate.AddSeconds(1) -ToDate $script:ToDate -Path $outputPath } |
             Should -Throw -ExpectedMessage '*does not match this request*'
+
+        $manifestPath = "$outputPath.manifest.json"
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+        $firstPart = Join-Path "$outputPath.parts" $manifest.Chunks[0].FileName
+        [IO.File]::WriteAllText($firstPart, '{}')
+        $manifest.Chunks[0].Status = 'Completed'
+        $manifest.Chunks[0].FileBytes = 2
+        $manifest.Chunks[-1].FileName = 'different-part.ndjson'
+        $invalidManifest = $manifest | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText($manifestPath, $invalidManifest)
+        Mock Get-FileHash { throw 'Resume checked a part before validating the entire plan' } -ModuleName XDRInternals
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath } |
+            Should -Throw -ExpectedMessage '*does not match the requested chunk plan*'
+        Should -Invoke Get-FileHash -ModuleName XDRInternals -Times 0 -Exactly
+        [IO.File]::ReadAllText($firstPart) | Should -BeExactly '{}'
+        [IO.File]::ReadAllText($manifestPath) | Should -BeExactly $invalidManifest
     }
 
     It 're-downloads corrupted completed parts and resumes only validated parts' {

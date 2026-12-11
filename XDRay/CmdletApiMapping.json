@@ -536,7 +536,9 @@
   },
   {
     "Cmdlet": "Invoke-XdrHuntingQueryValidation",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/rules/validateQuery",
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/rules/validateQuery",
+    "Method": "POST",
+    "Query": "",
     "Parameters": {
       "HuntingRule": "body.HuntingRule",
       "QueryText": "body.QueryText"

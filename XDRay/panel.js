@@ -38,6 +38,16 @@ function processRequest(request) {
     let matchedParams = null;
 
     for (const map of cmdletMapping) {
+        if (map.Method && map.Method !== method) continue;
+
+        if (map.Query !== undefined) {
+            const requestQuery = new URLSearchParams(url.search);
+            const mappingQuery = new URLSearchParams(map.Query);
+            requestQuery.sort();
+            mappingQuery.sort();
+            if (requestQuery.toString() !== mappingQuery.toString()) continue;
+        }
+
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');
@@ -192,6 +202,25 @@ function generatePowerShellCode(data) {
         }
 
         return current;
+    }
+
+    if (data.cmdlet === 'Invoke-XdrHuntingQueryValidation') {
+        function quoteLiteral(value) {
+            // PowerShell also recognizes smart single quotes as delimiters.
+            return `'${value.replace(/['‘’‚‛]/g, quote => quote + quote)}'`;
+        }
+
+        code = `# ${data.cmdlet}\n${data.cmdlet}`;
+        const queryText = resolveValue(data, data.parameters.QueryText);
+        const huntingRule = resolveValue(data, data.parameters.HuntingRule);
+        if (queryText != null) {
+            code += ` -QueryText ${quoteLiteral(String(queryText))}`;
+        }
+        if (huntingRule != null) {
+            const json = quoteLiteral(JSON.stringify(huntingRule));
+            code += ` -HuntingRule (ConvertFrom-Json -InputObject ${json} -AsHashtable -NoEnumerate -DateKind String)`;
+        }
+        return code;
     }
 
     if (data.cmdlet !== 'Invoke-XdrRestMethod') {

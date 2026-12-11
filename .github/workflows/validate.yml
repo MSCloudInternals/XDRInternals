@@ -14,6 +14,8 @@ jobs:
       - name: Verify cmdlet documentation
         run: ./build/Test-CmdletDocumentationSync.ps1
         shell: pwsh
+      - name: Verify query validation browser mapping
+        run: node --test tests/browser/query-validation-mapping.test.js
       - name: Install Prerequisites
         run: ./build/vsts-prerequisites.ps1
         shell: pwsh

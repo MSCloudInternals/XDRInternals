@@ -77,7 +77,7 @@
         automatically enables tracking for the current export.
 
     .PARAMETER WaitTimeoutMinutes
-        Maximum number of minutes to wait when -WaitForIngestion is specified.
+        Total time budget from export startup through ingestion completion when -WaitForIngestion is specified.
 
     .PARAMETER StatusPollingIntervalSeconds
         Number of seconds between ingestion-status polls when -WaitForIngestion is specified.
@@ -170,12 +170,9 @@
         $connection = Get-XdrAzureDataExplorerConnection
         $isSourceMode = $PSCmdlet.ParameterSetName -eq 'TypedSource'
 
-        $token = Get-XdrAzureAccessToken -Resource 'https://api.kusto.windows.net' `
-            -Scope ("$($connection.ClusterUri.AbsoluteUri.TrimEnd('/'))/.default") `
-            -TenantId $connection.TenantId `
-            -ManagedIdentityClientId $connection.ManagedIdentityClientId `
-            -AccessToken $connection.AccessToken `
-            -ResourceDisplayName 'Azure Data Explorer'
+        $timeout = if ($WaitForIngestion) { $WaitTimeoutMinutes } else { 0 }
+        $requestContext = New-XdrAzureDataExplorerRequestContext -Connection $connection -TimeoutMinutes $timeout
+        $token = $requestContext.Token
 
         $shouldTrackIngestion = $TrackIngestion -or $WaitForIngestion
         $stagingRoot = if ($TempPath) {
@@ -203,7 +200,7 @@
                 [hashtable]$State
             )
 
-            $State.Configuration = Get-XdrAzureDataExplorerIngestionRuntimeConfiguration -IngestionUri $connection.IngestionUri -Token $token -MaxBlobSizeMB $MaxBlobSizeMB
+            $State.Configuration = Get-XdrAzureDataExplorerIngestionRuntimeConfiguration -IngestionUri $connection.IngestionUri -Token $token -RequestContext $requestContext -MaxBlobSizeMB $MaxBlobSizeMB
             $State.ContainerPath = $State.Configuration.ContainerPath
             $State.ServiceMaxDataSizeBytes = $State.Configuration.ServiceMaxDataSizeBytes
             $State.TargetMaxBlobSizeBytes = $State.Configuration.TargetMaxBlobSizeBytes
@@ -255,7 +252,7 @@
                 -Database $connection.Database `
                 -TableName $TableState.tableName `
                 -MappingName $TableState.mappingName `
-                -Token $token `
+                -Token $token -RequestContext $requestContext `
                 -PendingBlobs $TableState.pendingBlobs `
                 -PendingRawSizeBytes ([ref]$TableState.pendingRawSizeBytes) `
                 -QueuedOperationIds $TableState.queuedOperationIds `
@@ -307,7 +304,7 @@
             $blobBuilder.Path = if ([string]::IsNullOrEmpty($basePath)) { "/$blobName" } else { "$basePath/$blobName" }
             $blobUri = $blobBuilder.Uri.AbsoluteUri
 
-            Send-XdrAzureDataExplorerBlobUpload -BlobUri $blobUri -FilePath $uploadPath -Compressed:$compressed
+            Send-XdrAzureDataExplorerBlobUpload -RequestContext $requestContext -BlobUri $blobUri -FilePath $uploadPath -Compressed:$compressed
 
             if ($TableState.pendingBlobs.Count -gt 0 -and ($TableState.pendingRawSizeBytes + $TableState.rawSizeBytes) -gt $runtimeState.ServiceMaxDataSizeBytes) {
                 & $submitPendingBlobBatch $TableState
@@ -354,7 +351,7 @@
                     -Database $connection.Database `
                     -TableName $TableName `
                     -MappingName $resolvedMappingName `
-                    -Token $token `
+                    -Token $token -RequestContext $requestContext `
                     -PreserveExistingMapping:$preserveExistingMapping
                 $tableStates[$TableName].initialized = $true
             }
@@ -362,6 +359,7 @@
     }
 
     process {
+        $null = Get-XdrAzureDataExplorerRemainingTime -Context $requestContext
         $targetTableName = $null
         $targetMappingName = $null
         $targetProfile = $null
@@ -403,6 +401,7 @@
                 TableName   = $ts.tableName
                 MappingName = $ts.mappingName
                 Token       = $token
+                RequestContext = $requestContext
             }
             if ($ts.profile) {
                 $initParams['TableProfile'] = $ts.profile
@@ -483,7 +482,7 @@
                     -Database $connection.Database `
                     -TableName $ts.tableName `
                     -OperationId ($ts.queuedOperationIds.ToArray()) `
-                    -Token $token `
+                    -Token $token -RequestContext $requestContext `
                     -TimeoutMinutes $WaitTimeoutMinutes `
                     -PollingIntervalSeconds $StatusPollingIntervalSeconds `
                     -Details

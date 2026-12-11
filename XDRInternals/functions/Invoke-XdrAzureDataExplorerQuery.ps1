@@ -17,8 +17,7 @@
     .PARAMETER ServerTimeout
         Server-side query timeout as a TimeSpan. Default is 4 minutes.
     .PARAMETER RequestTimeout
-        Client-side HTTP timeout in seconds. Default is 300 seconds. Currently only
-        server-side timeout is enforced via the request body.
+        Client-side HTTP timeout in seconds. Default is 300 seconds.
     .PARAMETER Raw
         Return the raw API response instead of converting to PSCustomObject output.
     .EXAMPLE
@@ -87,6 +86,14 @@
             -Token $token `
             -Body $body `
             -TimeoutSec $RequestTimeout
+
+        if (-not $isManagementCommand) {
+            $completion = @($response | Where-Object FrameType -eq 'DataSetCompletion')
+            if ($completion.Count -ne 1 -or $completion[0].HasErrors -isnot [bool] -or
+                $completion[0].HasErrors -or $completion[0].Cancelled) {
+                throw 'Azure Data Explorer did not report successful query completion. Partial results were discarded.'
+            }
+        }
 
         if ($Raw) {
             return $response

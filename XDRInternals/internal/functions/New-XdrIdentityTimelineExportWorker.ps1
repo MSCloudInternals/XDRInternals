@@ -235,6 +235,10 @@
                         $failureClass = 'PartialResponse'
                         throw "Chunk $chunkIndex received count=$($response.count) but data contained $($responseData.Count) event(s)."
                     }
+                    if ($responseData.Count -gt $requestBody.count) {
+                        $failureClass = 'PartialResponse'
+                        throw "Chunk $chunkIndex received $($responseData.Count) events for a requested page size of $($requestBody.count)."
+                    }
 
                     $pageCount++
                     $requestFromDate = [datetimeoffset]::FromUnixTimeSeconds($requestFromUnix).UtcDateTime
@@ -287,7 +291,7 @@
                             })
                     }
 
-                    $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
+                    $pageIsFull = $responseData.Count -eq $requestBody.count
                     if ($pageIsFull -and $pageNewestUnixSecond -eq $pageOldestUnixSecond) {
                         $failureClass = 'UnpageableBoundary'
                         throw "Chunk $chunkIndex cannot prove completeness because one API timestamp second filled a complete $([int]$sharedParameters.PageSize)-row page at $($pageOldestTimestamp.ToString('o'))."

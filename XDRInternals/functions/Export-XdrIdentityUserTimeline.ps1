@@ -178,7 +178,7 @@
 
         $chunkHours = 12
         $pageSize = 1000
-        $paginationStrategy = 'TimestampKeysetV2'
+        $paginationStrategy = 'TimestampKeysetV3'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -255,7 +255,8 @@
                         ([datetime]$manifestChunk.FromDateUtc).ToUniversalTime().Ticks -eq $plannedChunk.FromDate.Ticks -and
                         ([datetime]$manifestChunk.ToDateUtc).ToUniversalTime().Ticks -eq $plannedChunk.ToDate.Ticks -and
                         $manifestChunk.DurationTicks -is [long] -and $manifestChunk.DurationTicks -eq $plannedChunk.DurationTicks -and
-                        $manifestChunk.FileName -is [string] -and $manifestChunk.FileName -ceq $plannedChunk.FileName
+                        $manifestChunk.FileName -is [string] -and
+                        [string]::Equals($manifestChunk.FileName, $plannedChunk.FileName, [StringComparison]::Ordinal)
                 }
                 catch {
                     throw $invalidPlan

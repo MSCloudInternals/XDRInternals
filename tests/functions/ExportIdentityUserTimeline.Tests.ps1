@@ -92,10 +92,14 @@
         }
     }
 
-    It 'fails closed when response count does not match data' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
+    It 'fails closed for <Scenario>' -ForEach @(
+        @{ Scenario = 'count mismatch'; Reported = 2; Rows = 1; Expected = '*count=2*data contained 1*' }
+        @{ Scenario = 'oversized response'; Reported = 1001; Rows = 1001; Expected = '*1001 events*page size of 1000*' }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Reported = $Reported; Rows = $Rows; Expected = $Expected } {
             Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 2; data = @([PSCustomObject]@{ EventId = 1; Timestamp = '2026-01-01T12:00:00Z' }); errors = [PSCustomObject]@{} }
+                $events = @(1..$Rows | ForEach-Object { [PSCustomObject]@{ EventId = $_; Timestamp = '2026-01-01T12:00:00Z' } })
+                [PSCustomObject]@{ count = $Reported; data = $events; errors = [PSCustomObject]@{} }
             }
             $worker = New-XdrIdentityTimelineExportWorker
             $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'count.ndjson' }
@@ -106,7 +110,9 @@
 
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
-            $result.Error | Should -BeLike '*count=2*data contained 1*'
+            $result.Error | Should -BeLike $Expected
+            $result.EventCount | Should -Be 0
+            Test-Path -LiteralPath $result.FilePath | Should -BeFalse
         }
     }
 
@@ -333,7 +339,7 @@
         $manifest.IdentityFingerprint | Should -Match '^[0-9a-f]{64}$'
         $manifest.State | Should -Be 'Complete'
         $manifest.ChunkHours | Should -Be 12
-        $manifest.PaginationStrategy | Should -Be 'TimestampKeysetV2'
+        $manifest.PaginationStrategy | Should -Be 'TimestampKeysetV3'
         $result.FileSha256 | Should -Be (Get-FileHash -LiteralPath $outputPath).Hash.ToLowerInvariant()
     }
 
@@ -644,15 +650,34 @@
         [IO.File]::WriteAllText($firstPart, '{}')
         $manifest.Chunks[0].Status = 'Completed'
         $manifest.Chunks[0].FileBytes = 2
+        Mock Get-FileHash { throw 'Resume checked a part before validating compatibility' } -ModuleName XDRInternals
+        $manifest.PaginationStrategy = 'TimestampKeysetV2'
+        $legacyManifest = $manifest | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText($manifestPath, $legacyManifest)
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath } |
+            Should -Throw -ExpectedMessage '*does not match this request*'
+        [IO.File]::ReadAllText($manifestPath) | Should -BeExactly $legacyManifest
+
+        $manifest.PaginationStrategy = 'TimestampKeysetV3'
         $manifest.Chunks[-1].FileName = 'different-part.ndjson'
         $invalidManifest = $manifest | ConvertTo-Json -Depth 20
         [IO.File]::WriteAllText($manifestPath, $invalidManifest)
-        Mock Get-FileHash { throw 'Resume checked a part before validating the entire plan' } -ModuleName XDRInternals
         { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath } |
             Should -Throw -ExpectedMessage '*does not match the requested chunk plan*'
         Should -Invoke Get-FileHash -ModuleName XDRInternals -Times 0 -Exactly
         [IO.File]::ReadAllText($firstPart) | Should -BeExactly '{}'
         [IO.File]::ReadAllText($manifestPath) | Should -BeExactly $invalidManifest
+
+        $exporterAst = (Get-Command Export-XdrIdentityUserTimeline).ScriptBlock.Ast
+        $filenameChecks = $exporterAst.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $node.Static -and $node.Member.Value -eq 'Equals' -and
+                $node.Arguments.Count -eq 3 -and $node.Arguments[0].Extent.Text -eq '$manifestChunk.FileName' -and
+                $node.Arguments[1].Extent.Text -eq '$plannedChunk.FileName'
+        }, $true)
+        $filenameChecks | Should -HaveCount 1
+        $filenameChecks[0].Arguments[2].Extent.Text | Should -Be '[StringComparison]::Ordinal'
     }
 
     It 're-downloads corrupted completed parts and resumes only validated parts' {

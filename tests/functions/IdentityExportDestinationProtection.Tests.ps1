@@ -20,7 +20,7 @@
             $manifest = [ordered]@{
                 SchemaVersion = 2; State = $State; IdentityFingerprint = $fingerprint; IdentitySelector = 'Upn'
                 FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o'); ChunkHours = 12; PageSize = 1000
-                PaginationStrategy = 'TimestampKeysetV2'; CanonicalizationVersion = 2; Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'
+                PaginationStrategy = 'TimestampKeysetV3'; CanonicalizationVersion = 2; Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'
                 ReplaceExisting = $Replacement; CreatedUtc = $from.ToString('o'); UpdatedUtc = $from.ToString('o'); Summary = $null
                 Replacement = $(if ($Replacement) { @{ FileBytes = [Text.Encoding]::UTF8.GetByteCount($old); FileSha256 = $oldHash } } else { $null })
                 Chunks = @(@{

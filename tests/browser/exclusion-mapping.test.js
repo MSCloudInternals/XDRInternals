@@ -86,4 +86,28 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.equal(render('POST', legacy, body), `# ${creator}\n${creator} -KQLQuery "print 1" -Name "Synthetic"`);
         assert.equal(render('GET', detail), `Invoke-XdrRestMethod -Uri "${detail}" -Method "GET"`);
     });
+
+    test(`${browser} renders unified detection rule captures with the matching command`, async () => {
+        const { render } = await loadPanel(browser);
+        const route = 'https://security.microsoft.com/apiproxy/hunting/huntingService/rules/unified';
+        const query = 'pageIndex=1&pageSize=10000&sortOrder=Ascending&isUnifiedRulesListEnabled=true';
+        const url = `${route}?${query}`;
+        const cmdlet = 'Get-XdrAdvancedHuntingUnifiedDetectionRules';
+        assert.equal(render('GET', url), `# ${cmdlet}\n${cmdlet}`);
+        assert.equal(render('GET', `${route}?${query.split('&').reverse().join('&')}`), `# ${cmdlet}\n${cmdlet}`);
+
+        for (const otherUrl of [
+            route,
+            url.replace('pageIndex=1', 'pageIndex=2'),
+            url.replace('pageSize=10000', 'pageSize=3'),
+            url.replace('Ascending', 'Descending'),
+            url.replace('Enabled=true', 'Enabled=false'),
+            `${url}&pageSize=3`,
+            `${url}&filter=enabled`
+        ]) {
+            assert.equal(render('GET', otherUrl), `Invoke-XdrRestMethod -Uri "${otherUrl}" -Method "GET"`);
+        }
+
+        assert.equal(render('POST', url), `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`);
+    });
 }

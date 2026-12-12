@@ -18,6 +18,7 @@ chrome.devtools.network.onRequestFinished.addListener(request => {
 function processRequest(request) {
     const url = new URL(request.request.url);
     const method = request.request.method;
+    const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
 
     const headers = {};
     if (request.request.headers) {
@@ -41,6 +42,8 @@ function processRequest(request) {
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');
+        if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' && request.request.url !== map.ApiUri) continue;
+
         if (regex.test(url.pathname) || url.pathname.toLowerCase() === mappingPath.toLowerCase()) {
             matchedCmdlet = map.Cmdlet;
             matchedParams = map.Parameters;
@@ -51,15 +54,31 @@ function processRequest(request) {
     chrome.runtime.sendMessage(
         { type: 'GET_REQUEST_BODY', url: request.request.url },
         (response) => {
+            // The background cache is keyed by URL, so another verb can own the entry.
+            const backgroundBody = response?.success && (!schemaRequest || !response.method || response.method === method)
+                ? response.body : null;
+            // Parsed formData groups values by key and is not the original wire body.
+            const replayableBackgroundBody = schemaRequest && response?.bodyFromFormData ? null : backgroundBody;
             let body = null;
-            if (response && response.success && response.body) {
-                try { body = JSON.parse(response.body); } catch (e) { body = response.body; }
+            if (replayableBackgroundBody) {
+                try { body = JSON.parse(replayableBackgroundBody); } catch (e) { body = replayableBackgroundBody; }
             }
+            const postData = schemaRequest ? request.request.postData : null;
+            const isUrlEncoded = postData?.mimeType?.split(';', 1)[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
+            let schemaBody = schemaRequest ? postData?.text ?? replayableBackgroundBody : null;
+            if (schemaBody == null && isUrlEncoded && Array.isArray(postData.params)) {
+                schemaBody = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
+            }
+            const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
+                (postData || backgroundBody != null);
+
             const requestData = {
                 method,
                 url: request.request.url,
                 headers,
-                cmdlet: matchedCmdlet || 'Invoke-XdrRestMethod',
+                cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
+                schemaBody,
+                schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
                 body,
                 timestamp: new Date().toISOString()
@@ -192,6 +211,12 @@ function generatePowerShellCode(data) {
             }
         }
         return code;
+    }
+
+    if (data.schemaBody != null) {
+        const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
+        const contentType = data.schemaContentType ? ` -ContentType ${quote(data.schemaContentType)}` : '';
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(data.schemaBody)}`;
     }
 
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;

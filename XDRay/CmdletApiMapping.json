@@ -36,7 +36,9 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingTableSchema",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/schema"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/schema",
+    "Method": "GET",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingUnifiedDetectionRules",

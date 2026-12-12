@@ -20,6 +20,7 @@ chrome.webRequest.onBeforeRequest.addListener(
         // Only process XDR API calls
         if (details.url.includes('https://security.microsoft.com/apiproxy')) {
             let bodyData = null;
+            let bodyFromFormData = false;
 
             // Extract request body if present
             if (details.requestBody) {
@@ -33,12 +34,14 @@ chrome.webRequest.onBeforeRequest.addListener(
                 } else if (details.requestBody.formData) {
                     // Form data
                     bodyData = JSON.stringify(details.requestBody.formData);
+                    bodyFromFormData = true;
                 }
             }
 
             // Store the request body with URL as key
             requestBodies.set(details.url, {
                 body: bodyData,
+                bodyFromFormData,
                 method: details.method,
                 timestamp: Date.now()
             });
@@ -57,6 +60,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({
                 success: true,
                 body: stored.body,
+                bodyFromFormData: stored.bodyFromFormData,
                 method: stored.method
             });
 

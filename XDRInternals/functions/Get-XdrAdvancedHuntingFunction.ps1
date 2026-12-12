@@ -84,31 +84,27 @@
         $currentCacheValue = Get-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XDR Advanced Hunting functions"
-            $result = $currentCacheValue.Value
+            return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
             Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction"
         }
         
-        if (-not $result) {
-            Write-Verbose "XDR Advanced Hunting functions cache is missing or expired"
-            
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions"
-            Write-Verbose "Retrieving XDR Advanced Hunting functions"
-            try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            } catch {
-                Write-Error "Failed to retrieve Advanced Hunting functions: $_"
-                $result = @()
-            }
-
-            if ($null -eq $result) {
-                $result = @()
-            }
-
-            Write-Verbose "Retrieved $($result.Count) Advanced Hunting function(s)"
-            Set-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -Value $result -TTLMinutes 30
+        $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions"
+        Write-Verbose "Retrieving XDR Advanced Hunting functions"
+        try {
+            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+        } catch {
+            Write-Error -ErrorRecord $_
+            return
         }
+
+        if ($null -eq $result) {
+            $result = @()
+        }
+
+        Write-Verbose "Retrieved $($result.Count) Advanced Hunting function(s)"
+        Set-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -Value $result -TTLMinutes 30
 
         return $result
     }

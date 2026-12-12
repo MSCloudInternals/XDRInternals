@@ -117,3 +117,58 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         })));
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} uses the validation POST body when another method overwrites the cache`, async () => {
+        const folder = join(repoRoot, browser);
+        const element = () => ({ style: {}, appendChild() {}, addEventListener() {} });
+        let onBeforeRequest;
+        let onMessage;
+        let onRequestFinished;
+        vm.runInNewContext(readFileSync(join(folder, 'background.js'), 'utf8'), {
+            TextDecoder,
+            setInterval() {},
+            setTimeout() {},
+            chrome: {
+                webRequest: { onBeforeRequest: { addListener(listener) { onBeforeRequest = listener; } } },
+                runtime: { onMessage: { addListener(listener) { onMessage = listener; } } }
+            }
+        });
+        const panel = vm.createContext({
+            URL,
+            URLSearchParams,
+            fetch: async file => new Response(readFileSync(join(folder, file))),
+            document: { getElementById: element, createElement: element },
+            chrome: {
+                devtools: { network: { onRequestFinished: { addListener(listener) { onRequestFinished = listener; } } } },
+                runtime: { sendMessage(message, callback) { onMessage(message, {}, callback); } }
+            }
+        });
+        vm.runInContext(readFileSync(join(folder, 'panel.js'), 'utf8'), panel);
+        await new Promise(resolve => setImmediate(resolve));
+
+        const url = 'https://security.microsoft.com/apiproxy/hunting/huntingService/rules/validateQuery';
+        const post = JSON.stringify({ QueryText: 'print 1', HuntingRule: null });
+        const put = JSON.stringify({ QueryText: 'print 2', HuntingRule: null });
+        function capture(method, text) {
+            onBeforeRequest({ url, method, requestBody: { raw: [{ bytes: new TextEncoder().encode(text) }] } });
+        }
+        function render(postData) {
+            onRequestFinished({ request: { method: 'POST', url, postData } });
+            return vm.runInContext('generatePowerShellCode(capturedRequests.at(-1))', panel);
+        }
+
+        const validator = "# Invoke-XdrHuntingQueryValidation\nInvoke-XdrHuntingQueryValidation -QueryText 'print 1'";
+        const generic = `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`;
+        capture('POST', post);
+        assert.equal(render(), validator);
+        capture('PUT', put);
+        assert.equal(render({ mimeType: 'application/json', text: post }), validator);
+        assert.equal(render(), generic);
+        assert.equal(render({ mimeType: 'application/json', text: '{' }), generic);
+        capture('POST', put);
+        assert.equal(render({ mimeType: 'application/json', text: post }), validator);
+        capture('POST', '{}');
+        assert.equal(render(), generic);
+    });
+}

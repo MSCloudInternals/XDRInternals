@@ -16,6 +16,7 @@ chrome.webRequest.onBeforeRequest.addListener(
     (details) => {
         if (details.url.includes('https://security.microsoft.com/apiproxy')) {
             let bodyData = null;
+            let bodyFromFormData = false;
             if (details.requestBody) {
                 if (details.requestBody.raw) {
                     const decoder = new TextDecoder('utf-8');
@@ -23,10 +24,12 @@ chrome.webRequest.onBeforeRequest.addListener(
                     bodyData = bodyParts.join('');
                 } else if (details.requestBody.formData) {
                     bodyData = JSON.stringify(details.requestBody.formData);
+                    bodyFromFormData = true;
                 }
             }
             requestBodies.set(details.url, {
                 body: bodyData,
+                bodyFromFormData,
                 method: details.method,
                 timestamp: Date.now()
             });
@@ -40,7 +43,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'GET_REQUEST_BODY') {
         const stored = requestBodies.get(message.url);
         if (stored) {
-            sendResponse({ success: true, body: stored.body, method: stored.method });
+            sendResponse({ success: true, body: stored.body, bodyFromFormData: stored.bodyFromFormData, method: stored.method });
             if (!stored.retrieved) {
                 stored.retrieved = true;
                 setTimeout(() => requestBodies.delete(message.url), 5000);

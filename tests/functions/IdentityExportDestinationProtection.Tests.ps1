@@ -8,7 +8,7 @@
             $parts = "$output.parts"
             $null = New-Item $parts -ItemType Directory
             $old = "{`"id`":`"A`"}`n"; $new = "{`"id`":`"B`"}`n"; $changed = "{`"id`":`"C`"}`n"
-            $from = [datetime]'2026-01-01T00:00:00Z'; $to = $from.AddHours(1)
+            $from = ([datetime]'2026-01-01T00:00:00Z').ToUniversalTime(); $to = $from.AddHours(1)
             $partName = 'chunk_0000_{0:yyyyMMddTHHmmssfffZ}_{1:yyyyMMddTHHmmssfffZ}.ndjson' -f $from, $to
             $part = Join-Path $parts $partName
             [IO.File]::WriteAllText($part, $new)
@@ -55,6 +55,70 @@
             return { throw 'Completed fixture must not be recollected' }
         } -ModuleName XDRInternals
     }
+    It 'refuses an unowned parts directory before changing any files (Force=<Forced>)' -ForEach @(
+        @{ Forced = $false }; @{ Forced = $true }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Failed -Replacement $false -Destination Missing
+        $output = $fixture.Output
+        Remove-Item -LiteralPath "$output.manifest.json"
+        $sentinel = Join-Path "$output.parts" 'unrelated.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep')
+        [IO.File]::WriteAllText("$output.partial", 'pending')
+        $arguments = $fixture.Arguments
+        { Export-XdrIdentityUserTimeline @arguments -Force:$Forced } | Should -Throw '*parts directory*'
+        Should -Invoke New-XdrIdentityTimelineExportWorker -ModuleName XDRInternals -Times 0 -Exactly
+        [IO.File]::ReadAllText($sentinel) | Should -BeExactly 'keep'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        [IO.File]::ReadAllText("$output.partial") | Should -BeExactly 'pending'
+        Test-Path "$output.manifest.json" | Should -BeFalse
+        Test-Path $output | Should -BeFalse
+    }
+
+    It 'protects unrelated files alongside manifest parts in <State> (Force=<Forced>)' -ForEach @(
+        @{ State = 'Failed'; Forced = $true }
+        @{ State = 'Publishing'; Forced = $false }
+        @{ State = 'Failed'; Forced = $false }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State $State
+        $sentinel = Join-Path "$($fixture.Output).parts" 'unrelated.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep')
+        $before = [IO.File]::ReadAllText("$($fixture.Output).manifest.json")
+        $arguments = $fixture.Arguments
+        { Export-XdrIdentityUserTimeline @arguments -Force:$Forced } | Should -Throw '*parts directory*'
+        [IO.File]::ReadAllText($sentinel) | Should -BeExactly 'keep'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
+        [IO.File]::ReadAllText("$($fixture.Output).manifest.json") | Should -BeExactly $before
+    }
+
+    It 'leaves a directory created after a completed export alone' {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
+        $arguments = $fixture.Arguments
+        $null = Export-XdrIdentityUserTimeline @arguments
+        $null = New-Item "$($fixture.Output).parts" -ItemType Directory
+        [IO.File]::WriteAllText($fixture.Part, 'new owner')
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*parts directory*'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly 'new owner'
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.New
+    }
+
+    It 'preserves files added during publication and reports retained parts' {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Failed
+        Mock Merge-XdrTimelineNdjsonPart {
+            param($Part, $DestinationPath)
+            InModuleScope XDRInternals -Parameters @{ Part = $Part; DestinationPath = $DestinationPath } {
+                $result = & $script:DestinationRealMerge -Part $Part -DestinationPath $DestinationPath
+                [IO.File]::WriteAllText((Join-Path (Split-Path $Part[0].FilePath) 'new.txt'), 'keep')
+                $result
+            }
+        } -ModuleName XDRInternals
+        $arguments = $fixture.Arguments
+        $result = Export-XdrIdentityUserTimeline @arguments
+        $result.TemporaryPartsRetained | Should -BeTrue
+        [IO.File]::ReadAllText((Join-Path "$($fixture.Output).parts" 'new.txt')) | Should -BeExactly 'keep'
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.New
+    }
+
     It 'preserves <Kind> destination on <State> resume without Force' -ForEach @(
         foreach ($state in @('InProgress', 'Failed', 'Publishing')) {
             foreach ($kind in @('newly appeared', 'same-size changed replacement', 'legacy replacement without fingerprint')) {
@@ -122,6 +186,8 @@
     It 'does not overwrite a destination that appeared during a fresh export' {
         $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Failed -Replacement $false -Destination Missing
         Remove-Item -LiteralPath "$($fixture.Output).manifest.json"
+        Remove-Item -LiteralPath $fixture.Part
+        Remove-Item -LiteralPath "$($fixture.Output).parts"
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)

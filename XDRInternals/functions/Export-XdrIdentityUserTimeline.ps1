@@ -188,49 +188,65 @@
         $resumedChunkCount = 0
         $existingOutputAtStart = Test-Path -LiteralPath $outputPath -PathType Leaf
 
-        if ($Force) {
-            foreach ($staleFile in @($manifestPath, $manifestPartialPath, $outputPartialPath)) {
-                if (Test-Path -LiteralPath $staleFile) {
-                    Remove-Item -LiteralPath $staleFile -Force -ErrorAction Stop
-                }
-            }
-            if (Test-Path -LiteralPath $partsPath) {
-                Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop
-            }
+        $partsExist = Test-Path -LiteralPath $partsPath -ErrorAction Stop
+        $unsafeParts = "Cannot verify ownership of parts directory '$partsPath'. Preserve it and choose another Path."
+        if ($partsExist -and (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or
+            (Get-Item -LiteralPath $manifestPath -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw $unsafeParts
         }
-        elseif (Test-Path -LiteralPath $manifestPath) {
+        if ((-not $Force -or $partsExist) -and (Test-Path -LiteralPath $manifestPath)) {
             try {
                 $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
-                    ConvertFrom-Json -AsHashtable -Depth 20 -ErrorAction Stop
+                    ConvertFrom-Json -AsHashtable -Depth 20 -NoEnumerate -ErrorAction Stop
                 if ($manifest -isnot [System.Collections.IDictionary]) {
                     throw 'The manifest must contain a JSON object.'
                 }
             }
             catch {
+                if ($partsExist) { throw $unsafeParts }
                 throw "Manifest '$manifestPath' could not be read. Use -Force to start a new export. $($_.Exception.Message)"
             }
         }
-        elseif ($existingOutputAtStart) {
+        elseif (-not $Force -and $existingOutputAtStart) {
             throw "Path '$outputPath' already exists without resumable state. Use -Force to replace it."
         }
 
-        $chunks = [System.Collections.Generic.List[object]]::new()
-        $chunkEnd = $rangeEnd
-        $index = 0
-        while ($chunkEnd -gt $rangeStart) {
-            $chunkStart = $chunkEnd.AddHours(-$chunkHours)
-            if ($chunkStart -lt $rangeStart) { $chunkStart = $rangeStart }
-            $chunks.Add([PSCustomObject]@{
-                    Index = $index; FromDate = $chunkStart; ToDate = $chunkEnd
-                    DurationTicks = ($chunkEnd - $chunkStart).Ticks; Attempt = 0
-                    FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $index, $chunkStart, $chunkEnd)
-                })
-            $index++
-            $chunkEnd = $chunkStart
-        }
+        $newChunkPlan = {
+            param([datetime]$Start, [datetime]$End)
 
+            $chunks = [System.Collections.Generic.List[object]]::new()
+            $chunkEnd = $End
+            $index = 0
+            while ($chunkEnd -gt $Start) {
+                $chunkStart = $chunkEnd.AddHours(-$chunkHours)
+                if ($chunkStart -lt $Start) { $chunkStart = $Start }
+                $chunks.Add([PSCustomObject]@{
+                        Index = $index; FromDate = $chunkStart; ToDate = $chunkEnd
+                        DurationTicks = ($chunkEnd - $chunkStart).Ticks; Attempt = 0
+                        FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $index, $chunkStart, $chunkEnd)
+                    })
+                $index++
+                $chunkEnd = $chunkStart
+            }
+            return ,$chunks
+        }
+        $chunks = & $newChunkPlan $rangeStart $rangeEnd
+
+        # A replacement can target a different range. Validate ownership against
+        # the previous export's own plan before discarding any of its state.
         if ($manifest) {
-            $compatible =
+            $plan = $chunks
+            if ($Force) {
+                $oldStart = ([datetime]$manifest.FromDateUtc).ToUniversalTime()
+                $oldEnd = ([datetime]$manifest.ToDateUtc).ToUniversalTime()
+                if ($manifest.SchemaVersion -ne 2 -or $manifest.ChunkHours -ne $chunkHours -or
+                    $manifest.IdentityFingerprint -notmatch '^[0-9a-f]{64}$' -or
+                    $oldStart -ge $oldEnd -or ($oldEnd - $oldStart).TotalDays -gt 180) {
+                    throw $unsafeParts
+                }
+                $plan = & $newChunkPlan $oldStart $oldEnd
+            }
+            elseif (-not (
                 [int]$manifest.SchemaVersion -eq 2 -and
                 [int]$manifest.CanonicalizationVersion -eq 2 -and
                 [string]$manifest.IdentityFingerprint -eq $identityFingerprint -and
@@ -239,15 +255,15 @@
                 [int]$manifest.ChunkHours -eq $chunkHours -and
                 [int]$manifest.PageSize -eq $pageSize -and
                 [string]$manifest.PaginationStrategy -eq $paginationStrategy
-            if (-not $compatible) {
+            )) {
                 throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
             }
             # Validate the entire mapping before checking, deleting, or publishing any parts.
-            $invalidPlan = "Manifest '$manifestPath' does not match the requested chunk plan. Use -Force to discard it or choose another Path."
-            if ($manifest.Chunks -isnot [array] -or $manifest.Chunks.Count -ne $chunks.Count) {
+            $invalidPlan = "Manifest '$manifestPath' does not match the requested chunk plan. Preserve the existing files and choose another Path."
+            if ($manifest.Chunks -isnot [array] -or $manifest.Chunks.Count -ne $plan.Count) {
                 throw $invalidPlan
             }
-            foreach ($plannedChunk in $chunks) {
+            foreach ($plannedChunk in $plan) {
                 $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
                 try {
                     $matchesPlan = $manifestChunk -is [System.Collections.IDictionary] -and
@@ -263,6 +279,55 @@
                 }
                 if (-not $matchesPlan) { throw $invalidPlan }
             }
+        }
+
+        # Never recursively remove this directory. Only regular files named by
+        # the validated plan may be touched, including interrupted worker writes.
+        $checkParts = {
+            param($Plan)
+
+            $directory = Get-Item -LiteralPath $partsPath -Force -ErrorAction Stop
+            if (-not $directory.PSIsContainer -or $directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw $unsafeParts
+            }
+            $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($chunk in $Plan) {
+                $null = $allowed.Add($chunk.FileName)
+                $null = $allowed.Add("$($chunk.FileName).partial")
+            }
+            foreach ($entry in $directory.GetFileSystemInfos()) {
+                if (-not $allowed.Contains($entry.Name) -or $entry.Attributes -band
+                    ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                    throw $unsafeParts
+                }
+                $entry.FullName
+            }
+        }
+        $removeParts = {
+            param($Plan)
+
+            $files = @(& $checkParts $Plan)
+            foreach ($file in $files) { [IO.File]::Delete($file) }
+            [IO.Directory]::Delete($partsPath, $false)
+        }
+        if ($partsExist) {
+            if ($manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete') -or
+                ($manifest.State -eq 'Complete' -and $manifest.Summary.PartsRetained -ne $true)) {
+                throw $unsafeParts
+            }
+            if ($Force) {
+                & $removeParts $plan
+                $partsExist = $false
+            }
+            else { $null = & $checkParts $plan }
+        }
+        if ($Force) {
+            foreach ($staleFile in @($manifestPath, $manifestPartialPath, $outputPartialPath)) {
+                if (Test-Path -LiteralPath $staleFile) {
+                    Remove-Item -LiteralPath $staleFile -Force -ErrorAction Stop
+                }
+            }
+            $manifest = $null
         }
 
         # Both publication paths must independently recheck overwrite permission and identity.
@@ -308,8 +373,8 @@
 
             if ($validOutput) {
                 $partsRetained = $false
-                if (Test-Path -LiteralPath $partsPath) {
-                    try { Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop }
+                if ($partsExist) {
+                    try { & $removeParts $chunks }
                     catch { $partsRetained = $true }
                 }
                 $manifest.State = 'Complete'
@@ -371,7 +436,9 @@
             }
         }
 
-        New-Item -Path $partsPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        if (-not $partsExist) {
+            New-Item -Path $partsPath -ItemType Directory -ErrorAction Stop | Out-Null
+        }
         foreach ($plannedChunk in $chunks) {
             $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
             if ([string]$manifestChunk.Status -eq 'Completed') {
@@ -609,7 +676,7 @@
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
 
         $partsRetained = $false
-        try { Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop }
+        try { & $removeParts $chunks }
         catch {
             $partsRetained = $true
             Write-Warning "The export completed, but temporary parts could not be removed from '$partsPath': $($_.Exception.Message)"

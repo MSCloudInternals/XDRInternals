@@ -8,7 +8,10 @@ Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' `
 Supply one selector (`-Upn`, `-AadId`, `-Sid`, or `-RadiusUserId`) and a range of
 up to 180 days. To resume an interrupted export, rerun the same command with the
 same selector, UTC bounds, and path, omitting `-Force`. Preserve the manifest and
-parts directory between invocations.
+parts directory between invocations. Choose a fresh path if a `.parts` directory
+already exists without a valid export manifest. Even with `-Force`, the exporter
+checks the previous window plan and refuses directories containing unexpected
+entries or links. Cleanup removes only planned part files and their partials.
 
 ## Export lifecycle
 
@@ -27,8 +30,9 @@ The identity endpoint is not a continuation API. It accepts POST bodies containi
 share a timestamp: adjacent pages can repeat records while omitting different records.
 The exporter therefore sends `skip = 0` and pages by timestamp. It validates that:
 
-- `count` equals the number of returned records;
-- `errors` has no properties (the successful response is an empty object);
+- `count` is an integer equal to the length of the `data` array, including empty
+  and single-record pages, and does not exceed the requested page size;
+- `errors` is an empty JSON object;
 - every `Timestamp` is parseable, descending, and inside the service envelope
   with only the exact lower-bound padding exception described below;
 - only representations differing in observed volatile fields share a duplicate key.
@@ -36,7 +40,7 @@ The exporter therefore sends `skip = 0` and pages by timestamp. It validates tha
 To implement a conventional half-open `[FromDate, ToDate)` interval, the worker sends
 Unix-second bounds `(ceil(FromDate)-1 second, ceil(ToDate))`. Portal probes also observed
 rows exactly equal to the sent lower bound. The exporter tolerates that
-equality only when it is below the logical `FromDate`, and omit it from output. Rows
+equality only when it is below the logical `FromDate`, and omits it from output. Rows
 strictly below the sent lower bound or at/above the sent upper bound still fail closed.
 Raw ordering, page length and complete-second withholding include the padding rows;
 filtering them does not turn a full page into a short response. An entirely full
@@ -56,7 +60,9 @@ representations can recur with different `Id`, `RowNumber`, and `Description` va
 The duplicate key therefore combines the timestamp, `EventId` when present, and a
 canonical payload hash excluding those three observed volatile fields. The first raw
 object is retained unchanged and later matching representations are counted. Stable
-payload differences remain separate events.
+payload differences remain separate events. Offsetless timestamps are interpreted
+as UTC, matching the getter. If JSON serialization would truncate the stable payload
+or output record at depth 100, the window fails before publication.
 
 The identity manifest also supports a recoverable `Publishing` state. The expected final
 length and SHA-256 are committed before the atomic move, allowing an interrupted rerun

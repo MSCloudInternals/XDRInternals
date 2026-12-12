@@ -65,19 +65,22 @@ function processRequest(request) {
             if (replayableBackgroundBody) {
                 try { body = JSON.parse(replayableBackgroundBody); } catch (e) { body = replayableBackgroundBody; }
             }
+            let validationBody = null;
             if (validationRequest) {
                 const harText = request.request.postData?.text;
                 if (typeof harText === 'string') {
                     try {
-                        const capturedBody = JSON.parse(harText);
-                        if (typeof capturedBody?.QueryText === 'string') body = capturedBody;
+                        body = JSON.parse(harText);
+                        validationBody = harText;
                     } catch {
                         // Keep the method-compatible cache entry if HAR text is invalid.
                     }
                 }
-                if (typeof body?.QueryText !== 'string') {
+                if (typeof body?.QueryText !== 'string' || body.QueryText.length === 0) {
                     matchedCmdlet = null;
                     body = null;
+                } else {
+                    validationBody = null;
                 }
             }
 
@@ -96,6 +99,7 @@ function processRequest(request) {
                 headers,
                 cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
                 schemaBody,
+                validationBody,
                 schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
                 body,
@@ -250,10 +254,11 @@ function generatePowerShellCode(data) {
         return code;
     }
 
-    if (data.schemaBody != null) {
+    const replayBody = data.validationBody ?? data.schemaBody;
+    if (replayBody != null) {
         const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
         const contentType = data.schemaContentType ? ` -ContentType ${quote(data.schemaContentType)}` : '';
-        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(data.schemaBody)}`;
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(replayBody)}`;
     }
 
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;

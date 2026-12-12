@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const repoRoot = join(__dirname, '..', '..');
 
-async function captureValidationBodies(t, commands) {
+async function captureValidationBodies(t, commands, rawBody = false) {
     const temp = mkdtempSync(join(tmpdir(), 'xdray-validator-'));
     t.after(() => rmSync(temp, { recursive: true, force: true }));
     const script = join(temp, 'mock-validation.ps1');
@@ -27,7 +27,7 @@ $requests = & (Get-Module XDRInternals) {
             Uri = $Uri
             Method = $Method
             ContentType = $ContentType
-            Body = ConvertFrom-Json -InputObject $Body -AsHashtable -DateKind String
+            Body = ${rawBody ? '$Body' : 'ConvertFrom-Json -InputObject $Body -AsHashtable -DateKind String'}
         }
     }
     $left = 'left was expanded'
@@ -119,7 +119,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 }
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
-    test(`${browser} uses the validation POST body when another method overwrites the cache`, async () => {
+    test(`${browser} uses the validation POST body when the cache can belong to another request`, async t => {
         const folder = join(repoRoot, browser);
         const element = () => ({ style: {}, appendChild() {}, addEventListener() {} });
         let onBeforeRequest;
@@ -168,7 +168,26 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.equal(render({ mimeType: 'application/json', text: '{' }), generic);
         capture('POST', put);
         assert.equal(render({ mimeType: 'application/json', text: post }), validator);
+        const nonBindableBodies = [
+            ' { } ',
+            '{"QueryText":null}',
+            '{"QueryText":""}',
+            '{"QueryText":1,"HuntingRule":{"Label":"it’s $left"}}',
+            '{"QueryText":["print 1"]}',
+            '{"QueryText":{"text":"print 1"}}',
+            'null'
+        ];
+        const commands = nonBindableBodies.map(text => render({ mimeType: 'application/json', text }));
+        const quote = text => `'${text.replace(/['‘’‚‛]/g, char => char + char)}'`;
+        assert.deepEqual(commands, nonBindableBodies.map(text =>
+            `Invoke-XdrRestMethod -Uri '${url}' -Method 'POST' -Body ${quote(text)}`));
+        assert.deepEqual(await captureValidationBodies(t, commands, true), nonBindableBodies.map(text => ({
+            Uri: url, Method: 'POST', ContentType: 'application/json', Body: text
+        })));
+
         capture('POST', '{}');
+        assert.equal(render(), generic);
+        capture('POST', '{"QueryText":""}');
         assert.equal(render(), generic);
     });
 }

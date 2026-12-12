@@ -74,7 +74,9 @@ function processRequest(request) {
         { type: 'GET_REQUEST_BODY', url: request.request.url },
         (response) => {
             // The background cache is keyed by URL, so another verb can own the entry.
-            const backgroundBody = response?.success && (!schemaRequest || !response.method || response.method === method)
+            const validationRequest = matchedCmdlet === 'Invoke-XdrHuntingQueryValidation';
+            const backgroundBody = response?.success &&
+                (!(schemaRequest || validationRequest) || !response.method || response.method === method)
                 ? response.body : null;
             // Parsed formData groups values by key and is not the original wire body.
             const replayableBackgroundBody = schemaRequest && response?.bodyFromFormData ? null : backgroundBody;
@@ -85,6 +87,25 @@ function processRequest(request) {
                     body = JSON.parse(replayableBackgroundBody);
                 } catch (e) {
                     body = replayableBackgroundBody;
+                }
+            }
+
+            let validationBody = null;
+            if (validationRequest) {
+                const harText = request.request.postData?.text;
+                if (typeof harText === 'string') {
+                    try {
+                        body = JSON.parse(harText);
+                        validationBody = harText;
+                    } catch {
+                        // Keep the method-compatible cache entry if HAR text is invalid.
+                    }
+                }
+                if (typeof body?.QueryText !== 'string' || body.QueryText.length === 0) {
+                    matchedCmdlet = null;
+                    body = null;
+                } else {
+                    validationBody = null;
                 }
             }
 
@@ -103,6 +124,7 @@ function processRequest(request) {
                 headers: headers,
                 cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
                 schemaBody,
+                validationBody,
                 schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
                 body: body,
@@ -223,6 +245,25 @@ function generatePowerShellCode(data) {
         return current;
     }
 
+    if (data.cmdlet === 'Invoke-XdrHuntingQueryValidation') {
+        function quoteLiteral(value) {
+            // PowerShell also recognizes smart single quotes as delimiters.
+            return `'${value.replace(/['‘’‚‛]/g, quote => quote + quote)}'`;
+        }
+
+        code = `# ${data.cmdlet}\n${data.cmdlet}`;
+        const queryText = resolveValue(data, data.parameters.QueryText);
+        const huntingRule = resolveValue(data, data.parameters.HuntingRule);
+        if (queryText != null) {
+            code += ` -QueryText ${quoteLiteral(String(queryText))}`;
+        }
+        if (huntingRule != null) {
+            const json = quoteLiteral(JSON.stringify(huntingRule));
+            code += ` -HuntingRule (ConvertFrom-Json -InputObject ${json} -AsHashtable -NoEnumerate -DateKind String)`;
+        }
+        return code;
+    }
+
     if (data.cmdlet !== 'Invoke-XdrRestMethod') {
         code += `# ${data.cmdlet}\n`;
         code += `${data.cmdlet}`;
@@ -266,10 +307,11 @@ function generatePowerShellCode(data) {
     }
 
     // Only use Invoke-XdrRestMethod when no native cmdlet is found
-    if (data.schemaBody != null) {
+    const replayBody = data.validationBody ?? data.schemaBody;
+    if (replayBody != null) {
         const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
         const contentType = data.schemaContentType ? ` -ContentType ${quote(data.schemaContentType)}` : '';
-        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(data.schemaBody)}`;
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(replayBody)}`;
     }
 
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;

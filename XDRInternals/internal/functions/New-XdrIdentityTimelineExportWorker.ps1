@@ -287,6 +287,8 @@
                             $boundaryTimestampCount++
                         }
 
+                        # Even a duplicate can carry an over-depth volatile field.
+                        $eventJson = $eventItem | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
                         $eventKey = & $getEventKey $eventItem $timestamp
                         if (-not $pageKeys.Add($eventKey)) {
                             $duplicateRepresentationCount++
@@ -296,7 +298,7 @@
                                 Timestamp = $timestamp
                                 UnixSecond = $timestampUnixSecond
                                 Key = $eventKey
-                                Json = ($eventItem | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop)
+                                Json = $eventJson
                             })
                     }
 

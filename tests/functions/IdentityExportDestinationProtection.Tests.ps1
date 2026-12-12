@@ -20,7 +20,7 @@
             $manifest = [ordered]@{
                 SchemaVersion = 2; State = $State; IdentityFingerprint = $fingerprint; IdentitySelector = 'Upn'
                 FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o'); ChunkHours = 12; PageSize = 1000
-                PaginationStrategy = 'TimestampKeysetV3'; CanonicalizationVersion = 2; Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'
+                PaginationStrategy = 'TimestampKeysetV4'; CanonicalizationVersion = 2; Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'
                 ReplaceExisting = $Replacement; CreatedUtc = $from.ToString('o'); UpdatedUtc = $from.ToString('o'); Summary = $null
                 Replacement = $(if ($Replacement) { @{ FileBytes = [Text.Encoding]::UTF8.GetByteCount($old); FileSha256 = $oldHash } } else { $null })
                 Chunks = @(@{
@@ -55,6 +55,87 @@
             return { throw 'Completed fixture must not be recollected' }
         } -ModuleName XDRInternals
     }
+    It 'rejects hash-valid V3 empty data in <_> before touching the export' -ForEach @('Failed', 'Publishing', 'Complete') {
+        $state = $_
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing -Destination Missing -Replacement $false
+        $output = $fixture.Output
+        $arguments = $fixture.Arguments
+        $manifest = $fixture.Manifest
+        $manifest.PaginationStrategy = 'TimestampKeysetV3'
+        $manifest.State = $state
+        [IO.File]::WriteAllText($fixture.Part, '')
+        foreach ($record in @($manifest.Chunks[0], $manifest.Summary)) {
+            $record.FileBytes = 0
+            $record.FileSha256 = (Get-FileHash $fixture.Part).Hash
+            $record.EventCount = 0
+        }
+        Remove-Item -LiteralPath "$output.partial"
+        if ($state -eq 'Publishing') { [IO.File]::WriteAllText("$output.partial", '') }
+        if ($state -eq 'Complete') { [IO.File]::WriteAllText($output, '') }
+        $before = $manifest | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText("$output.manifest.json", $before)
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*does not match this request*'
+        [IO.File]::ReadAllText("$output.manifest.json") | Should -BeExactly $before
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly ''
+        Test-Path $output | Should -Be ($state -eq 'Complete')
+        Test-Path "$output.partial" | Should -Be ($state -eq 'Publishing')
+    }
+
+    It 'protects an existing <Suffix> <Kind> before collection (Force=<Forced>)' -ForEach @(
+        foreach ($suffix in @('.partial', '.manifest.json.partial')) {
+            foreach ($kind in @('file', 'link', 'dangling link')) {
+                foreach ($forced in @($true, $false)) {
+                    @{ Suffix = $suffix; Kind = $kind; Forced = $forced }
+                }
+            }
+        }
+    ) {
+        $output = Join-Path $TestDrive "$([guid]::NewGuid()).ndjson"
+        $sidecar = "$output$Suffix"
+        $target = "$output.sentinel"
+        if ($Kind -eq 'file') { [IO.File]::WriteAllText($sidecar, 'keep') }
+        else {
+            if ($Kind -eq 'link') { [IO.File]::WriteAllText($target, 'keep') }
+            $null = New-Item -ItemType SymbolicLink -Path $sidecar -Target $target
+        }
+        $from = [datetime]'2026-01-01Z'
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $from -ToDate $from.AddHours(1) -Path $output -Force:$Forced } |
+            Should -Throw '*sidecar*'
+        Should -Invoke New-XdrIdentityTimelineExportWorker -ModuleName XDRInternals -Times 0 -Exactly
+        if ($Kind -ne 'file') { (Get-Item -LiteralPath $sidecar -Force).LinkType | Should -Be 'SymbolicLink' }
+        if ($Kind -eq 'dangling link') { Test-Path $target | Should -BeFalse }
+        else { [IO.File]::ReadAllText($sidecar) | Should -BeExactly 'keep' }
+        Test-Path "$output.manifest.json" | Should -BeFalse
+        Test-Path "$output.parts" | Should -BeFalse
+        Test-Path $output | Should -BeFalse
+    }
+
+    It 'refuses <Kind> during Publishing before modifying recovery files (Force=<Forced>)' -ForEach @(
+        foreach ($kind in @('wrong hash', 'linked partial', 'manifest temporary')) {
+            foreach ($forced in @($true, $false)) { @{ Kind = $kind; Forced = $forced } }
+        }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
+        $arguments = $fixture.Arguments
+        $output = $fixture.Output
+        $before = [IO.File]::ReadAllText("$output.manifest.json")
+        switch ($Kind) {
+            'wrong hash' { [IO.File]::WriteAllText("$output.partial", $fixture.Changed) }
+            'linked partial' {
+                [IO.File]::Move("$output.partial", "$output.sentinel")
+                $null = New-Item -ItemType SymbolicLink -Path "$output.partial" -Target "$output.sentinel"
+            }
+            'manifest temporary' { [IO.File]::WriteAllText("$output.manifest.json.partial", 'keep') }
+        }
+        { Export-XdrIdentityUserTimeline @arguments -Force:$Forced } | Should -Throw '*sidecar*'
+        [IO.File]::ReadAllText("$output.manifest.json") | Should -BeExactly $before
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        [IO.File]::ReadAllText($output) | Should -BeExactly $fixture.Old
+        if ($Kind -eq 'linked partial') { (Get-Item "$output.partial").LinkType | Should -Be 'SymbolicLink' }
+        if ($Kind -eq 'manifest temporary') { [IO.File]::ReadAllText("$output.manifest.json.partial") | Should -BeExactly 'keep' }
+        if ($Kind -eq 'wrong hash') { [IO.File]::ReadAllText("$output.partial") | Should -BeExactly $fixture.Changed }
+    }
+
     It 'refuses an unowned parts directory before changing any files (Force=<Forced>)' -ForEach @(
         @{ Forced = $false }; @{ Forced = $true }
     ) {
@@ -210,8 +291,12 @@
         Test-Path "$($fixture.Output).parts" | Should -BeTrue
         Test-Path "$($fixture.Output).partial" | Should -BeTrue
     }
-    It 'records authorization during Force and resumes completed parts after a failed replacement' {
-        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Failed
+    It 'records authorization during Force over <_> and resumes only new parts after a failed replacement' -ForEach @('Failed', 'Publishing') {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State $_
+        if ($_ -eq 'Publishing') {
+            $fixture.Manifest.PaginationStrategy = 'TimestampKeysetV3'
+            [IO.File]::WriteAllText("$($fixture.Output).manifest.json", ($fixture.Manifest | ConvertTo-Json -Depth 20))
+        }
         $arguments = $fixture.Arguments
         $arguments.ToDate = $arguments.FromDate.AddDays(1)
         $oldHash = (Get-FileHash $fixture.Output).Hash.ToLowerInvariant()
@@ -229,6 +314,9 @@
         { Export-XdrIdentityUserTimeline @arguments -Force } | Should -Throw '*preserved for resume*'
         [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
         $manifest = Get-Content "$($fixture.Output).manifest.json" -Raw | ConvertFrom-Json
+        $manifest.PaginationStrategy | Should -Be 'TimestampKeysetV4'
+        Test-Path "$($fixture.Output).partial" | Should -BeFalse
+        Test-Path "$($fixture.Output).manifest.json.partial" | Should -BeFalse
         $manifest.ReplaceExisting | Should -BeTrue
         $manifest.Replacement.FileSha256 | Should -Be $oldHash
         $manifest.Replacement.FileBytes | Should -Be 11

@@ -35,13 +35,18 @@
         }
     }
 
-    It 'rejects truncation in <_> before deduplication or part publication' -ForEach @('Payload', 'Description') {
-        InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; Field = $_ } {
+    It 'rejects truncation in <Field> before publication with shallow row <Shallow>' -ForEach @(
+        @{ Field = 'Payload'; Shallow = -1 }
+        @{ Field = 'Description'; Shallow = 0 }
+        @{ Field = 'Description'; Shallow = 1 }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; Field = $Field; Shallow = $Shallow } {
             $script:Rows = foreach ($leaf in 'left', 'right') {
                 $nested = $leaf
                 for ($i = 0; $i -lt 105; $i++) { $nested = [pscustomobject]@{ child = $nested } }
                 [pscustomobject]@{ Timestamp='2026-01-01T00:00:01Z'; EventId='shared'; $Field=$nested }
             }
+            if ($Shallow -ge 0) { $script:Rows[$Shallow].Description = 'short' }
             Mock Invoke-RestMethod { [pscustomobject]@{ count=2; data=$script:Rows; errors=[pscustomobject]@{} } }
             $chunk = [pscustomobject]@{ Index=0; FromDate=[datetime]'2026-01-01Z'; ToDate=[datetime]'2026-01-02Z'; FileName='deep.ndjson' }
             $shared = @{ PartsPath=$Root; BaseUrl='https://example.invalid'; CookieData=@(); HeadersData=@{}; PageSize=1000; MaxRetries=1; RequestTimeoutSeconds=30 }

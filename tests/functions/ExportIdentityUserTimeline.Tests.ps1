@@ -339,7 +339,7 @@
         $manifest.IdentityFingerprint | Should -Match '^[0-9a-f]{64}$'
         $manifest.State | Should -Be 'Complete'
         $manifest.ChunkHours | Should -Be 12
-        $manifest.PaginationStrategy | Should -Be 'TimestampKeysetV3'
+        $manifest.PaginationStrategy | Should -Be 'TimestampKeysetV4'
         $result.FileSha256 | Should -Be (Get-FileHash -LiteralPath $outputPath).Hash.ToLowerInvariant()
     }
 
@@ -658,7 +658,7 @@
             Should -Throw -ExpectedMessage '*does not match this request*'
         [IO.File]::ReadAllText($manifestPath) | Should -BeExactly $legacyManifest
 
-        $manifest.PaginationStrategy = 'TimestampKeysetV3'
+        $manifest.PaginationStrategy = 'TimestampKeysetV4'
         $manifest.Chunks[-1].FileName = 'different-part.ndjson'
         $invalidManifest = $manifest | ConvertTo-Json -Depth 20
         [IO.File]::WriteAllText($manifestPath, $invalidManifest)

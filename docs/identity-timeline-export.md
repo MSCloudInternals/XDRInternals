@@ -13,6 +13,13 @@ already exists without a valid export manifest. Even with `-Force`, the exporter
 checks the previous window plan and refuses directories containing unexpected
 entries or links. Cleanup removes only planned part files and their partials.
 
+Only `TimestampKeysetV4` manifests support resume and completed-output reuse.
+Earlier generations could accept incomplete responses. Use a fresh path or
+`-Force` to collect all windows again. A preexisting `.partial` must be a regular
+file matching the length and SHA-256 recorded in a `Publishing` manifest.
+If a partial cannot be verified or a `.manifest.json.partial` exists, preserve
+those files and choose a fresh path. These checks also apply with `-Force`.
+
 ## Export lifecycle
 
 `Export-XdrIdentityUserTimeline` resolves one user, fingerprints the canonical API
@@ -62,7 +69,8 @@ canonical payload hash excluding those three observed volatile fields. The first
 object is retained unchanged and later matching representations are counted. Stable
 payload differences remain separate events. Offsetless timestamps are interpreted
 as UTC, matching the getter. If JSON serialization would truncate the stable payload
-or output record at depth 100, the window fails before publication.
+or output record at depth 100, the window fails before publication. This check
+includes volatile fields on duplicate rows.
 
 The identity manifest also supports a recoverable `Publishing` state. The expected final
 length and SHA-256 are committed before the atomic move, allowing an interrupted rerun

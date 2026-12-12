@@ -164,21 +164,40 @@
         $manifestPartialPath = "$manifestPath.partial"
         $partsPath = "$outputPath.parts"
         $outputPartialPath = "$outputPath.partial"
+        # Check the directory entry itself, including dangling links. Only a
+        # committed Publishing manifest can establish ownership of an output partial.
+        $testSidecar = {
+            param([string]$FilePath)
+
+            try { $attributes = [IO.File]::GetAttributes($FilePath) }
+            catch [IO.FileNotFoundException] { return $false }
+            if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
+            }
+            return $true
+        }
         $writeManifest = {
             param($Manifest)
 
             $Manifest.UpdatedUtc = [datetime]::UtcNow.ToString('o')
-            [System.IO.File]::WriteAllText(
-                $manifestPartialPath,
-                ($Manifest | ConvertTo-Json -Depth 20),
-                [System.Text.UTF8Encoding]::new($false)
-            )
-            [System.IO.File]::Move($manifestPartialPath, $manifestPath, $true)
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($Manifest | ConvertTo-Json -Depth 20 -ErrorAction Stop))
+            # Create exclusively in the destination directory and commit by rename.
+            $temporary = Join-Path $outputDirectory ([IO.Path]::GetRandomFileName())
+            $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                try { $stream.Write($bytes, 0, $bytes.Length) }
+                finally { $stream.Dispose() }
+                [IO.File]::Move($temporary, $manifestPath, $true)
+            }
+            catch {
+                [IO.File]::Delete($temporary)
+                throw
+            }
         }
 
         $chunkHours = 12
         $pageSize = 1000
-        $paginationStrategy = 'TimestampKeysetV3'
+        $paginationStrategy = 'TimestampKeysetV4'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -190,11 +209,13 @@
 
         $partsExist = Test-Path -LiteralPath $partsPath -ErrorAction Stop
         $unsafeParts = "Cannot verify ownership of parts directory '$partsPath'. Preserve it and choose another Path."
-        if ($partsExist -and (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or
-            (Get-Item -LiteralPath $manifestPath -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw $unsafeParts
+        $hasManifest = & $testSidecar $manifestPath
+        if ($partsExist -and -not $hasManifest) { throw $unsafeParts }
+        if (& $testSidecar $manifestPartialPath) {
+            throw "Cannot verify ownership of sidecar '$manifestPartialPath'. Preserve it and choose another Path."
         }
-        if ((-not $Force -or $partsExist) -and (Test-Path -LiteralPath $manifestPath)) {
+        $hasPartial = & $testSidecar $outputPartialPath
+        if ((-not $Force -or $partsExist -or $hasPartial) -and $hasManifest) {
             try {
                 $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
                     ConvertFrom-Json -AsHashtable -Depth 20 -NoEnumerate -ErrorAction Stop
@@ -254,7 +275,7 @@
                 ([datetime]$manifest.ToDateUtc).ToUniversalTime().Ticks -eq $rangeEnd.Ticks -and
                 [int]$manifest.ChunkHours -eq $chunkHours -and
                 [int]$manifest.PageSize -eq $pageSize -and
-                [string]$manifest.PaginationStrategy -eq $paginationStrategy
+                $manifest.PaginationStrategy -is [string] -and $manifest.PaginationStrategy -ceq $paginationStrategy
             )) {
                 throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
             }
@@ -278,6 +299,18 @@
                     throw $invalidPlan
                 }
                 if (-not $matchesPlan) { throw $invalidPlan }
+            }
+        }
+
+        if ($hasPartial) {
+            if (-not $manifest) { throw "No manifest owns sidecar '$outputPartialPath'. Choose another Path." }
+            $summary = $manifest.Summary
+            if ($manifest.State -isnot [string] -or $manifest.State -ne 'Publishing' -or
+                $summary -isnot [System.Collections.IDictionary] -or $summary.FileBytes -isnot [long] -or
+                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$' -or
+                (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne $summary.FileBytes -or
+                (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $summary.FileSha256) {
+                throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
             }
         }
 
@@ -322,11 +355,7 @@
             else { $null = & $checkParts $plan }
         }
         if ($Force) {
-            foreach ($staleFile in @($manifestPath, $manifestPartialPath, $outputPartialPath)) {
-                if (Test-Path -LiteralPath $staleFile) {
-                    Remove-Item -LiteralPath $staleFile -Force -ErrorAction Stop
-                }
-            }
+            if ($hasPartial) { [IO.File]::Delete($outputPartialPath) }
             $manifest = $null
         }
 
@@ -358,15 +387,14 @@
                 }
             }
 
-            if (-not $validOutput -and [string]$manifest.State -eq 'Publishing' -and
-                (Test-Path -LiteralPath $outputPartialPath -PathType Leaf)) {
-                $validPartial = (Get-Item -LiteralPath $outputPartialPath).Length -eq $expectedBytes
-                if ($validPartial) {
-                    $validPartial = (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
+            if ($hasPartial) {
+                if ($validOutput) {
+                    [IO.File]::Delete($outputPartialPath)
                 }
-                if ($validPartial) {
+                else {
                     $replaceDestination = & $assertPublicationDestination
-                    [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+                    $null = & $testSidecar $outputPartialPath
+                    [IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
                     $validOutput = $true
                 }
             }
@@ -400,9 +428,6 @@
             }
             $null = & $assertPublicationDestination
             $manifest.State = 'InProgress'
-            if (Test-Path -LiteralPath $outputPartialPath) {
-                Remove-Item -LiteralPath $outputPartialPath -Force -ErrorAction SilentlyContinue
-            }
         }
 
         if ($manifest) { $null = & $assertPublicationDestination }
@@ -646,7 +671,7 @@
             throw "Finalizing the identity timeline requires at least $([math]::Round($requiredMergeBytes / 1GB, 2)) GiB free. Completed parts were preserved for resume."
         }
 
-        if (Test-Path -LiteralPath $outputPartialPath) { Remove-Item -LiteralPath $outputPartialPath -Force }
+        # The merger creates the file exclusively. Never unlink a late arrival.
         $mergeStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         $mergeResult = Merge-XdrTimelineNdjsonPart -Part $orderedParts -DestinationPath $outputPartialPath
         $mergeStopwatch.Stop()
@@ -673,6 +698,7 @@
         }
         & $writeManifest $manifest
         $replaceDestination = & $assertPublicationDestination
+        $null = & $testSidecar $outputPartialPath
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
 
         $partsRetained = $false

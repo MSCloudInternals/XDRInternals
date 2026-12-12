@@ -64,7 +64,10 @@ async function loadCapture(browser) {
 
 const endpoints = [
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
-    ['Get-XdrEndpointWebContentFilteringPolicy', '/mtp/userRequests/webcategory/policies']
+    ['Get-XdrEndpointWebContentFilteringPolicy', '/mtp/userRequests/webcategory/policies'],
+    ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/IP', 'IP'],
+    ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/DeviceTag', 'DeviceTag'],
+    ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/deviceTag/default', 'DefaultDeviceTag']
 ];
 const transportCheck = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -149,9 +152,10 @@ const groupedFields = { a: ['a+b', 'a b'], 'b & c': ["O'Neil $name"], empty: [''
 const groupedForm = 'a=a%2Bb&a=a+b&b+%26+c=O%27Neil+%24name&empty=';
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
-    for (const [cmdlet, path] of endpoints) {
+    for (const [cmdlet, path, type] of endpoints) {
         const url = 'https://security.microsoft.com/apiproxy' + path;
-        const getter = `# ${cmdlet}\n${cmdlet}`;
+        const typeArgument = type ? ` -Type "${type}"` : '';
+        const getter = `# ${cmdlet}\n${cmdlet}${typeArgument}`;
         const odataUrl = url + "?$filter=Name%20eq%20'O''Neil'&$select=Name&extra=a%2Bb&extra=";
         const cached = (method, body) => ({ method, requestBody: raw(body) });
         const cases = [
@@ -194,13 +198,13 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        test(`${browser} ${cmdlet}: plain GET uses the named getter`, async () => {
+        test(`${browser} ${cmdlet}${typeArgument}: plain GET uses the named getter`, async () => {
             const capture = await loadCapture(browser);
             assert.equal(capture({ method: 'GET', url }, { method: 'GET' }), getter);
             assert.equal(capture({ method: 'GET', url }, cached('POST', json)), getter);
         });
 
-        test(`${browser} ${cmdlet}: generic replay through mocked PowerShell transport`, async t => {
+        test(`${browser} ${cmdlet}${typeArgument}: generic replay through mocked PowerShell transport`, async t => {
             const commands = [];
             for (const [, request, background] of cases) {
                 commands.push((await loadCapture(browser))(request, background));

@@ -108,7 +108,8 @@ function processRequest(request) {
                 timestamp: new Date().toISOString()
             };
             if (matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
-                matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy') {
+                matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
+                matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
                 applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response);
             }
 

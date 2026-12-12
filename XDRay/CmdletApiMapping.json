@@ -1,7 +1,9 @@
 ﻿[
   {
     "Cmdlet": "ConvertTo-XdrEncodedAdvancedHuntingQuery",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/queries/encode",
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/queries/encode",
+    "Method": "POST",
+    "Query": "",
     "Parameters": {
       "QueryText": "body.QueryText"
     }

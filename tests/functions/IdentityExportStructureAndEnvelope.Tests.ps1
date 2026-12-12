@@ -3,6 +3,57 @@
         $caseRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item $caseRoot -ItemType Directory
     }
+    It 'checks the raw timeline envelope for <Case>' -ForEach @(
+        @{ Case = 'null count'; Json = '{"count":null,"data":[],"errors":{}}' }
+        @{ Case = 'boolean count'; Json = '{"count":false,"data":[],"errors":{}}' }
+        @{ Case = 'fractional count'; Json = '{"count":0.1,"data":[],"errors":{}}' }
+        @{ Case = 'string count'; Json = '{"count":"0","data":[],"errors":{}}' }
+        @{ Case = 'null errors'; Json = '{"count":0,"data":[],"errors":null}' }
+        @{ Case = 'boolean errors'; Json = '{"count":0,"data":[],"errors":true}' }
+        @{ Case = 'numeric errors'; Json = '{"count":0,"data":[],"errors":1}' }
+        @{ Case = 'null data'; Json = '{"count":0,"data":null,"errors":{}}' }
+        @{ Case = 'scalar row'; Json = '{"count":1,"data":{"Timestamp":"2026-01-01T00:00:01Z"},"errors":{}}' }
+        @{ Case = 'Count masks mismatch'; Json = '{"count":0,"data":[{"Timestamp":"2026-01-01T00:00:01Z","Count":0}],"errors":{}}' }
+        @{ Case = 'valid singleton with Count'; Json = '{"count":1,"data":[{"Timestamp":"2026-01-01T00:00:01Z","Count":1000}],"errors":{}}'; Valid = $true }
+        @{ Case = 'offsetless UTC'; Json = '{"count":1,"data":[{"Timestamp":"2026-01-01T00:00:01"}],"errors":{}}'; Valid = $true }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; Json = $Json; Valid = $Valid } {
+            Mock Invoke-RestMethod { ConvertFrom-Json -InputObject $Json }
+            $chunk = [pscustomobject]@{ Index=0; FromDate=[datetime]'2026-01-01Z'; ToDate=[datetime]'2026-01-01T00:01:00Z'; FileName='raw.ndjson' }
+            $shared = @{ PartsPath=$Root; BaseUrl='https://example.invalid'; CookieData=@(); HeadersData=@{}; PageSize=1000; MaxRetries=1; RequestTimeoutSeconds=30 }
+            $result = & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([Collections.Concurrent.ConcurrentDictionary[int,object]]::new())
+            if ($Valid) {
+                $result.Success | Should -BeTrue -Because $result.Error
+                $result.EventCount | Should -Be 1
+                [IO.File]::ReadAllText($result.FilePath) | Should -Match '"Timestamp":"2026-01-01T00:00:01Z"'
+            } else {
+                $result.Success | Should -BeFalse
+                $result.FailureClass | Should -Be 'PartialResponse'
+                Test-Path -LiteralPath $result.FilePath | Should -BeFalse
+            }
+            Test-Path -LiteralPath "$($result.FilePath).partial" | Should -BeFalse
+        }
+    }
+
+    It 'rejects truncation in <_> before deduplication or part publication' -ForEach @('Payload', 'Description') {
+        InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; Field = $_ } {
+            $script:Rows = foreach ($leaf in 'left', 'right') {
+                $nested = $leaf
+                for ($i = 0; $i -lt 105; $i++) { $nested = [pscustomobject]@{ child = $nested } }
+                [pscustomobject]@{ Timestamp='2026-01-01T00:00:01Z'; EventId='shared'; $Field=$nested }
+            }
+            Mock Invoke-RestMethod { [pscustomobject]@{ count=2; data=$script:Rows; errors=[pscustomobject]@{} } }
+            $chunk = [pscustomobject]@{ Index=0; FromDate=[datetime]'2026-01-01Z'; ToDate=[datetime]'2026-01-02Z'; FileName='deep.ndjson' }
+            $shared = @{ PartsPath=$Root; BaseUrl='https://example.invalid'; CookieData=@(); HeadersData=@{}; PageSize=1000; MaxRetries=1; RequestTimeoutSeconds=30 }
+            $result = & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([Collections.Concurrent.ConcurrentDictionary[int,object]]::new())
+            $result.Success | Should -BeFalse
+            $result.Error | Should -Match 'depth'
+            $result.DuplicateRepresentationCount | Should -Be 0
+            Test-Path -LiteralPath $result.FilePath | Should -BeFalse
+            Test-Path -LiteralPath "$($result.FilePath).partial" | Should -BeFalse
+        }
+    }
+
     It 'preserves payload structure for <Case> with EventId <HasId>' -ForEach @(
         foreach ($hasId in @($true, $false)) {
             foreach ($case in @(

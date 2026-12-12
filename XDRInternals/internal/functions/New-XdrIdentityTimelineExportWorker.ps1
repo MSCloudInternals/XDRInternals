@@ -107,7 +107,7 @@
                     $stablePayload[$property.Name] = & $canonicalizePayload $property.Value
                 }
             }
-            $json = $stablePayload | ConvertTo-Json -Depth 100 -Compress
+            $json = $stablePayload | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
             $hashBytes = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($json))
             $idPrefix = if ($EventItem.PSObject.Properties['EventId'] -and
                 -not [string]::IsNullOrWhiteSpace([string]$EventItem.EventId)) {
@@ -224,20 +224,25 @@
                             throw "Chunk $chunkIndex received a timeline response without '$requiredProperty'."
                         }
                     }
-                    $errorPropertyCount = if ($null -eq $response.errors) { 0 } else { @($response.errors.PSObject.Properties).Count }
-                    if ($errorPropertyCount -gt 0) {
+                    # Keep the raw array. A pipeline unwraps a singleton and exposes
+                    # the event's own Count property to the paging checks.
+                    $responseData = $response.data
+                    if ($response.errors -isnot [System.Management.Automation.PSCustomObject] -or
+                        @($response.errors.PSObject.Properties).Length -ne 0) {
                         $failureClass = 'PartialResponse'
-                        throw "Chunk $chunkIndex received a timeline response containing service errors."
+                        throw "Chunk $chunkIndex received malformed or nonempty service errors."
                     }
-
-                    $responseData = if ($null -eq $response.data) { @() } else { @($response.data) }
-                    if ([int]$response.count -ne $responseData.Count) {
+                    if (($response.count -isnot [int] -and $response.count -isnot [long]) -or $responseData -isnot [array]) {
                         $failureClass = 'PartialResponse'
-                        throw "Chunk $chunkIndex received count=$($response.count) but data contained $($responseData.Count) event(s)."
+                        throw "Chunk $chunkIndex requires an integer count and a data array."
                     }
-                    if ($responseData.Count -gt $requestBody.count) {
+                    if ($response.count -ne $responseData.Length) {
                         $failureClass = 'PartialResponse'
-                        throw "Chunk $chunkIndex received $($responseData.Count) events for a requested page size of $($requestBody.count)."
+                        throw "Chunk $chunkIndex received count=$($response.count) but data contained $($responseData.Length) event(s)."
+                    }
+                    if ($responseData.Length -gt $requestBody.count) {
+                        $failureClass = 'PartialResponse'
+                        throw "Chunk $chunkIndex received $($responseData.Length) events for a requested page size of $($requestBody.count)."
                     }
 
                     $pageCount++
@@ -252,6 +257,10 @@
                     $pageOldestUnixSecond = $null
 
                     foreach ($eventItem in $responseData) {
+                        # Match the getter when JSON parsing materializes an offsetless DateTime.
+                        if ($eventItem.Timestamp -is [datetime] -and $eventItem.Timestamp.Kind -eq [DateTimeKind]::Unspecified) {
+                            $eventItem.Timestamp = [datetime]::SpecifyKind($eventItem.Timestamp, [DateTimeKind]::Utc)
+                        }
                         $timestamp = & $parseTimestamp $eventItem.Timestamp
                         if ($null -eq $timestamp) {
                             $missingTimestampCount++
@@ -287,11 +296,11 @@
                                 Timestamp = $timestamp
                                 UnixSecond = $timestampUnixSecond
                                 Key = $eventKey
-                                Json = ($eventItem | ConvertTo-Json -Depth 100 -Compress)
+                                Json = ($eventItem | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop)
                             })
                     }
 
-                    $pageIsFull = $responseData.Count -eq $requestBody.count
+                    $pageIsFull = $responseData.Length -eq $requestBody.count
                     if ($pageIsFull -and $pageNewestUnixSecond -eq $pageOldestUnixSecond) {
                         $failureClass = 'UnpageableBoundary'
                         throw "Chunk $chunkIndex cannot prove completeness because one API timestamp second filled a complete $([int]$sharedParameters.PageSize)-row page at $($pageOldestTimestamp.ToString('o'))."

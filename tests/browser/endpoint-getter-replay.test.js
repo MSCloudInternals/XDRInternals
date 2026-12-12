@@ -65,6 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
     ['Get-XdrEndpointWebContentFilteringPolicy', '/mtp/userRequests/webcategory/policies'],
+    ['Get-XdrEndpointConfigurationCustomCollectionModel', '/mtp/mdeCustomCollection/model'],
     ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/IP', 'IP'],
     ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/DeviceTag', 'DeviceTag'],
     ['Get-XdrEndpointConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/deviceTag/default', 'DefaultDeviceTag']

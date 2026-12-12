@@ -109,6 +109,7 @@ function processRequest(request) {
             };
             if (matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
+                matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
                 applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response);
             }

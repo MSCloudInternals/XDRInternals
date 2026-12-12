@@ -27,6 +27,7 @@ function processRequest(request) {
 
     let matchedCmdlet = null;
     let matchedParams = null;
+    let matchedApiUri;
 
     for (const map of cmdletMapping) {
         if (map.Method && map.Method !== method) continue;
@@ -47,6 +48,7 @@ function processRequest(request) {
         if (regex.test(url.pathname) || url.pathname.toLowerCase() === mappingPath.toLowerCase()) {
             matchedCmdlet = map.Cmdlet;
             matchedParams = map.Parameters;
+            matchedApiUri = map.ApiUri;
             break;
         }
     }
@@ -105,10 +107,64 @@ function processRequest(request) {
                 body,
                 timestamp: new Date().toISOString()
             };
+            if (matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
+                matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy') {
+                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response);
+            }
+
             capturedRequests.push(requestData);
             addRequestToUI(requestData);
         }
     );
+}
+
+function applyEndpointGetterReplay(data, apiUri, postData, response) {
+    // The background cache uses the URL as its key, so require the captured verb to match.
+    const backgroundBody = response?.success && response.method === data.method ? response.body : null;
+    const contentType = postData?.mimeType || data.headers['content-type'];
+    const isForm = contentType?.split(';', 1)[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
+    let body = postData?.text ?? backgroundBody ?? null;
+
+    if (postData?.text == null && isForm) {
+        const backgroundFields = response?.bodyFromFormData ? getBackgroundFormFields(backgroundBody) : null;
+        if ((backgroundBody == null || backgroundFields) && Array.isArray(postData?.params)) {
+            body = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
+        } else if (backgroundFields) {
+            // The browser grouped values by field. Original interleaving and escape spelling are unavailable.
+            body = new URLSearchParams(backgroundFields).toString();
+        }
+    }
+
+    data.body = body;
+    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null) {
+        data.cmdlet = 'Invoke-XdrRestMethod';
+        data.parameters = null;
+        data.endpointReplay = { contentType };
+    }
+}
+
+function getBackgroundFormFields(body) {
+    // webRequest formData is serialized as an object of string arrays by the background script.
+    if (!body?.trimStart().startsWith('{')) return null;
+    let form;
+    try {
+        form = JSON.parse(body);
+    } catch {
+        return null;
+    }
+    const entries = Object.entries(form);
+    if (!entries.every(([, values]) => Array.isArray(values) && values.every(value => typeof value === 'string'))) {
+        return null;
+    }
+    return entries.flatMap(([name, values]) => values.map(value => [name, value]));
+}
+
+function generateEndpointReplay(data) {
+    const literal = value => "'" + value.replace(/['\u2018-\u201B]/g, quote => quote + quote) + "'";
+    let code = `Invoke-XdrRestMethod -Uri ${literal(data.url)} -Method ${literal(data.method)}`;
+    if (data.endpointReplay.contentType) code += ` -ContentType ${literal(data.endpointReplay.contentType)}`;
+    if (data.body != null) code += ` -Body ${literal(data.body)}`;
+    return code;
 }
 
 function addRequestToUI(data) {
@@ -177,6 +233,8 @@ function addRequestToUI(data) {
 }
 
 function generatePowerShellCode(data) {
+    if (data.endpointReplay) return generateEndpointReplay(data);
+
     const urlObj = new URL(data.url);
     let code = '';
 

@@ -179,6 +179,11 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             ['POST with exact raw cached form', { method: 'POST', url, postData: {
                 params: orderedFields, mimeType: formType
             } }, cached('POST', 'a=%2b%20'), 'a=%2b%20', formType],
+            ['POST with raw JSON resembling grouped fields and ordered HAR form fields', { method: 'POST', url, postData: {
+                params: orderedFields, mimeType: formType
+            } }, cached('POST', JSON.stringify(groupedFields)), JSON.stringify(groupedFields), formType],
+            ['POST with raw JSON resembling grouped fields and a form header only', { method: 'POST', url,
+                headers: formHeaders }, cached('POST', JSON.stringify(groupedFields)), JSON.stringify(groupedFields), formType],
             ['POST with grouped background form values', { method: 'POST', url, headers: formHeaders },
                 { method: 'POST', requestBody: { formData: groupedFields } }, groupedForm, formType],
             ['POST with raw JSON shaped like grouped form values', { method: 'POST', url },

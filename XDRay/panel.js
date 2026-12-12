@@ -23,6 +23,7 @@ chrome.devtools.network.onRequestFinished.addListener(request => {
 function processRequest(request) {
     const url = new URL(request.request.url);
     const method = request.request.method;
+    const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
     const path = url.pathname + url.search;
 
     // Extract headers
@@ -39,9 +40,21 @@ function processRequest(request) {
     let matchedApiUri;
 
     for (const map of cmdletMapping) {
+        if (map.Method && map.Method !== method) continue;
+
+        if (map.Query !== undefined) {
+            const requestQuery = new URLSearchParams(url.search);
+            const mappingQuery = new URLSearchParams(map.Query);
+            requestQuery.sort();
+            mappingQuery.sort();
+            if (requestQuery.toString() !== mappingQuery.toString()) continue;
+        }
+
         const mappingPath = new URL(map.ApiUri).pathname;
         const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
         const regex = new RegExp(regexStr, 'i');
+
+        if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' && request.request.url !== map.ApiUri) continue;
 
         if (regex.test(url.pathname)) {
             matchedCmdlet = map.Cmdlet;
@@ -63,21 +76,59 @@ function processRequest(request) {
     chrome.runtime.sendMessage(
         { type: 'GET_REQUEST_BODY', url: request.request.url },
         (response) => {
+            // The background cache is keyed by URL, so another verb can own the entry.
+            const validationRequest = matchedCmdlet === 'Invoke-XdrHuntingQueryValidation';
+            const backgroundBody = response?.success &&
+                (!(schemaRequest || validationRequest) || !response.method || response.method === method)
+                ? response.body : null;
+            // Parsed formData groups values by key and is not the original wire body.
+            const replayableBackgroundBody = schemaRequest && response?.bodyFromFormData ? null : backgroundBody;
             let body = null;
 
-            if (response && response.success && response.body) {
+            if (replayableBackgroundBody) {
                 try {
-                    body = JSON.parse(response.body);
+                    body = JSON.parse(replayableBackgroundBody);
                 } catch (e) {
-                    body = response.body;
+                    body = replayableBackgroundBody;
                 }
             }
+
+            let validationBody = null;
+            if (validationRequest) {
+                const harText = request.request.postData?.text;
+                if (typeof harText === 'string') {
+                    try {
+                        body = JSON.parse(harText);
+                        validationBody = harText;
+                    } catch {
+                        // Keep the method-compatible cache entry if HAR text is invalid.
+                    }
+                }
+                if (typeof body?.QueryText !== 'string' || body.QueryText.length === 0) {
+                    matchedCmdlet = null;
+                    body = null;
+                } else {
+                    validationBody = null;
+                }
+            }
+
+            const postData = schemaRequest ? request.request.postData : null;
+            const isUrlEncoded = postData?.mimeType?.split(';', 1)[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
+            let schemaBody = schemaRequest ? postData?.text ?? replayableBackgroundBody : null;
+            if (schemaBody == null && isUrlEncoded && Array.isArray(postData.params)) {
+                schemaBody = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
+            }
+            const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
+                (postData || backgroundBody != null);
 
             const requestData = {
                 method: method,
                 url: request.request.url,
                 headers: headers,
-                cmdlet: matchedCmdlet || 'Invoke-XdrRestMethod',
+                cmdlet: useGenericSchemaReplay ? 'Invoke-XdrRestMethod' : matchedCmdlet || 'Invoke-XdrRestMethod',
+                schemaBody,
+                validationBody,
+                schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
                 body: body,
                 timestamp: new Date().toISOString()
@@ -102,7 +153,7 @@ function applyEndpointGetterReplay(data, apiUri, postData, response) {
     let body = postData?.text ?? backgroundBody ?? null;
 
     if (postData?.text == null && isForm) {
-        const backgroundFields = getBackgroundFormFields(backgroundBody);
+        const backgroundFields = response?.bodyFromFormData ? getBackgroundFormFields(backgroundBody) : null;
         if ((backgroundBody == null || backgroundFields) && Array.isArray(postData?.params)) {
             body = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
         } else if (backgroundFields) {
@@ -253,6 +304,25 @@ function generatePowerShellCode(data) {
         return current;
     }
 
+    if (data.cmdlet === 'Invoke-XdrHuntingQueryValidation') {
+        function quoteLiteral(value) {
+            // PowerShell also recognizes smart single quotes as delimiters.
+            return `'${value.replace(/['‘’‚‛]/g, quote => quote + quote)}'`;
+        }
+
+        code = `# ${data.cmdlet}\n${data.cmdlet}`;
+        const queryText = resolveValue(data, data.parameters.QueryText);
+        const huntingRule = resolveValue(data, data.parameters.HuntingRule);
+        if (queryText != null) {
+            code += ` -QueryText ${quoteLiteral(String(queryText))}`;
+        }
+        if (huntingRule != null) {
+            const json = quoteLiteral(JSON.stringify(huntingRule));
+            code += ` -HuntingRule (ConvertFrom-Json -InputObject ${json} -AsHashtable -NoEnumerate -DateKind String)`;
+        }
+        return code;
+    }
+
     if (data.cmdlet !== 'Invoke-XdrRestMethod') {
         code += `# ${data.cmdlet}\n`;
         code += `${data.cmdlet}`;
@@ -296,6 +366,13 @@ function generatePowerShellCode(data) {
     }
 
     // Only use Invoke-XdrRestMethod when no native cmdlet is found
+    const replayBody = data.validationBody ?? data.schemaBody;
+    if (replayBody != null) {
+        const quote = value => `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
+        const contentType = data.schemaContentType ? ` -ContentType ${quote(data.schemaContentType)}` : '';
+        return `Invoke-XdrRestMethod -Uri ${quote(data.url)} -Method ${quote(data.method)}${contentType} -Body ${quote(replayBody)}`;
+    }
+
     code += `Invoke-XdrRestMethod -Uri "${data.url}" -Method "${data.method}"`;
 
     if (data.body) {

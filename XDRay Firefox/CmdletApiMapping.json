@@ -1,7 +1,9 @@
 ﻿[
   {
     "Cmdlet": "ConvertTo-XdrEncodedAdvancedHuntingQuery",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/queries/encode",
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/queries/encode",
+    "Method": "POST",
+    "Query": "",
     "Parameters": {
       "QueryText": "body.QueryText"
     }
@@ -23,19 +25,27 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/{Id}"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions",
+    "Method": "GET",
+    "Query": "",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions"
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/{Id}"
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingTableSchema",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/schema"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/schema",
+    "Method": "GET",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingUnifiedDetectionRules",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/rules/unified"
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/rules/unified",
+    "Method": "GET",
+    "Query": "pageIndex=1&pageSize=10000&sortOrder=Ascending&isUnifiedRulesListEnabled=true",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingUserHistory",
@@ -536,7 +546,9 @@
   },
   {
     "Cmdlet": "Invoke-XdrHuntingQueryValidation",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/rules/validateQuery",
+    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/rules/validateQuery",
+    "Method": "POST",
+    "Query": "",
     "Parameters": {
       "HuntingRule": "body.HuntingRule",
       "QueryText": "body.QueryText"
@@ -572,6 +584,7 @@
   {
     "Cmdlet": "New-XdrAdvancedHuntingFunction",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions",
+    "Method": "POST",
     "Parameters": {
       "Description": "body.Description",
       "FolderPath": "body.Path",

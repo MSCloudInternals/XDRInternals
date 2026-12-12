@@ -94,4 +94,66 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.equal(render({ method: 'POST', url: otherUrl }, { success: true, method: 'POST', body: 'false' }),
             `Invoke-XdrRestMethod -Uri '${otherUrl}' -Method 'POST' -Body 'false'`);
     });
+
+    test(`${browser} replays schema bodies through the background capture listener`, async () => {
+        const folder = join(__dirname, '..', '..', browser);
+        const element = () => ({ style: {}, appendChild() {}, addEventListener() {} });
+        let onBeforeRequest;
+        let onMessage;
+        let onRequestFinished;
+        vm.runInNewContext(readFileSync(join(folder, 'background.js'), 'utf8'), {
+            TextDecoder,
+            setInterval() {},
+            setTimeout() {},
+            chrome: {
+                webRequest: { onBeforeRequest: { addListener(listener) { onBeforeRequest = listener; } } },
+                runtime: { onMessage: { addListener(listener) { onMessage = listener; } } }
+            }
+        });
+        const panel = vm.createContext({
+            URL,
+            URLSearchParams,
+            fetch: async file => new Response(readFileSync(join(folder, file))),
+            document: { getElementById: element, createElement: element },
+            chrome: {
+                devtools: { network: { onRequestFinished: { addListener(listener) { onRequestFinished = listener; } } } },
+                runtime: { sendMessage(message, callback) { onMessage(message, {}, callback); } }
+            }
+        });
+        vm.runInContext(readFileSync(join(folder, 'panel.js'), 'utf8'), panel);
+        await new Promise(resolve => setImmediate(resolve));
+
+        const url = 'https://security.microsoft.com/apiproxy/hunting/huntingService/schema';
+        const mimeType = 'application/x-www-form-urlencoded; charset=UTF-8';
+        const params = [
+            { name: 'tag', value: 'first value' },
+            { name: 'other', value: '+&' },
+            { name: 'tag', value: 'second' }
+        ];
+        const form = { formData: { tag: ['first value', 'second'], other: ['+&'] } };
+        const raw = text => ({ raw: [{ bytes: new TextEncoder().encode(text) }] });
+        const render = (requestBody, postData, method = 'POST') => {
+            onBeforeRequest({ url, method, requestBody });
+            onRequestFinished({ request: { url, method, postData } });
+            return vm.runInContext('generatePowerShellCode(capturedRequests.at(-1))', panel);
+        };
+        const replay = `Invoke-XdrRestMethod -Uri '${url}' -Method 'POST'`;
+        const formReplay = `${replay} -ContentType '${mimeType}'`;
+
+        assert.equal(render(form, { mimeType, params }),
+            `${formReplay} -Body 'tag=first+value&other=%2B%26&tag=second'`);
+        assert.equal(render(form, { mimeType, params, text: 'tag=first%20value&tag=second' }),
+            `${formReplay} -Body 'tag=first%20value&tag=second'`);
+        assert.equal(render(raw('tag=raw%20value&tag=second'), { mimeType, params }),
+            `${formReplay} -Body 'tag=raw%20value&tag=second'`);
+        assert.equal(render(raw('tag=raw%20value'), { mimeType }),
+            `${formReplay} -Body 'tag=raw%20value'`);
+        assert.equal(render(form, { mimeType }), `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`);
+        assert.equal(render(form), `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`);
+        assert.equal(render(form, undefined, 'GET'), `Invoke-XdrRestMethod -Uri "${url}" -Method "GET"`);
+        assert.equal(render(raw('{"source":"raw"}'), { mimeType: 'application/json' }),
+            `${replay} -Body '{"source":"raw"}'`);
+        assert.equal(render(form, { mimeType: 'application/json', text: '{"source":"har"}' }),
+            `${replay} -Body '{"source":"har"}'`);
+    });
 }

@@ -76,24 +76,26 @@ function processRequest(request) {
             // The background cache is keyed by URL, so another verb can own the entry.
             const backgroundBody = response?.success && (!schemaRequest || !response.method || response.method === method)
                 ? response.body : null;
+            // Parsed formData groups values by key and is not the original wire body.
+            const replayableBackgroundBody = schemaRequest && response?.bodyFromFormData ? null : backgroundBody;
             let body = null;
 
-            if (backgroundBody) {
+            if (replayableBackgroundBody) {
                 try {
-                    body = JSON.parse(backgroundBody);
+                    body = JSON.parse(replayableBackgroundBody);
                 } catch (e) {
-                    body = backgroundBody;
+                    body = replayableBackgroundBody;
                 }
             }
 
             const postData = schemaRequest ? request.request.postData : null;
             const isUrlEncoded = postData?.mimeType?.split(';', 1)[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
-            let schemaBody = schemaRequest ? postData?.text ?? backgroundBody : null;
+            let schemaBody = schemaRequest ? postData?.text ?? replayableBackgroundBody : null;
             if (schemaBody == null && isUrlEncoded && Array.isArray(postData.params)) {
                 schemaBody = new URLSearchParams(postData.params.map(({ name, value }) => [name, value ?? ''])).toString();
             }
             const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
-                (postData || schemaBody != null);
+                (postData || backgroundBody != null);
 
             const requestData = {
                 method: method,

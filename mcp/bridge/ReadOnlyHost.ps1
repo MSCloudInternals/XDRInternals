@@ -31,15 +31,15 @@ function Send-Response {
     [Console]::Out.Flush()
 }
 
-try {
-    $module = Import-Module (Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1') -PassThru -ErrorAction Stop
-} catch {
-    [Console]::Error.WriteLine('XDRInternals module could not be loaded.')
-    exit 1
-}
-
+$module = $null
 $connected = $false
 if ($env:XDR_MCP_AUTH -in @('browser', 'software-passkey')) {
+    try {
+        $module = Import-Module (Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1') -PassThru -ErrorAction Stop
+    } catch {
+        [Console]::Error.WriteLine('XDRInternals module could not be loaded.')
+        exit 1
+    }
     try {
         Connect-Operator
         $connected = $true
@@ -150,7 +150,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $errorCode = if ($_.Exception.Message -in @('invalid_request', 'invalid_arguments', 'operation_not_allowed', 'not_connected', 'access_denied', 'not_found', 'invalid_response', 'upstream_failed')) { $_.Exception.Message } else { 'operation_failed' }
         if ($errorCode -in @('not_connected', 'access_denied')) {
             $connected = $false
-            try { & $module { Clear-XdrCache } *> $null } catch { $null = $_ }
+            if ($null -ne $module) {
+                try { & $module { Clear-XdrCache } *> $null } catch { $null = $_ }
+            }
         }
         Send-Response -Id $id -Ok $false -ErrorCode $errorCode
     }

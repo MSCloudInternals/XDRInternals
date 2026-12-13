@@ -212,15 +212,17 @@
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
                 
-                if ($result.entities) {
-                    Write-Verbose "Retrieved $($result.entities.Count) of $($result.totalEntities) total alert(s)"
-                    return $result.entities
-                } else {
-                    Write-Verbose "No alerts found"
-                    return @()
+                if ($result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
+                    throw 'Invalid alert page. Expected a bounded entities array.'
                 }
+                # Check members before PowerShell can treat a singleton falsey row as empty.
+                foreach ($entity in $result.entities) {
+                    if ($entity -isnot [pscustomobject]) { throw 'Invalid alert page member.' }
+                }
+                Write-Verbose "Retrieved $($result.entities.Count) of $($result.totalEntities) total alert(s)"
+                return $result.entities
             } catch {
-                Write-Error "Failed to retrieve alerts: $($_.Exception.Message)"
+                Write-Error -Exception $_.Exception -Message "Failed to retrieve alerts: $($_.Exception.Message)"
             }
         }
     }

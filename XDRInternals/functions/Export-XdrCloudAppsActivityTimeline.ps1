@@ -73,7 +73,7 @@
         if (($rangeEnd - $rangeStart).TotalDays -gt 180) {
             throw 'The time range between FromDate and ToDate cannot exceed 180 days.'
         }
-        if (@($Filters.Keys | Where-Object { [string]$_ -ieq 'date' }).Count -gt 0) {
+        if (@($Filters.psbase.Keys | Where-Object { [string]$_ -ieq 'date' }).Count -gt 0) {
             throw 'Filters cannot contain date because the exporter manages the bounded date filter.'
         }
 
@@ -81,14 +81,22 @@
             param($Value)
 
             if ($Value -is [System.Collections.IDictionary]) {
-                $ordered = [ordered]@{}
-                foreach ($key in @($Value.Keys | Sort-Object)) {
-                    $ordered[[string]$key] = & $canonicalize $Value[$key]
+                # A filter named "keys" shadows the adapted Keys property.
+                # Sort and store names ordinally, including distinct case variants.
+                $ordered = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+                $keys = [System.Collections.Generic.List[string]]::new()
+                foreach ($key in $Value.psbase.Keys) {
+                    if ($key -isnot [string]) { throw 'Cloud Apps filter keys must be strings.' }
+                    $keys.Add($key)
+                }
+                $keys.Sort([StringComparer]::Ordinal)
+                foreach ($key in $keys) {
+                    $ordered.Add($key, (& $canonicalize $Value[$key]))
                 }
                 return $ordered
             }
             if ($Value -is [System.Management.Automation.PSCustomObject]) {
-                $ordered = [ordered]@{}
+                $ordered = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
                 foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
                     $ordered[$property.Name] = & $canonicalize $property.Value
                 }
@@ -162,7 +170,7 @@
 
         $chunkHours = 6
         $pageSize = 250
-        $paginationStrategy = 'TimestampKeysetDenseFallbackV3'
+        $paginationStrategy = 'TimestampKeysetDenseFallbackV4'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -171,7 +179,7 @@
         $maxPagesPerChunk = 10000
         $baseUrl = 'https://security.microsoft.com'
         $archiveBoundary = [datetime]::UtcNow.AddDays(-30)
-        if ($rangeStart -lt $archiveBoundary -and @($Filters.Keys | Where-Object { [string]$_ -ieq 'created' }).Count -gt 0) {
+        if ($rangeStart -lt $archiveBoundary -and @($Filters.psbase.Keys | Where-Object { [string]$_ -ieq 'created' }).Count -gt 0) {
             throw 'Filters cannot contain created when the export includes archived activity because the archived API does not support that filter.'
         }
         $manifest = $null

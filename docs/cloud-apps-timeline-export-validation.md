@@ -7,7 +7,8 @@ This note records the correctness, recovery, and performance evidence used for t
 ## Resume compatibility
 
 The live results below describe the original draft. The integrated exporter uses
-schema 2 and `TimestampKeysetDenseFallbackV3`. V3 requires every withheld payload to reappear before committing a part.
+schema 2 and `TimestampKeysetDenseFallbackV4`. V4 fingerprints all dictionary keys with ordinal case sensitivity
+and requires every withheld payload to reappear before committing a part.
 Earlier pagination strategies could lose a known row even with count parity.
 The original filter fingerprint could
 collapse one-element arrays into scalars and the old manifest did not record the

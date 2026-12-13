@@ -51,13 +51,13 @@ function Get-XdrCloudAppsObjectValue {
                 return $InputObject[$currentName]
             }
 
-            foreach ($key in $InputObject.Keys) {
+            foreach ($key in $InputObject.psbase.Keys) {
                 if ([string]$key -ceq $currentName) {
                     return $InputObject[$key]
                 }
             }
 
-            foreach ($key in $InputObject.Keys) {
+            foreach ($key in $InputObject.psbase.Keys) {
                 if ([string]$key -ieq $currentName) {
                     return $InputObject[$key]
                 }
@@ -369,10 +369,10 @@ function Get-XdrCloudAppsActivityTimeline {
             if ($rangeDays -gt $maxDaysTotal) {
                 throw "Date range cannot exceed $maxDaysTotal days. Requested range: $([math]::Round($rangeDays, 1)) days."
             }
-            if (@($Filters.Keys | Where-Object { [string]$_ -ieq 'date' }).Count -gt 0) {
+            if (@($Filters.psbase.Keys | Where-Object { [string]$_ -ieq 'date' }).Count -gt 0) {
                 throw 'Filters cannot contain date for a bounded request because the command manages the date filter.'
             }
-            if ($FromDate -lt $regularBoundaryUtc -and @($Filters.Keys | Where-Object { [string]$_ -ieq 'created' }).Count -gt 0) {
+            if ($FromDate -lt $regularBoundaryUtc -and @($Filters.psbase.Keys | Where-Object { [string]$_ -ieq 'created' }).Count -gt 0) {
                 throw 'Filters cannot contain created when the request includes archived activity because the archived API does not support that filter.'
             }
         }

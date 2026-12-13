@@ -46,10 +46,10 @@
             if ($null -eq $InputObject) { return $null }
             if ($InputObject -is [System.Collections.IDictionary]) {
                 if ($InputObject.Contains($Name)) { return ,$InputObject[$Name] }
-                foreach ($key in $InputObject.Keys) {
+                foreach ($key in $InputObject.psbase.Keys) {
                     if ([string]$key -ceq $Name) { return ,$InputObject[$key] }
                 }
-                foreach ($key in $InputObject.Keys) {
+                foreach ($key in $InputObject.psbase.Keys) {
                     if ([string]$key -ieq $Name) { return ,$InputObject[$key] }
                 }
                 return $null
@@ -66,7 +66,7 @@
 
             if ($null -eq $InputObject) { return $false }
             if ($InputObject -is [System.Collections.IDictionary]) {
-                foreach ($key in $InputObject.Keys) {
+                foreach ($key in $InputObject.psbase.Keys) {
                     if ([string]$key -ieq $Name) { return $true }
                 }
                 return $false
@@ -539,7 +539,7 @@
                                 }
                                 $createdFilter = @{}
                                 if ($existingCreatedFilter -is [System.Collections.IDictionary]) {
-                                    foreach ($key in $existingCreatedFilter.Keys) { $createdFilter[$key] = $existingCreatedFilter[$key] }
+                                    foreach ($key in $existingCreatedFilter.psbase.Keys) { $createdFilter[$key] = $existingCreatedFilter[$key] }
                                 }
                                 $existingUpperBound = & $getValue $createdFilter 'lte'
                                 if ($null -ne $existingUpperBound) {

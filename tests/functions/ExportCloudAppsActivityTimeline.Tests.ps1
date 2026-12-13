@@ -750,7 +750,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         $null = Export-XdrCloudAppsActivityTimeline @request -Force
         $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
         switch ($_) {
-            'previous pagination' { $manifest.PaginationStrategy = 'TimestampKeysetDenseFallbackV2' }
+            'previous pagination' { $manifest.PaginationStrategy = 'TimestampKeysetDenseFallbackV3' }
             { $_ -in @('array fingerprint', 'failed publishing chunk') } {
                 $manifest.State = 'Publishing'
                 $manifest.Summary.PartsRetained = $true
@@ -775,6 +775,28 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         $before = (Get-FileHash $path).Hash
         { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw
         (Get-FileHash $path).Hash | Should -Be $before
+    }
+
+    It 'checks the entire <_> filter before recovering a forced publication' -ForEach @('keys', 'case-sensitive') {
+        $path = Join-Path $TestDrive "filter-$_.ndjson"
+        $nested = [hashtable]::new([StringComparer]::Ordinal)
+        $nested['A'] = 'old'
+        $nested['a'] = 'one'
+        $filters = if ($_ -eq 'keys') { @{ keys = 'x'; ids = @('old') } } else { @{ ids = $nested } }
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-02'; Path = $path; Filters = $filters }
+        [IO.File]::WriteAllText($path, 'original')
+        $null = Export-XdrCloudAppsActivityTimeline @request -Force
+        $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+        $manifest.State = 'Publishing'
+        $manifest.Summary.PartsRetained = $true
+        [IO.File]::Move($path, "$path.partial")
+        [IO.File]::WriteAllText($path, 'original')
+        [IO.File]::WriteAllText("$path.manifest.json", ($manifest | ConvertTo-Json -Depth 30))
+        if ($_ -eq 'keys') { $filters.ids = @('different') }
+        else { $nested['A'] = 'different' }
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw '*does not match this request*'
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'original'
+        Test-Path "$path.partial" | Should -BeTrue
     }
 
     It 'rejects a same-length change to the merged partial' {

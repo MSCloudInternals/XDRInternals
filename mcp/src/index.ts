@@ -1,4 +1,5 @@
-﻿import { pathToFileURL } from "node:url";
+﻿import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -238,7 +239,16 @@ export class BoundedStdio extends StdioServerTransport {
     }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isEntrypoint(entryPath: string | undefined): boolean {
+    if (!entryPath) return false;
+    try {
+        return realpathSync.native(entryPath) === realpathSync.native(fileURLToPath(import.meta.url));
+    } catch {
+        return false;
+    }
+}
+
+if (isEntrypoint(process.argv[1])) {
     const bridge = new ReadOnlyBridge();
     const server = createServer(bridge);
     let shuttingDown = false;

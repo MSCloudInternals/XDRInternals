@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { operator, stageFixture, cases } from "./fixture.mjs";
 
-const scratch = mkdtempSync(join(tmpdir(), "xdr-installed-"));
+const scratch = mkdtempSync(join(realpathSync(tmpdir()), "xdr-installed-"));
 const checkout = join(scratch, "checkout");
 const fixture = join(scratch, "fixture");
 const cwd = join(checkout, "mcp");
@@ -31,7 +32,8 @@ async function smoke(root, synthetic) {
     async function call(method, params) {
         send({ id: ++id, method, params });
         const { value } = await lines.next();
-        assert.ok(value && Buffer.byteLength(value) + 1 <= 256 * 1024);
+        assert.ok(value, `No ${method} response from ${root}`);
+        assert.ok(Buffer.byteLength(value) + 1 <= 256 * 1024);
         assert.doesNotMatch(value, /secret-cookie|fake-secret|private-argument/);
         const reply = JSON.parse(value);
         assert.equal(reply.jsonrpc, "2.0");
@@ -76,6 +78,42 @@ async function smoke(root, synthetic) {
     }
 }
 
+function checkImportOnly() {
+    const entry = pathToFileURL(join(cwd, "dist/index.js")).href;
+    const script = `
+        import assert from "node:assert/strict";
+        const signals = ["SIGINT", "SIGTERM"];
+        const stdinEvents = ["data", "end", "error"];
+        const listeners = () => [
+            ...signals.map(event => process.listenerCount(event)),
+            ...stdinEvents.map(event => process.stdin.listenerCount(event)),
+        ];
+        const before = listeners();
+        const { createServer } = await import(${JSON.stringify(entry)});
+        assert.equal(typeof createServer, "function");
+        assert.deepEqual(listeners(), before);
+    `;
+    for (const args of [[], [join(cwd, "package.json")], [join(scratch, "missing.js")]]) {
+        const output = execFileSync(process.execPath, ["--input-type=module", "--eval", script, ...args], {
+            cwd: scratch, timeout: 10000, encoding: "utf8",
+        });
+        assert.equal(output, "");
+    }
+}
+
+async function checkAlias() {
+    const alias = join(scratch, "checkout-alias");
+    try {
+        symlinkSync(checkout, alias, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+        if (!["EACCES", "EPERM", "ENOSYS", "ENOTSUP"].includes(error.code)) throw error;
+        console.log(`Installed alias check skipped: ${error.code}`);
+        return;
+    }
+    await smoke(alias, false);
+    console.log("Installed stdio passed through a directory alias.");
+}
+
 try {
     mkdirSync(cwd, { recursive: true });
     for (const file of ["src", "bridge", "package.json", "package-lock.json", "tsconfig.json"]) {
@@ -86,6 +124,10 @@ try {
     npm("run", "build");
     npm("ci", "--omit=dev", "--ignore-scripts", "--no-audit");
     await smoke(checkout, false);
+    console.log("Installed stdio passed through the canonical path.");
+    checkImportOnly();
+    console.log("Installed import added no stdio or shutdown listeners.");
+    await checkAlias();
     stageFixture(fixture);
     for (const file of ["dist", "node_modules", "package.json"]) {
         cpSync(join(cwd, file), join(fixture, "mcp", file), { recursive: true });

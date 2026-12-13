@@ -73,6 +73,7 @@
         "ConvertTo-XdrEncodedAdvancedHuntingQuery",
         "Disconnect-XdrEndpointDeviceLiveResponse",
         "Export-XdrAzureDataExplorer",
+        "Export-XdrCloudAppsActivityTimeline",
         "Export-XdrIdentityUserTimeline",
         "Export-XdrToSentinel",
         "Get-XdrActionsCenterHistory",

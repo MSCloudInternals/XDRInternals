@@ -26,3 +26,19 @@ jobs:
         shell: pwsh
       - name: Validate browser table schema
         run: node --test tests/browser/table-schema-mapping.test.js
+
+  mcp:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+      - run: npm ci --prefix mcp
+      - run: npm test --prefix mcp
+      - run: npm audit --prefix mcp --omit=dev --audit-level=moderate

@@ -1,6 +1,6 @@
 ﻿# XDRInternals MCP roadmap
 
-Status: `1.0.0-rc.1` read-only release candidate for review. Twenty-one bounded reads cover incident/alert navigation, device/identity lookup and timelines, fixed portal hunting pivots, Action Center status, and Cloud Apps policies. Historical Linux tests covered software passkey and interactive Edge. PR #133's 43 tools are an inventory of possible workflows, not a release target.
+Status: `1.0.0-rc.1` read-only release candidate for review. Twenty-one bounded reads cover incident/alert navigation, device/identity lookup and timelines, fixed portal hunting pivots, Action Center status, and Cloud Apps policies. Live stdio checks cover software passkey on Linux, Windows and macOS, and interactive browser sign-in on Linux. PR #133's 43 tools are an inventory of possible workflows, not a release target.
 
 ## Release principle
 
@@ -33,7 +33,7 @@ The module exports many more commands than an analyst needs in one model session
 
 ## Delivery sequence
 
-1. **RC review:** twenty-one fixed bounded reads, fixture/protocol/PowerShell tests, Linux passkey and Edge browser live checks, CI and dependency audit. Two historical activity-targeted passes validated populated device/user timelines, file/IP/domain observations and real-user identity detail. Device alert evidence, real-user alert/device-name pivots and pending actions remained empty within their permitted scopes, so their populated projections are fixture-tested only. Other operating systems are not claimed as live-verified.
+1. **RC review:** twenty-one fixed bounded reads, fixture/protocol/PowerShell tests, native passkey live checks on Linux, Windows and macOS, Linux interactive browser live checks, CI and dependency audit. Linux also has populated timeline, file/IP/domain, alert evidence and UPN/object-ID qualification. Populated pending actions, named user-device logons and SID resolution remain unverified. Windows and macOS interactive browser sign-in are outside the verified scope.
 2. **Later reads:** stay with the project portal session; improve portal-only activity and identity pivots where upstream routes support direct bounds, and paginate detection and suppression rule retrieval upstream. Arbitrary hunting is not included: the current tools generate fixed single-tenant queries with explicit time, row and byte budgets.
 3. **Later auth:** explicit operator-visible sign-in/status/logout lifecycle, isolated sessions and caches for each principal, and cross-tenant denial tests. No cookie-valued tool argument.
 4. **Beyond first release:** only a separately designed, independently approved product could consider tenant writes or Live Response. Generic raw REST and exported-cmdlet runners remain non-goals.

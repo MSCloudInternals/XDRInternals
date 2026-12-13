@@ -1,6 +1,6 @@
 ﻿# Read-only MCP release candidate threat model
 
-Status: review draft for `1.0.0-rc.1`. Applies only to the local stdio server with one operator, one dedicated Defender account, and the twenty-one tools documented in [the MCP README](../mcp/README.md). Historical Linux checks covered software passkey and interactive Edge. Only Linux is targeted for qualification. This is not a shared service or a multi-tenant authorization system.
+Status: review draft for `1.0.0-rc.1`. Applies only to the local stdio server with one operator, one dedicated Defender account, and the twenty-one tools documented in [the MCP README](../mcp/README.md). Live stdio checks cover software-passkey sign-in on Linux, Windows and macOS, and interactive browser sign-in on Linux. This is not a shared service or a multi-tenant authorization system.
 
 ## Boundaries
 
@@ -25,9 +25,9 @@ Status: review draft for `1.0.0-rc.1`. Applies only to the local stdio server wi
 ## Residual risks and review questions
 
 - The host checks module refresh validity and fresh portal tenant and username before each read. This cannot detect a change during a request or establish per-workload authorization on a cached read. Restrict this release to a dedicated least-privileged operator account and local stdio; do not use it through a shared proxy. Multi-tenant use and all Defender mutations remain outside scope.
-- Browser authentication was live-tested with Microsoft Edge on Linux; other browser and operating-system combinations have not received the candidate's live validation.
+- Interactive browser sign-in and cleanup were live-tested on Linux. Windows and macOS interactive browser sign-in remain unverified.
 - The live pending-actions page was empty. Its populated-record mapping has fixture coverage but no live populated-page evidence.
-- Two historical activity-targeted live passes validated 50 device timeline events and three real-user timeline events per pass, plus populated file/IP/domain observations and identity detail. Live records exposed portal `ActionTimeIsoString`/`ActionTime` timestamps and device-less identity logons; synthetic regressions cover both. Device alert evidence and real-user alert/device-name pivots remained empty within their permitted scopes, so their populated projections remain fixture-tested only.
+- Two historical activity-targeted live passes validated 50 device timeline events and three real-user timeline events per pass, plus populated file/IP/domain observations and identity detail. Live records exposed portal `ActionTimeIsoString`/`ActionTime` timestamps and device-less identity logons. Synthetic regressions cover both. Later Linux checks returned matching device and user alert evidence. Populated named user-device logons and SID resolution still lack live evidence.
 - Activity-target discovery is an operator-only opt-in harness, not an MCP tool. It uses fixed bounded portal queries and a separate short-lived passkey session; targets travel through a private captured process pipe and remain in memory. Do not run the discovery script directly or print its captured output. It does not expose arbitrary KQL to the model or save tenant records to fixtures.
 - Historical schema lookup fetched 70 columns upstream for `DeviceEvents`, projected 50, and flagged truncation. Schema reads fetch the portal catalog before selecting one table; only the MCP output, not the upstream response, is column-bounded.
 - The passkey establishes a Defender portal session; public MTP/WDATP endpoints are not called. Fixed portal hunting templates sample activity/evidence for file, IP, domain, user and device pivots, but do not provide public API reputation verdicts or complete user-machine associations. Arbitrary hunting remains excluded.

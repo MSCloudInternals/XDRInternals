@@ -802,6 +802,68 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         Test-Path "$path.partial" | Should -BeTrue
     }
 
+    It 'checks surviving parts and row counts for <_> without starting new workers' -ForEach @(
+        'before rename', 'after rename', 'valid complete', 'wrong count', 'empty with count', 'changed part after rename', 'changed part complete', 'changed part', 'changed part with Force', 'final and partial'
+    ) {
+        $path = Join-Path $TestDrive "recover-$_.ndjson"
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T18:00:00'; Path = $path }
+        [IO.File]::WriteAllText($path, 'original')
+        $null = Export-XdrCloudAppsActivityTimeline @request -Force
+        $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+        $manifest.State = 'Publishing'
+        $manifest.Summary.PartsRetained = $true
+        $null = New-Item "$path.parts" -ItemType Directory
+        # An interrupted cleanup may leave only some of the original 8/0/8 bytes.
+        $files = @()
+        foreach ($chunk in $manifest.Chunks) {
+            $part = Join-Path "$path.parts" $chunk.FileName
+            $line = if ($chunk.Index -eq 1) { '' } else { '{"i":' + $chunk.Index + "}`n" }
+            [IO.File]::WriteAllText($part, $line)
+            $chunk.EventCount = [int]($line.Length -gt 0)
+            $chunk.FileBytes = $line.Length
+            $chunk.FileSha256 = (Get-FileHash $part).Hash
+            $files += $part
+        }
+        [IO.File]::WriteAllText($path, "{`"i`":0}`n{`"i`":2}`n")
+        $manifest.Summary.EventCount = 2
+        $manifest.Summary.FileBytes = 16
+        $manifest.Summary.FileSha256 = (Get-FileHash $path).Hash
+        if ($_ -eq 'after rename') { [IO.File]::Delete($files[0]) }
+        if ($_ -eq 'empty with count') {
+            $manifest.Chunks[1].EventCount = 1
+            $manifest.Chunks[0].EventCount = 0
+        }
+        if ($_ -eq 'wrong count') {
+            $manifest.Chunks[2].EventCount = 8
+            $manifest.Summary.EventCount = 9
+        }
+        if ($_ -like 'changed part*' -or $_ -eq 'final and partial') {
+            [IO.File]::WriteAllText($part, "{`"i`":9}`n")
+        }
+        if ($_ -eq 'final and partial') { [IO.File]::Copy($path, "$path.partial") }
+        elseif ($_ -like '*complete') { $manifest.State = 'Complete' }
+        elseif ($_ -notlike '*after rename') {
+            [IO.File]::Move($path, "$path.partial")
+            [IO.File]::WriteAllText($path, 'original')
+        }
+        [IO.File]::WriteAllText("$path.manifest.json", ($manifest | ConvertTo-Json -Depth 30))
+        if ($_ -in @('before rename','after rename','valid complete')) {
+            $result = Export-XdrCloudAppsActivityTimeline @request
+            $result.ResumedChunks | Should -Be 3
+            (Get-FileHash $path).Hash | Should -Be $manifest.Summary.FileSha256
+            Test-Path "$path.parts" | Should -BeFalse
+        }
+        else {
+            $files += @($path, "$path.manifest.json")
+            if (Test-Path "$path.partial") { $files += "$path.partial" }
+            $hashes = (Get-FileHash -LiteralPath $files).Hash
+            $request.Force = $_ -like '*Force'
+            { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw
+            (Get-FileHash -LiteralPath $files).Hash | Should -Be $hashes
+        }
+        Should -Invoke New-XdrCloudAppsActivityTimelineExportWorker -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'preserves the retained parts when <_> bytes match the summary but not their ordered chunks' -ForEach @('Publishing', 'Complete') {
         $path = Join-Path $TestDrive "segments-$_.ndjson"
         $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T12:00:00'; Path = $path }

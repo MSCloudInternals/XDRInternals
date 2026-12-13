@@ -286,28 +286,40 @@
         # A whole-file digest alone cannot tie a recovered file to this
         # generation's ordered parts. Check both in one bounded read.
         $testMergedFile = {
-            param([string]$FilePath)
+            param([string]$FilePath, $Plan = $manifest.Chunks, $Summary = $manifest.Summary)
 
             $stream = [IO.File]::OpenRead($FilePath)
             $whole = $segment = $null
             try {
-                if ($stream.Length -ne $manifest.Summary.FileBytes) { return $false }
+                if ($stream.Length -ne $Summary.FileBytes) { return $false }
                 $whole = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
                 $segment = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
                 $buffer = [byte[]]::new(1MB)
-                foreach ($part in $manifest.Chunks) {
+                $events = 0L
+                foreach ($part in $Plan) {
+                    $lines = 0L
                     $remaining = [long]$part.FileBytes
                     while ($remaining -gt 0) {
                         $read = $stream.Read($buffer, 0, [int][math]::Min($remaining, [long]$buffer.Length))
                         if ($read -eq 0) { return $false }
                         $whole.AppendData($buffer, 0, $read)
                         $segment.AppendData($buffer, 0, $read)
+                        $offset = 0
+                        while ($offset -lt $read) {
+                            $lf = [Array]::IndexOf($buffer, [byte]10, $offset, ($read - $offset))
+                            if ($lf -lt 0) { break }
+                            $lines++
+                            $offset = $lf + 1
+                        }
                         $remaining -= $read
+                        if ($remaining -eq 0 -and $buffer[$read - 1] -ne 10) { return $false }
                     }
-                    if ([Convert]::ToHexString($segment.GetHashAndReset()) -ne $part.FileSha256) { return $false }
+                    $events += $lines
+                    if ($lines -ne $part.EventCount -or
+                        [Convert]::ToHexString($segment.GetHashAndReset()) -ne $part.FileSha256) { return $false }
                 }
-                return $stream.Position -eq $stream.Length -and
-                    [Convert]::ToHexString($whole.GetHashAndReset()) -eq $manifest.Summary.FileSha256
+                return $stream.Position -eq $stream.Length -and $events -eq $Summary.EventCount -and
+                    [Convert]::ToHexString($whole.GetHashAndReset()) -eq $Summary.FileSha256
             }
             finally {
                 if ($segment) { $segment.Dispose() }
@@ -333,14 +345,20 @@
             if (-not $directory.PSIsContainer -or $directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 throw $unsafeParts
             }
-            $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $allowed = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
             foreach ($chunk in $Plan) {
-                $null = $allowed.Add($chunk.FileName)
-                $null = $allowed.Add("$($chunk.FileName).partial")
+                $allowed.Add($chunk.FileName, $chunk)
+                if ($chunk.Status -ne 'Completed') { $allowed.Add("$($chunk.FileName).partial", $chunk) }
             }
             foreach ($entry in $directory.GetFileSystemInfos()) {
-                if (-not $allowed.Contains($entry.Name) -or $entry.Attributes -band
+                if (-not $allowed.ContainsKey($entry.Name) -or $entry.Attributes -band
                     ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                    throw $unsafeParts
+                }
+                # A completed part can already be gone after publication. If it
+                # remains, its name alone does not authorize replacing or deleting it.
+                $chunk = $allowed[$entry.Name]
+                if ($chunk.Status -eq 'Completed' -and -not (& $testMergedFile $entry.FullName @($chunk) $chunk)) {
                     throw $unsafeParts
                 }
                 $entry.FullName
@@ -401,6 +419,7 @@
                     & $assertPartial
                     $replaceDestination = & $assertPublicationDestination
                     [IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+                    if (-not (& $testMergedFile $outputPath)) { throw "Published export '$outputPath' failed validation." }
                     $validOutput = $true
                 }
             }
@@ -437,8 +456,7 @@
             if ([string]$manifest.State -eq 'Complete') {
                 throw "Completed export '$outputPath' failed validation. Use -Force to replace it."
             }
-            $null = & $assertPublicationDestination
-            $manifest.State = 'InProgress'
+            throw "Publishing export '$outputPath' failed validation. Preserve the existing files and choose another Path."
         }
 
         if ($manifest) { $null = & $assertPublicationDestination }
@@ -516,7 +534,7 @@
                     $resumedChunkCount++
                     continue
                 }
-                if (Test-Path -LiteralPath $partPath) { Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $partPath) { throw $unsafeParts }
             }
 
             $manifestChunk.Status = 'Pending'; $manifestChunk.EventCount = 0L; $manifestChunk.ExpectedEventCount = 0L
@@ -816,6 +834,7 @@
         & $assertPartial
         $replaceDestination = & $assertPublicationDestination
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+        if (-not (& $testMergedFile $outputPath)) { throw "Published export '$outputPath' failed validation." }
 
         $partsRetained = $false
         try { & $removeParts $manifest.Chunks }

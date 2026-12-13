@@ -341,11 +341,11 @@ Get-XdrCloudAppsPolicy -Type OAuth -Metadata
 eight concurrent workers. It uses timestamp-keyset pagination because the activity APIs
 cap pages at 250 records. Dense recent timestamps are further paginated by creation time;
 dense archived timestamps use bounded, stable-ID-validated offset sweeps because the
-archived API does not expose creation time as a filter. Completed parts are length- and
-SHA-256-validated, so rerunning the same command resumes
-only incomplete or corrupted windows. The final file is published atomically after every
-part and the merged SHA-256 are validated; `-Force` keeps an existing final export in place
-until its replacement is complete. Reuse the exact UTC bounds and filters to resume.
+archived API does not expose creation time as a filter. The exporter checks byte counts,
+line counts and SHA-256 hashes for each completed part and the merged output.
+It retries incomplete or missing windows. Preserve mismatched files and choose a new
+path. Publication uses an atomic rename. With `-Force`, an existing final export
+remains available until its replacement is complete. Reuse the exact UTC bounds and filters to resume.
 Choose a new path for older draft manifests or unrecognized sidecars. Keep the
 destination private to one export and one tenant throughout collection and resume.
 

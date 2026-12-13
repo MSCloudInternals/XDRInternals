@@ -49,10 +49,10 @@
         [string]$ContentType = "application/json",
 
         [Parameter(Mandatory = $false)]
-        $WebSession = $script:session,
+        $WebSession,
 
         [Parameter(Mandatory = $false)]
-        [Hashtable]$Headers = $script:headers,
+        [Hashtable]$Headers,
 
         [Parameter()]
         $Body
@@ -63,6 +63,13 @@
     }
 
     process {
+        if (-not $PSBoundParameters.ContainsKey('WebSession')) {
+            $WebSession = $script:session
+        }
+        if (-not $PSBoundParameters.ContainsKey('Headers')) {
+            $Headers = $script:headers
+        }
+
         try {
             if ($Body) {
                 Invoke-RestMethod -Uri $Uri -Method $Method -ContentType $ContentType -WebSession $WebSession -Headers $Headers -Body $Body

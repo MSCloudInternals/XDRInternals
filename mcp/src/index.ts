@@ -124,7 +124,7 @@ export function createServer(bridge: Bridge): McpServer {
     server.registerTool("xdr_list_network_observations", {
         outputSchema: outputs.list_network_observations,
         title: "List IP or domain observations",
-        description: "Read up to 50 recent device network observations for an IP or domain. This is a limited evidence sample, not tenant-wide reputation statistics.",
+        description: "Read up to 50 network observations from the past day. For kind 'ip', provide an IPv4 or IPv6 address. For 'domain', provide a bare ASCII domain with at least two labels and a letter-only suffix of 2–63 characters. Omit schemes, ports, paths and wildcards. Domain matching includes subdomains.",
         inputSchema: z.strictObject({
             kind: z.enum(["ip", "domain"]), value: z.string().min(3).max(253), pageSize,
         }).refine(({ kind, value }) => kind === "ip"

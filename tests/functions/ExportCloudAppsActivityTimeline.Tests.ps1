@@ -206,12 +206,15 @@
         }
     }
 
-    It 'rejects malformed <_> even at zero count after a retry' -ForEach @('null row', 'null data', 'null count') {
+    It 'rejects malformed <_> even at zero count after a retry' -ForEach @('null row', 'null data', 'null count', 'count array', 'list array', 'timestamp array') {
         InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Scenario = $_ } {
             Mock Invoke-RestMethod {
                 if ($Uri -like '*/count/') {
+                    if ($Scenario -eq 'count array') { return '[{"total":0,"moreThanTotal":false}]' }
                     return @{ total = $(if ($Scenario -ne 'null count') { 0 }); moreThanTotal = $false }
                 }
+                if ($Scenario -eq 'list array') { return '[{"data":[],"hasNext":false}]' }
+                if ($Scenario -eq 'timestamp array') { return '{"data":[{"timestamp":[1767227400000]}],"hasNext":false}' }
                 $page = @{ data = @(); hasNext = $false }
                 if ($Scenario -eq 'null data') { $page.data = $null }
                 if ($Scenario -eq 'null row') { $page.data = @($null) }
@@ -750,7 +753,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         $null = Export-XdrCloudAppsActivityTimeline @request -Force
         $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
         switch ($_) {
-            'previous pagination' { $manifest.PaginationStrategy = 'TimestampKeysetDenseFallbackV3' }
+            'previous pagination' { $manifest.PaginationStrategy = 'TimestampKeysetDenseFallbackV4' }
             { $_ -in @('array fingerprint', 'failed publishing chunk') } {
                 $manifest.State = 'Publishing'
                 $manifest.Summary.PartsRetained = $true
@@ -797,6 +800,31 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw '*does not match this request*'
         [IO.File]::ReadAllText($path) | Should -BeExactly 'original'
         Test-Path "$path.partial" | Should -BeTrue
+    }
+
+    It 'preserves the retained parts when <_> bytes match the summary but not their ordered chunks' -ForEach @('Publishing', 'Complete') {
+        $path = Join-Path $TestDrive "segments-$_.ndjson"
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T12:00:00'; Path = $path }
+        $null = Export-XdrCloudAppsActivityTimeline @request
+        $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+        $manifest.State = $_
+        $manifest.Summary.PartsRetained = $true
+        $null = New-Item "$path.parts" -ItemType Directory
+        $lines = [IO.File]::ReadAllLines($path)
+        foreach ($chunk in $manifest.Chunks) {
+            [IO.File]::WriteAllText((Join-Path "$path.parts" $chunk.FileName), ($lines[$chunk.Index] + "`n"))
+        }
+        $file = $path
+        if ($_ -eq 'Publishing') {
+            $file = "$path.partial"
+            [IO.File]::Move($path, $file)
+        }
+        [IO.File]::WriteAllText($file, ($lines[1] + "`n" + $lines[0] + "`n"))
+        $manifest.Summary.FileSha256 = (Get-FileHash $file).Hash
+        [IO.File]::WriteAllText("$path.manifest.json", ($manifest | ConvertTo-Json -Depth 30))
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw
+        @(Get-ChildItem "$path.parts") | Should -HaveCount 2
+        Test-Path $file | Should -BeTrue
     }
 
     It 'rejects a same-length change to the merged partial' {

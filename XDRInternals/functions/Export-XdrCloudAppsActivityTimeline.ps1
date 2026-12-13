@@ -170,7 +170,7 @@
 
         $chunkHours = 6
         $pageSize = 250
-        $paginationStrategy = 'TimestampKeysetDenseFallbackV4'
+        $paginationStrategy = 'TimestampKeysetDenseFallbackV5'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -283,12 +283,42 @@
             $loadedManifest = -not $Force
         }
 
+        # A whole-file digest alone cannot tie a recovered file to this
+        # generation's ordered parts. Check both in one bounded read.
+        $testMergedFile = {
+            param([string]$FilePath)
+
+            $stream = [IO.File]::OpenRead($FilePath)
+            $whole = $segment = $null
+            try {
+                if ($stream.Length -ne $manifest.Summary.FileBytes) { return $false }
+                $whole = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
+                $segment = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
+                $buffer = [byte[]]::new(1MB)
+                foreach ($part in $manifest.Chunks) {
+                    $remaining = [long]$part.FileBytes
+                    while ($remaining -gt 0) {
+                        $read = $stream.Read($buffer, 0, [int][math]::Min($remaining, [long]$buffer.Length))
+                        if ($read -eq 0) { return $false }
+                        $whole.AppendData($buffer, 0, $read)
+                        $segment.AppendData($buffer, 0, $read)
+                        $remaining -= $read
+                    }
+                    if ([Convert]::ToHexString($segment.GetHashAndReset()) -ne $part.FileSha256) { return $false }
+                }
+                return $stream.Position -eq $stream.Length -and
+                    [Convert]::ToHexString($whole.GetHashAndReset()) -eq $manifest.Summary.FileSha256
+            }
+            finally {
+                if ($segment) { $segment.Dispose() }
+                if ($whole) { $whole.Dispose() }
+                $stream.Dispose()
+            }
+        }
         $assertPartial = {
-            $summary = $manifest.Summary
             if (-not $manifest -or $manifest.State -ne 'Publishing' -or
                 -not (& $testSidecar $outputPartialPath) -or
-                (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne $summary.FileBytes -or
-                (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $summary.FileSha256) {
+                -not (& $testMergedFile $outputPartialPath)) {
                 throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
             }
         }
@@ -361,10 +391,7 @@
             $expectedHash = [string]$manifest.Summary.FileSha256
             $validOutput = $false
             if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
-                $validOutput = (Get-Item -LiteralPath $outputPath).Length -eq $expectedBytes
-                if ($validOutput) {
-                    $validOutput = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
-                }
+                $validOutput = & $testMergedFile $outputPath
             }
             if ($hasPartial) {
                 if ($validOutput) {

@@ -81,15 +81,15 @@
                 if ([string]::IsNullOrWhiteSpace($Response)) { return $null }
                 $convertFromJson = Get-Command ConvertFrom-Json -ErrorAction Stop
                 if ($convertFromJson.Parameters.ContainsKey('AsHashtable')) {
-                    return $Response | ConvertFrom-Json -AsHashtable -Depth 100 -ErrorAction Stop
+                    return $Response | ConvertFrom-Json -AsHashtable -NoEnumerate -Depth 100 -ErrorAction Stop
                 }
 
                 Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
                 $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
                 $serializer.MaxJsonLength = [int]::MaxValue
-                return $serializer.DeserializeObject($Response)
+                return ,$serializer.DeserializeObject($Response)
             }
-            return $Response
+            return ,$Response
         }
 
         $getCeilingUnixMillisecond = {
@@ -105,6 +105,10 @@
         $parseTimeValue = {
             param($Value)
 
+            if ($Value -is [array] -or $Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
+                $state.FailureClass = 'PartialResponse'
+                throw "Chunk $chunkIndex received a non-scalar timestamp."
+            }
             # JSON conversion may already have materialized an ISO date. The
             # default PowerShell string conversion drops fractional seconds.
             if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { $Value = $Value.ToString('o') }
@@ -239,6 +243,10 @@
                     }
                     Start-Sleep -Seconds $delaySeconds
                 }
+            }
+            if ($response -isnot [System.Collections.IDictionary] -and $response -isnot [System.Management.Automation.PSCustomObject]) {
+                $state.FailureClass = 'PartialResponse'
+                throw "Chunk $chunkIndex received a non-object response."
             }
             # Service errors can accompany otherwise usable count or list data.
             foreach ($field in @('error', 'errors')) {

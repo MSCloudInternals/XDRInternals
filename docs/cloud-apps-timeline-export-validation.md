@@ -7,7 +7,7 @@ This note records the correctness, recovery, and performance evidence used for t
 ## Resume compatibility
 
 The live results below describe the original draft. The integrated exporter uses
-schema 2 and `TimestampKeysetDenseFallbackV4`. V4 fingerprints all dictionary keys with ordinal case sensitivity
+schema 2 and `TimestampKeysetDenseFallbackV5`. V5 fingerprints all dictionary keys with ordinal case sensitivity
 and requires every withheld payload to reappear before committing a part.
 Earlier pagination strategies could lose a known row even with count parity.
 The original filter fingerprint could

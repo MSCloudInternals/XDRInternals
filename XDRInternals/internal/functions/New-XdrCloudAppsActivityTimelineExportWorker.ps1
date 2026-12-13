@@ -192,11 +192,12 @@
         $invokeRequest = {
             param([string]$Uri, [hashtable]$Body)
 
+            $requestJson = ConvertTo-Json -InputObject $Body -Depth 20 -Compress -WarningAction Stop -ErrorAction Stop
             $response = $null
             for ($attempt = 1; $attempt -le [int]$sharedParameters.MaxRetries; $attempt++) {
                 try {
                     $response = Invoke-RestMethod -Uri $Uri -Method POST -ContentType 'application/json' `
-                        -Body ($Body | ConvertTo-Json -Depth 20 -Compress) -WebSession $webSession `
+                        -Body $requestJson -WebSession $webSession `
                         -Headers $sharedParameters.HeadersData -TimeoutSec $sharedParameters.RequestTimeoutSeconds -ErrorAction Stop
                     $response = & $parseResponse $response
                     break

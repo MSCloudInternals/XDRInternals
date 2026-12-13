@@ -725,6 +725,21 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         } -ModuleName XDRInternals
     }
 
+    It 'rejects <_> nested filter levels before connecting or touching export state' -ForEach @(22, 103) {
+        $filters = @{ value = 'old' }
+        for ($i = 0; $i -lt $_; $i++) { $filters = @{ nested = $filters } }
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T01:00:00'; Filters = $filters }
+        $path = Join-Path $TestDrive "deep-$_.ndjson"
+        [IO.File]::WriteAllText($path, 'original')
+        { Export-XdrCloudAppsActivityTimeline @request -Path $path -Force } | Should -Throw '*filter*'
+        { Get-XdrCloudAppsActivityTimeline @request -CountOnly } | Should -Throw '*filter*'
+        { Get-XdrCloudAppsActivityTimeline @request } | Should -Throw '*filter*'
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'original'
+        Test-Path "$path.manifest.json" | Should -BeFalse
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke New-XdrCloudAppsActivityTimelineExportWorker -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
     It 'preserves unowned <_> on forced export' -ForEach @('parts', 'partial', 'manifest.json.partial') {
         $path = Join-Path $TestDrive "owned-$_.ndjson"
         $foreign = "$path.$_"

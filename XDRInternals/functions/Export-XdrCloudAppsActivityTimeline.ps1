@@ -60,6 +60,13 @@
         if ($PSVersionTable.PSVersion.Major -lt 7) {
             throw 'Export-XdrCloudAppsActivityTimeline requires PowerShell 7 or later.'
         }
+        # Match the count and list request envelope before any state is touched.
+        if ($PSBoundParameters.ContainsKey('Filters')) {
+            try {
+                $null = ConvertTo-Json -InputObject @{ filters = $Filters } -Depth 20 -Compress -WarningAction Stop -ErrorAction Stop
+            }
+            catch { throw 'Cloud Apps filters cannot be serialized losslessly at the request depth of 20.' }
+        }
         Update-XdrConnectionSettings
     }
 
@@ -111,7 +118,7 @@
             }
             return $Value
         }
-        $filterJson = (& $canonicalize $Filters) | ConvertTo-Json -Depth 100 -Compress
+        $filterJson = (& $canonicalize $Filters) | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
         $filterFingerprint = [Convert]::ToHexString(
             [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($filterJson))
         ).ToLowerInvariant()

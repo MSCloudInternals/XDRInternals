@@ -316,6 +316,13 @@ function Get-XdrCloudAppsActivityTimeline {
     )
 
     begin {
+        # Match the count and list request envelope before any state is touched.
+        if ($PSBoundParameters.ContainsKey('Filters')) {
+            try {
+                $null = ConvertTo-Json -InputObject @{ filters = $Filters } -Depth 20 -Compress -WarningAction Stop -ErrorAction Stop
+            }
+            catch { throw 'Cloud Apps filters cannot be serialized losslessly at the request depth of 20.' }
+        }
         Update-XdrConnectionSettings
         $regularApiPath = '/mcas/cas/api/v1/activities/'
         $archivedApiPath = '/mcas/cas/api/v1/archived_activities/'

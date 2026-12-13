@@ -1,0 +1,97 @@
+// Stage the checkout layout twice. The production host always resolves the same sibling.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { operator, stageFixture, cases } from "./fixture.mjs";
+
+const scratch = mkdtempSync(join(tmpdir(), "xdr-installed-"));
+const checkout = join(scratch, "checkout");
+const fixture = join(scratch, "fixture");
+const cwd = join(checkout, "mcp");
+const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, stdio: "inherit" });
+
+async function smoke(root, synthetic) {
+    const child = spawn(process.execPath, [join(root, "mcp/dist/index.js")], {
+        cwd: scratch, timeout: 30000,
+        env: {
+            PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: scratch,
+            ...operator, XDR_MCP_AUTH: synthetic ? "browser" : "",
+        },
+    });
+    const closed = once(child, "close");
+    let diagnostics = "";
+    child.stderr.on("data", chunk => { diagnostics += chunk; });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    const send = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+    async function call(method, params) {
+        send({ id: ++id, method, params });
+        const { value } = await lines.next();
+        assert.ok(value && Buffer.byteLength(value) + 1 <= 256 * 1024);
+        assert.doesNotMatch(value, /secret-cookie|fake-secret|private-argument/);
+        const reply = JSON.parse(value);
+        assert.equal(reply.jsonrpc, "2.0");
+        assert.equal(reply.id, id);
+        assert.ok(reply.result);
+        return reply.result;
+    }
+    const tool = (name, args) => call("tools/call", { name, arguments: args });
+    try {
+        await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } });
+        send({ method: "notifications/initialized" });
+        const { tools } = await call("tools/list", {});
+        assert.deepEqual(tools.map(t => t.name).sort(), cases.map(([name]) => name).sort());
+        assert.ok(tools.every(t => t.annotations.readOnlyHint && t.annotations.openWorldHint &&
+            Object.keys(t.inputSchema.properties).length && t.outputSchema.properties.items));
+        const [name, , args] = cases[0];
+        const invalid = await tool(name, { ...args, "private-argument": "secret" });
+        assert.ok(invalid.isError);
+        assert.equal(invalid.content[0].text, "invalid_arguments");
+        if (synthetic) {
+            for (const [toolName, , input] of cases) {
+                const result = await tool(toolName, input);
+                assert.ok(!result.isError, toolName);
+                assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+                const { items, limitReached } = result.structuredContent;
+                if (input.pageSize) {
+                    assert.ok(Array.isArray(items) && items.length > 0 && items.length <= input.pageSize);
+                    assert.equal(limitReached, items.length === input.pageSize);
+                } else assert.ok(items && !Array.isArray(items));
+            }
+            const oversized = await tool(name, { ...args, page: 4, pageSize: 16 });
+            assert.equal(oversized.content[0].text, "invalid_response");
+            const denial = await tool("xdr_list_alerts", { ...args, days: 29 });
+            assert.equal(denial.content[0].text, "access_denied");
+        }
+        assert.equal((await tool(name, args)).content[0].text, "not_connected");
+    } finally {
+        child.stdin.end();
+        assert.deepEqual(await closed, [0, null]);
+        assert.ok((await lines.next()).done);
+        assert.equal(diagnostics, "");
+    }
+}
+
+try {
+    mkdirSync(cwd, { recursive: true });
+    for (const file of ["src", "bridge", "package.json", "package-lock.json", "tsconfig.json"]) {
+        cpSync(new URL("../" + file, import.meta.url), join(cwd, file), { recursive: true });
+    }
+    cpSync(new URL("../../XDRInternals", import.meta.url), join(checkout, "XDRInternals"), { recursive: true });
+    npm("ci", "--ignore-scripts", "--no-audit");
+    npm("run", "build");
+    npm("ci", "--omit=dev", "--ignore-scripts", "--no-audit");
+    await smoke(checkout, false);
+    stageFixture(fixture);
+    for (const file of ["dist", "node_modules", "package.json"]) {
+        cpSync(join(cwd, file), join(fixture, "mcp", file), { recursive: true });
+    }
+    await smoke(fixture, true);
+    console.log("Installed stdio passed with unsigned-in module and 21 synthetic operations.");
+} finally {
+    rmSync(scratch, { recursive: true, force: true });
+}

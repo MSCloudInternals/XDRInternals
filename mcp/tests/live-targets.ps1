@@ -2,8 +2,11 @@
 $ProgressPreference = 'SilentlyContinue'
 $phase = 'authentication'
 try {
-    Import-Module (Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1') *> $null
-    Connect-XdrBySoftwarePasskey -KeyFilePath $env:XDR_MCP_PASSKEY_FILE *> $null
+    if ($env:XDR_MCP_AUTH -ne 'software-passkey' -or -not [Console]::IsOutputRedirected) { throw 'invalid_discovery' }
+    . (Join-Path $PSScriptRoot '../bridge/Connection.ps1')
+    . (Join-Path $PSScriptRoot '../bridge/Operations.ps1')
+    $module = Import-Module (Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1') -PassThru -ErrorAction Stop
+    Connect-Operator
     $queries = [ordered]@{
         devices  = 'DeviceEvents | where Timestamp > ago(1h) and isnotempty(DeviceId) | summarize Timestamp=max(Timestamp) by DeviceId | top 5 by Timestamp desc | project DeviceId'
         evidence = 'AlertEvidence | where Timestamp > ago(1d) and isnotempty(DeviceId) and isnotempty(AlertId) | top 1 by Timestamp desc | project DeviceId'
@@ -14,17 +17,15 @@ try {
     $targets = @{}
     foreach ($entry in $queries.GetEnumerator()) {
         $phase = $entry.Key
-        $end = [datetime]::UtcNow
-        $body = @{
-            QueryText        = $entry.Value
-            EncodedQueryText = $entry.Value
-            StartTime        = $end.AddDays(-1).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-            EndTime          = $end.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-            MaxRecordCount   = 20
-        } | ConvertTo-Json -Compress
-        $result = Invoke-XdrRestMethod -Uri 'https://security.microsoft.com/apiproxy/mtp/huntingService/queryExecutor' -Method Post -Body $body -ErrorAction Stop
-        if ($result.Results -isnot [array] -or $result.Results.Count -gt 20) { throw 'invalid_discovery' }
-        $targets[$entry.Key] = @($result.Results)
+        Assert-Operator
+        $minutes = if ($entry.Key -eq 'devices') { 60 } else { 1440 }
+        $rows = Invoke-BoundedPortalHunt -Query $entry.Value -PageSize 20 -Minutes $minutes
+        $targets[$entry.Key] = switch ($entry.Key) {
+            'domains' { ,@($rows | ForEach-Object { @{ RemoteUrl = Get-RemoteHost $_.RemoteUrl } }) }
+            'files' { ,@($rows | Select-Object SHA256) }
+            'network' { ,@($rows | Select-Object RemoteIP) }
+            default { ,@($rows | Select-Object DeviceId) }
+        }
     }
     [Console]::Out.WriteLine(($targets | ConvertTo-Json -Depth 4 -Compress))
 } catch {

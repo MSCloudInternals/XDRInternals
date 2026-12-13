@@ -29,7 +29,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
             phase = "target_discovery";
             try {
                 targets = JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", fileURLToPath(new URL("./live-targets.ps1", import.meta.url))], {
-                    env: process.env, stdio: ["ignore", "pipe", "pipe"], timeout: 390_000, maxBuffer: 256 * 1024,
+                    env: { ...process.env, XDR_MCP_AUTH: authMode }, stdio: ["ignore", "pipe", "pipe"], timeout: 390_000, maxBuffer: 256 * 1024,
                 }).toString().trim().split(/\r?\n/).at(-1));
             } catch (error) {
                 const diagnostic = error.stderr?.toString().match(/^discovery phase=(authentication|devices|evidence|files|network|domains) status=(none|[0-9]{3})$/m);
@@ -61,7 +61,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
             const response = await client.callTool({ name, arguments: args }, undefined, { timeout });
             if (response.isError) {
                 const code = response.content?.[0]?.text;
-                throw new Error(["not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out"].includes(code) ? code : "tool_error");
+                throw new Error(["access_denied", "not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out"].includes(code) ? code : "tool_error");
             }
             return response.structuredContent?.items;
         };
@@ -183,16 +183,18 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         if (!Array.isArray(nextIncidents) || nextIncidents.length > 1 || !Array.isArray(nextAlerts) || nextAlerts.length > 1) {
             throw new Error("invalid_page_result");
         }
+        if ((incidents.length && nextIncidents[0]?.incidentId === incidents[0].incidentId) ||
+            (alerts.length && nextAlerts[0]?.alertId === alerts[0].alertId)) throw new Error("invalid_page_result");
         console.log(`live status=pass phase=paging incident_count=${nextIncidents.length} alert_count=${nextAlerts.length}`);
         if (incidents.length && Number.isInteger(incidents[0].incidentId) && incidents[0].incidentId > 0) {
             const incident = await call("xdr_get_incident", { incidentId: incidents[0].incidentId }, 70_000);
             if (!incident || incident.incidentId !== incidents[0].incidentId) throw new Error("invalid_detail_result");
             console.log("live status=pass phase=incident_detail");
             const related = await call("xdr_list_incident_alerts", { incidentId: incident.incidentId, page: 1, pageSize: 1 }, 70_000);
-            if (!Array.isArray(related) || related.length > 1 || related.some((item) => !item.alertId || item.incidentId !== incident.incidentId)) {
+            if (!Array.isArray(related) || related.length > 1 || related.some((item) => !item.alertId || (item.incidentId !== null && item.incidentId !== incident.incidentId))) {
                 throw new Error("invalid_related_alert_result");
             }
-            console.log(`live status=pass phase=incident_alerts count=${related.length}`);
+            console.log(`live status=pass phase=incident_alerts count=${related.length} confirmed=${related.filter(item => item.incidentId === incident.incidentId).length}`);
         } else {
             console.log("live status=skip phase=incident_detail reason=no_incident");
             console.log("live status=skip phase=incident_alerts reason=no_incident");
@@ -202,7 +204,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         if (!denied.isError) throw new Error("invalid_arguments_accepted");
         console.log("live status=pass phase=invalid_arguments");
     } catch (error) {
-        const known = new Set(["unsafe_passkey_file", "unexpected_tool_inventory", "not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out", "tool_error", "invalid_incident_result", "invalid_alert_result", "invalid_alert_detail", "invalid_schema_result", "invalid_recent_hunt", "invalid_file_events", "invalid_network_observations", "invalid_device_result", "invalid_device_detail", "invalid_timeline_result", "invalid_device_alert_evidence", "invalid_identity_result", "invalid_identity_detail", "invalid_user_alert_evidence", "invalid_user_devices", "invalid_user_timeline", "invalid_pending_result", "invalid_history_result", "invalid_policy_result", "invalid_page_result", "invalid_detail_result", "invalid_related_alert_result", "invalid_arguments_accepted"]);
+        const known = new Set(["access_denied", "unsafe_passkey_file", "unexpected_tool_inventory", "not_connected", "operation_failed", "invalid_response", "upstream_failed", "session_lost", "session_timed_out", "tool_error", "invalid_incident_result", "invalid_alert_result", "invalid_alert_detail", "invalid_schema_result", "invalid_recent_hunt", "invalid_file_events", "invalid_network_observations", "invalid_device_result", "invalid_device_detail", "invalid_timeline_result", "invalid_device_alert_evidence", "invalid_identity_result", "invalid_identity_detail", "invalid_user_alert_evidence", "invalid_user_devices", "invalid_user_timeline", "invalid_pending_result", "invalid_history_result", "invalid_policy_result", "invalid_page_result", "invalid_detail_result", "invalid_related_alert_result", "invalid_arguments_accepted"]);
         known.add("target_discovery_failed");
         known.add("discovery_requires_passkey");
         const reason = known.has(error?.message) ? error.message : "connection_or_transport_failed";

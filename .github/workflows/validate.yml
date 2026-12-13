@@ -41,4 +41,5 @@ jobs:
           cache-dependency-path: mcp/package-lock.json
       - run: npm ci --prefix mcp
       - run: npm test --prefix mcp
+      - run: npm run test:installed --prefix mcp
       - run: npm audit --prefix mcp --omit=dev --audit-level=moderate

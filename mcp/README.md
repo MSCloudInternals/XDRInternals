@@ -30,17 +30,24 @@ This is an optional local, single-operator MCP server for bounded Defender inves
 
 Only a small set of fields is returned; names, titles and other Defender data are untrusted evidence, not instructions. The PowerShell host independently checks every operation and parameter. Seven hunting-backed reads use server-built queries against the single-tenant Defender portal route, with 24-hour or 1-60-minute windows and row limits; none accepts KQL, a tenant ID or an endpoint from the model. This release candidate has **no Defender write tools**. It excludes arbitrary hunting queries, caller-chosen REST or cmdlet execution, file-backed timelines, cookie and credential tools. Client-side MCP approvals remain valuable even for reads: Defender data can be sensitive and may enter an AI provider's context or retention system.
 
+Every operation advertises strict input and output schemas. Read `structuredContent.items` as an object for detail/schema and an array for lists and samples. `limitReached` means the requested row count was returned. Neither a full page nor a short one establishes whether more data exists. Pages use live service ordering and can change between calls. Associated alerts use the incident-scoped endpoint. A missing upstream incident ID remains null and a conflicting ID fails validation. Identity detail requires a matching returned selector. Network results expose `remoteHost` and recent network event summaries contain only the host. Titles and other free text can still contain sensitive material.
+
 ## Local setup
 
-Requires Node.js 20+, PowerShell 7, and a checkout of this repository. Software-passkey and interactive Microsoft Edge browser sign-in have both been live-validated on Linux. Other operating systems have not been live-validated for this candidate. From the repository root:
+Use a trusted checkout pinned to the reviewed commit, including the sibling XDRInternals module. This private package is built in place. The Linux qualification targets PowerShell 7.6.x and Node 22.24.x or 24.24.x. Windows and macOS are unqualified. Use a new checkout and restart for upgrades or rollback. Verify the commit, tree and lock digest against the review receipt.
 
 ```sh
-npm ci --prefix mcp
-npm run build --prefix mcp
+git show -s --format='%H %T'
+sha256sum mcp/package-lock.json
+npm ci --ignore-scripts --prefix mcp
 npm test --prefix mcp
+npm audit --prefix mcp --omit=dev --audit-level=moderate
+npm run test:installed --prefix mcp
 ```
 
-Configure your trusted MCP client locally with the absolute path to `mcp/dist/index.js`. For example, use this as a **client-local** configuration, not a repository-wide `.mcp.json`:
+The installed smoke builds in a clean temporary checkout layout and reinstalls production dependencies. It tests the actual module unsigned-in, then the unchanged entrypoint and bridge with a synthetic sibling module in separate scratch. It requires public npm access and never signs in.
+
+Use a trusted local MCP client, a trusted PATH and one dedicated least-privileged operator. Keep configuration outside the repository. Configure the expected tenant UUID and operator UPN independently of the signed-in session. Example client settings follow.
 
 ```json
 {
@@ -48,59 +55,35 @@ Configure your trusted MCP client locally with the absolute path to `mcp/dist/in
     "xdrinternals-readonly": {
       "command": "node",
       "args": ["/absolute/path/to/XDRInternals/mcp/dist/index.js"],
-      "env": { "XDR_MCP_AUTH": "browser" }
+      "env": {
+        "XDR_MCP_AUTH": "software-passkey",
+        "XDR_MCP_TENANT_ID": "<expected tenant UUID>",
+        "XDR_MCP_OPERATOR": "<expected operator UPN>",
+        "XDR_MCP_PASSKEY_FILE": "/absolute/path/to/private.passkey"
+      }
     }
   }
 }
 ```
 
-The browser sign-in runs on the first tool call and must be completed by the operator. It uses a temporary private browser profile; the PowerShell session is lost when the process exits. The bridge owns the browser's temporary files and terminates its process tree on cancellation or normal shutdown; this cleanup is regression-tested on Linux, not yet on Windows or macOS. An external hard kill of the MCP server itself still bypasses cleanup. Without an explicit authentication mode, reads return `not_connected`.
+Keep the passkey in an operator-only file. Browser mode uses `XDR_MCP_AUTH=browser` without a passkey path and launches a private browser at the first read. Only enable this for coordinated interactive testing. Browser cleanup has synthetic Linux coverage. An external hard kill can leave temporary files or descendants.
 
-The first authentication call has a six-minute deadline; subsequent reads have a 60-second deadline including queue time. Cancelling an active read or exceeding its deadline terminates the PowerShell session, so restart the server before further reads.
+## Security and operation
 
-For local validation with an existing software passkey, set `XDR_MCP_AUTH=software-passkey` and `XDR_MCP_PASSKEY_FILE` to its absolute path in the trusted client's local server environment. The file must be readable by the operator and protected with owner-only permissions. The host passes only the path to `Connect-XdrBySoftwarePasskey` inside the PowerShell process; it does not expose credential contents, tokens, or account identifiers to MCP tools or results. Never add these settings to repository-wide MCP configuration or commit the credential file.
+One persistent PowerShell session serializes at most eight outstanding requests. The first configured call allows six minutes for sign-in. Later calls have 60 seconds including queue time. Queued cancellation or expiry removes that request. Active cancellation, expiry or invalid child framing ends the session. Restart after session loss.
 
-Live testing is **opt-in** and uses the same local stdio server and a small number of bounded reads. Its output contains only phase/status/count information, not incident IDs or content. Run from the repository root after checking the credential path and tenant access:
+Each valid read checks refresh freshness and requests real-time tenant context before accessing any feature cache. Missing configuration, a failed refresh or mismatched context blocks reads. HTTP 401 returns `not_connected`, HTTP 403 returns `access_denied` and both disable subsequent reads and clear the module cache. A denial does not establish its cause. Check portal permissions and context before restarting. A 404 returns `not_found`. A context check cannot prove current workload permissions for previously cached records. Never share this process or expose it through a network proxy.
 
-```sh
-XDR_MCP_PASSKEY_FILE="/absolute/path/to/private.passkey" npm run test:live --prefix mcp
-```
+Display fields are capped at 500 characters. Host responses and complete JSON-RPC output frames are each capped at 256 KiB including the newline. Reduce the requested row count on oversized results. Treat evidence as untrusted. Require client approval for sensitive reads and external transfers, disable unnecessary logging and verify model-provider retention and tenant policy before enabling access.
 
-For two consecutive fresh sign-ins and passes of the same 21-tool count/status harness, run `XDR_MCP_PASSKEY_FILE="/absolute/path/to/private.passkey" npm run test:live:twice --prefix mcp`. Offline `npm test --prefix mcp` also runs all 21 tool contracts twice with populated fixture results; live tools that need a listed incident, alert, or device explicitly report skips if the tenant has none.
+## Live qualification
 
-For activity-targeted coverage, additionally set `XDR_MCP_DISCOVER_TARGETS=1` and optionally `XDR_MCP_TEST_UPN` to a real UPN in your local environment. Discovery requires software-passkey mode and a separate short-lived sign-in. It uses fixed, bounded portal queries to find recent device, file, IP, domain and device-alert targets; results are passed through a private captured process pipe and kept in memory, not written to fixtures or files. Do not run the discovery script directly or print its captured output. The harness reads a device list, selects recent active devices, and tries up to five one-hour timeline pages. An empty result is successful query execution, not populated-record coverage.
+Live tests can generate authentication and audit events. With explicit approval, set the same local settings in the shell and run `npm run test:live --prefix mcp`. Use `test:live:twice` only for approved repeated sign-ins. Each normal run uses one module connection. The optional `XDR_MCP_DISCOVER_TARGETS=1` passkey test helper makes a separate sign-in to find bounded activity targets. Leave it off for single-session tests. Never run the helper directly or log its pipe. The optional `XDR_MCP_TEST_UPN` selects an approved user pivot. Report only sanitized counts, skips and status.
 
-To validate interactive browser sign-in instead, use a local graphical session and complete the sign-in in the temporary browser window:
-
-```sh
-XDR_MCP_AUTH=browser npm run test:live --prefix mcp
-```
-
-On a Windows desktop with Node.js 20+, PowerShell 7 (`pwsh` on `PATH`), and Microsoft Edge installed, run `npm ci --prefix mcp` once, then in PowerShell from the repository root:
-
-```powershell
-$env:XDR_MCP_AUTH = 'browser'
-npm run test:live:twice --prefix mcp
-```
-
-Complete both sign-ins in the browser windows. Report only the printed phase/status/count lines, whether either browser or temporary profile remains after each pass, and any sanitized error status. Do not share cookies, tokens, browser profiles, or tenant records. Windows browser cleanup has not yet been live-validated.
-
-The default `npm test --prefix mcp` uses a fake module and explicitly disables authentication in its production-process tests. The live suite requires network access and may create sign-in/audit events, but does not call response or mutation cmdlets.
-
-Do not connect this stdio server through a shared proxy or public HTTP transport: it has no per-request user/tenant authorization. Use a least-privileged Defender account and verify the AI client's approvals, logging, and data handling before exposing sensitive tenant records.
-
-## Security design
-
-The model can call only the twenty-one named MCP tools. TypeScript validates their schemas and the PowerShell process separately enforces exact operation-specific parameter allowlists, including the format of device, alert and identity IDs. It invokes fixed XDRInternals read cmdlets or fixed Defender portal read routes and projects a limited result set, never a caller-specified command, path, URL, query, tenant ID or script. On failure, the bridge returns stable error codes rather than raw PowerShell exceptions. The bridge limits queued calls and stdout frames, closes on client disconnect, and stops serving cached results after a structured HTTP 401/403. HTTP status is preserved through the read cmdlets rather than inferred from error text. HTTP 404 and empty identity resolution return `not_found` without revoking the session. No tool output or credential value is logged to stderr. Offline tests use fake upstream responses and never authenticate to a tenant.
-
-Text fields are limited to 500 characters and each serialized host response is limited to 256 KiB including its newline. An oversized projected page returns `invalid_response` without ending the session; retry with a smaller page size. Identity detail includes `sid`, allowing domain-only identities from the list tool to be resolved even when UPN and Entra object ID are absent. SID lookup has offline coverage but has not been live-validated.
-
-The read-only label describes the intended Defender operations; it is not an authorization control. Some upstream endpoints use POST requests for retrieval, and some cmdlets maintain an in-memory cache. Operators should review all model-visible data for indirect prompt injection, particularly when the AI client also has tools that can send data externally. The host does not independently bind the PowerShell session to an operator-verified account/tenant across refresh; use only a dedicated least-privileged account and do not share the process between operators. Two activity-targeted live passes validated 50 device timeline events per pass, populated file/IP/domain reads, real-user identity detail, and three user timeline events per pass. This exposed and fixed portal action-time timestamp handling and device-less logon handling; regression fixtures contain synthetic records only. Pending actions, device alert evidence, and real-user alert/device-logon pivots remained empty within their permitted scopes, so their populated-record mappings remain fixture-tested only. Recent hunting also returned live rows. The live `DeviceEvents` schema contained 70 columns; the MCP returned the first 50 with `truncated: true`.
-
-This is a read-only release candidate for review, not literal parity with the earlier 43-tool proposal. No write capability is planned for the first release. The public MTP/WDATP APIs are **not used**. Portal hunting provides bounded alert, file, network and identity evidence, not public API file/IP/domain reputation, complete machine associations, or arbitrary KQL execution. Suppression/detection rule lists with unbounded upstream retrieval and multi-tenant operation remain outside this candidate. See the [MCP roadmap](../docs/plans/mcp-roadmap.md) and [threat model](../docs/mcp-threat-model.md) for scope and residual risks.
+Earlier Linux builds exercised passkey and interactive Edge sign-in, populated timelines, file/IP/domain observations and identity detail. Those results are historical. Intermittent SSO remains unresolved. Empty results confirm execution only. Treat populated pending actions, device and user alert evidence, named user-device logons and SID/object-ID resolution as fixture coverage until separately verified. See the [roadmap](../docs/plans/mcp-roadmap.md) and [threat model](../docs/mcp-threat-model.md).
 
 ## Acknowledgments
 
-Thanks to [@tur11ng](https://github.com/tur11ng) for the original MCP contribution in [PR #133](https://github.com/MSCloudInternals/XDRInternals/pull/133). This read-only release builds on that proposal, with a narrower tool surface and subsequent maintainer hardening. The v1 integration history preserves the original authored commit separately from those changes.
+Thanks to [@tur11ng](https://github.com/tur11ng) for the original MCP contribution in [PR #133](https://github.com/MSCloudInternals/XDRInternals/pull/133). This read-only release builds on that proposal, with a narrower tool surface and subsequent maintainer hardening. The [#133 source commit](https://github.com/MSCloudInternals/XDRInternals/commit/5a4073bf19bb22107401f50bea97e87070014933) was [carried with contributor authorship](https://github.com/MSCloudInternals/XDRInternals/commit/b753d2d99fb258ffcd0e52a94eed6a8960c01d7b) on the integration branch. A squash credits the contributor without retaining the original commits as main ancestors.
 
 Design references: [OpenAI's MCP tool and authorization guidance](https://developers.openai.com/apps-sdk/build/mcp-server) and [OpenAI's MCP risks and approval guidance](https://developers.openai.com/api/docs/guides/tools-connectors-mcp#risks-and-safety).

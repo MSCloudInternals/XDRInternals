@@ -96,19 +96,19 @@
         }
 
         $allAlerts = [System.Collections.Generic.List[object]]::new()
-        $pageIndex = 1
-        $pageSize = 30
+        $currentPageIndex = 1
+        $completePageSize = 30
         $totalPages = 0
 
         $Uri = "https://security.microsoft.com/apiproxy/mtp/incidents/$IncidentId/AssociatedAlerts?incidentId=$IncidentId"
 
         do {
-            Write-Verbose "Retrieving associated alerts for incident $IncidentId (Page: $pageIndex)"
+            Write-Verbose "Retrieving associated alerts for incident $IncidentId (Page: $currentPageIndex)"
 
             $body = @{
                 LookBackInDays = 180
-                PageSize       = $pageSize
-                PageIndex      = $pageIndex
+                PageSize       = $completePageSize
+                PageIndex      = $currentPageIndex
                 SortByField    = "FirstEventTime"
                 SortOrder      = 0
                 GroupType      = "GroupHash"
@@ -117,7 +117,7 @@
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             } catch {
-                throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $pageIndex.", $_.Exception)
+                throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $currentPageIndex.", $_.Exception)
             }
 
             $pageCount = $result.totalPagesAvailable
@@ -125,21 +125,21 @@
             if ($result.items -isnot [array] -or
                 ($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
                 -not [int]::TryParse([string]$pageCount, [ref]$reportedPages) -or $reportedPages -lt 0) {
-                throw "Invalid associated alerts response for incident $IncidentId on page $pageIndex. Expected an items array and a nonnegative integer scalar page count."
+                throw "Invalid associated alerts response for incident $IncidentId on page $currentPageIndex. Expected an items array and a nonnegative integer scalar page count."
             }
 
             # A decrease could stop the read before reaching pages the service already advertised.
             if ($reportedPages -lt $totalPages) {
-                throw "Associated alerts pagination changed for incident $IncidentId on page $pageIndex. The page count decreased from $totalPages to $reportedPages."
+                throw "Associated alerts pagination changed for incident $IncidentId on page $currentPageIndex. The page count decreased from $totalPages to $reportedPages."
             }
 
             $totalPages = $reportedPages
             if ($result.items.Count -gt 0) {
-                Write-Verbose "Retrieved $($result.items.Count) alert(s) on page $pageIndex"
+                Write-Verbose "Retrieved $($result.items.Count) alert(s) on page $currentPageIndex"
                 $allAlerts.AddRange($result.items)
             }
-            $pageIndex++
-        } while ($pageIndex -le $totalPages)
+            $currentPageIndex++
+        } while ($currentPageIndex -le $totalPages)
 
         $finalResult = $allAlerts.ToArray()
         

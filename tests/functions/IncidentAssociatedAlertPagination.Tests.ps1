@@ -10,6 +10,29 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
+    It 'reads and caches all <Total> pages beyond the explicit page selector limit' -ForEach @(
+        @{ Total = 10 }, @{ Total = 11 }
+    ) {
+        $script:reportedTotal = $Total
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ items = @(($Body | ConvertFrom-Json).PageIndex); totalPagesAvailable = $script:reportedTotal }
+        }
+        $alerts = @(Get-XdrIncidentAssociatedAlert -IncidentId 42)
+        $alerts | Should -HaveCount $Total
+        ($alerts -join ',') | Should -BeExactly (1..$Total -join ',')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $Total
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42' -and ($Value -join ',') -eq (1..$script:reportedTotal -join ',')
+        }
+    }
+
+    It 'rejects an explicit page 11 before dispatch' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {}
+        { Get-XdrIncidentAssociatedAlert -IncidentId 42 -PageIndex 11 } | Should -Throw
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0
+    }
+
     It 'reads through the reported last page and caches alerts in server order with duplicates' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             switch (($Body | ConvertFrom-Json).PageIndex) {

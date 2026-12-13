@@ -1,6 +1,6 @@
 ﻿Describe 'MCP read error boundaries' {
     BeforeAll {
-        $hostPath = Join-Path $PSScriptRoot '../../mcp/bridge/ReadOnlyHost.ps1'
+        $hostPath = Join-Path $PSScriptRoot '../../mcp/bridge/Connection.ps1'
         $hostAst = [System.Management.Automation.Language.Parser]::ParseFile($hostPath, [ref]$null, [ref]$null)
         $classifier = $hostAst.Find({
                 param($node)
@@ -46,7 +46,7 @@
             $failure | Should -Not -BeNullOrEmpty
             $expected = switch ($statusCode) {
                 401 { 'not_connected' }
-                403 { 'not_connected' }
+                403 { 'access_denied' }
                 404 { 'not_found' }
                 500 { 'upstream_failed' }
             }
@@ -62,6 +62,19 @@
 
         $failure | Should -Not -BeNullOrEmpty
         Get-UpstreamErrorCode $failure | Should -Be 'not_found'
+    }
+
+    It 'distinguishes empty, missing, scalar and oversized alert pages' {
+        foreach ($response in @([pscustomobject]@{}, [pscustomobject]@{ entities = 'bad' }, [pscustomobject]@{ entities = @(1, 2) })) {
+            Mock Invoke-RestMethod { $response } -ModuleName XDRInternals
+            { Get-XdrAlert -DaysAgo 7 -PageNumber 2 -PageSize 1 -ErrorAction Stop } | Should -Throw
+        }
+        Mock Invoke-RestMethod { [pscustomobject]@{ entities = @() } } -ModuleName XDRInternals
+        @(Get-XdrAlert -DaysAgo 7 -PageNumber 2 -PageSize 1) | Should -HaveCount 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 4 -Exactly -ParameterFilter {
+            $request = $Body | ConvertFrom-Json
+            $request.daysAgo -eq '7' -and $request.pageNumber -eq 2 -and $request.pageSize -eq 1
+        }
     }
 
     It 'rejects malformed Action Center envelopes instead of returning an empty page' {

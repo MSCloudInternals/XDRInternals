@@ -1,4 +1,4 @@
-function Get-RemoteHost {
+﻿function Get-RemoteHost {
     param($Value)
     if ([string]::IsNullOrEmpty($Value)) { return $null }
     if ($Value -isnot [string]) { throw 'invalid_response' }

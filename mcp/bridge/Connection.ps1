@@ -1,4 +1,4 @@
-# Only operator configuration selects the account. No tool accepts connection settings.
+﻿# Only operator configuration selects the account. No tool accepts connection settings.
 function Connect-Operator {
     if ($env:XDR_MCP_TENANT_ID -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
         $env:XDR_MCP_OPERATOR -notmatch '^[^@\s]+@[^@\s]+\z') { throw 'invalid_configuration' }
@@ -7,6 +7,9 @@ function Connect-Operator {
     } elseif ($env:XDR_MCP_AUTH -eq 'software-passkey') {
         $keyFile = $env:XDR_MCP_PASSKEY_FILE
         if (-not [IO.Path]::IsPathFullyQualified($keyFile) -or -not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+            throw 'invalid_configuration'
+        }
+        if (-not $IsWindows -and ([int][IO.File]::GetUnixFileMode($keyFile) -band 63)) {
             throw 'invalid_configuration'
         }
         Connect-XdrBySoftwarePasskey -KeyFilePath $keyFile -TenantId $env:XDR_MCP_TENANT_ID -ErrorAction Stop *> $null

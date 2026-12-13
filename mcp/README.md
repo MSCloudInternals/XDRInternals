@@ -66,7 +66,7 @@ Use a trusted local MCP client, a trusted PATH and one dedicated least-privilege
 }
 ```
 
-Keep the passkey in an operator-only file. Browser mode uses `XDR_MCP_AUTH=browser` without a passkey path and launches a private browser at the first read. Only enable this for coordinated interactive testing. Browser cleanup has synthetic Linux coverage. An external hard kill can leave temporary files or descendants.
+Keep the passkey in an operator-only file. Linux startup rejects group or other access. Browser mode uses `XDR_MCP_AUTH=browser` without a passkey path and launches a private browser at the first read. Only enable this for coordinated interactive testing. Browser cleanup has synthetic Linux coverage. An external hard kill can leave temporary files or descendants.
 
 ## Security and operation
 
@@ -78,7 +78,7 @@ Display fields are capped at 500 characters. Host responses and complete JSON-RP
 
 ## Live qualification
 
-Live tests can generate authentication and audit events. With explicit approval, set the same local settings in the shell and run `npm run test:live --prefix mcp`. Use `test:live:twice` only for approved repeated sign-ins. Each normal run uses one module connection. The optional `XDR_MCP_DISCOVER_TARGETS=1` passkey test helper makes a separate sign-in to find bounded activity targets. Leave it off for single-session tests. Never run the helper directly or log its pipe. The optional `XDR_MCP_TEST_UPN` selects an approved user pivot. Report only sanitized counts, skips and status.
+Live tests can generate authentication and audit events. With explicit approval, set the same local settings in the shell and run `npm run test:live --prefix mcp`. Use `test:live:twice` only for approved repeated sign-ins. Each normal run uses one module connection. The optional `XDR_MCP_DISCOVER_TARGETS=1` passkey test helper makes a separate sign-in to find bounded activity targets. Leave it off for single-session tests. Never run the helper directly or log its pipe. The optional `XDR_MCP_TEST_UPN` selects an approved user pivot. Fixed queries depend on table availability and workload access. Check the catalog before using logon pivots, which require `IdentityLogonEvents`. Report only sanitized counts, skips and status.
 
 Earlier Linux builds exercised passkey and interactive Edge sign-in, populated timelines, file/IP/domain observations and identity detail. Those results are historical. Intermittent SSO remains unresolved. Empty results confirm execution only. Treat populated pending actions, device and user alert evidence, named user-device logons and SID/object-ID resolution as fixture coverage until separately verified. See the [roadmap](../docs/plans/mcp-roadmap.md) and [threat model](../docs/mcp-threat-model.md).
 

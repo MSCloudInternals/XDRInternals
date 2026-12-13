@@ -108,13 +108,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $parameters.sha256 -cnotmatch '^[0-9a-fA-F]{64}\z' -or
                 -not (Test-ArgumentSet -Arguments @{ pageSize = $parameters.pageSize } -Limits @{ pageSize = @(1, 50) })) { throw 'invalid_arguments' }
         } elseif ($request.operation -eq 'list_network_observations') {
-            if ($parameters.Count -ne 3 -or $parameters.kind -cnotin @('ip', 'domain') -or
+            if ($parameters.Count -ne 3 -or $parameters.kind -isnot [string] -or $parameters.kind -cnotin @('ip', 'domain') -or
                 $parameters.value -isnot [string] -or
                 -not (Test-ArgumentSet -Arguments @{ pageSize = $parameters.pageSize } -Limits @{ pageSize = @(1, 50) })) { throw 'invalid_arguments' }
             if ($parameters.kind -eq 'ip') {
                 $parsedIp = $null
                 if ($parameters.value -cnotmatch '^[0-9a-fA-F:.]{3,45}\z' -or
-                    -not [System.Net.IPAddress]::TryParse($parameters.value, [ref]$parsedIp)) { throw 'invalid_arguments' }
+                    -not [System.Net.IPAddress]::TryParse($parameters.value, [ref]$parsedIp) -or
+                    ($parsedIp.AddressFamily -eq 'InterNetwork' -and $parsedIp.ToString() -cne $parameters.value)) { throw 'invalid_arguments' }
             } elseif ($parameters.value -cnotmatch '^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}\z') {
                 throw 'invalid_arguments'
             }

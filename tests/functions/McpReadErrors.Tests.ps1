@@ -1,12 +1,7 @@
 ﻿Describe 'MCP read error boundaries' {
     BeforeAll {
-        $hostPath = Join-Path $PSScriptRoot '../../mcp/bridge/Connection.ps1'
-        $hostAst = [System.Management.Automation.Language.Parser]::ParseFile($hostPath, [ref]$null, [ref]$null)
-        $classifier = $hostAst.Find({
-                param($node)
-                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-UpstreamErrorCode'
-            }, $false)
-        . ([scriptblock]::Create($classifier.Extent.Text))
+        . (Join-Path $PSScriptRoot '../../mcp/bridge/Connection.ps1')
+        . (Join-Path $PSScriptRoot '../../mcp/bridge/Operations.ps1')
     }
 
     BeforeEach {
@@ -74,6 +69,40 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 4 -Exactly -ParameterFilter {
             $request = $Body | ConvertFrom-Json
             $request.daysAgo -eq '7' -and $request.pageNumber -eq 2 -and $request.pageSize -eq 1
+        }
+    }
+
+    It 'rejects <Name> before paged alert and identity rows reach the bridge or cache' -ForEach @(
+        @{ Name = 'null envelope fields'; Rows = $null }
+        @{ Name = 'null singleton'; Rows = @($null) }
+        @{ Name = 'false singleton'; Rows = @($false) }
+        @{ Name = 'zero singleton'; Rows = @(0) }
+        @{ Name = 'mixed null'; Rows = @([pscustomobject]@{ alertId = 'a'; representableName = 'b' }, $null) }
+        @{ Name = 'scalar object'; Rows = [pscustomobject]@{ alertId = 'a'; representableName = 'b' } }
+    ) {
+        $script:pageRows = $Rows
+        Mock Invoke-RestMethod { [pscustomobject]@{ entities = $script:pageRows; data = $script:pageRows } } -ModuleName XDRInternals
+        { Get-XdrAlert -PageSize 2 -ErrorAction Stop } | Should -Throw
+        { Get-XdrIdentityIdentity -PageSize 2 -ErrorAction Stop } | Should -Throw
+        foreach ($operation in 'list_alerts', 'list_identities') {
+            { Invoke-PortalRead -Operation $operation -Parameters @{ days = 7; page = 1; pageSize = 2 } } | Should -Throw -ExpectedMessage 'upstream_failed'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0
+    }
+
+    It 'preserves valid empty and singleton arrays from both real paged cmdlets' {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod { [pscustomobject]@{ entities = $script:pageRows; data = $script:pageRows } } -ModuleName XDRInternals
+        foreach ($operation in 'list_alerts', 'list_identities') {
+            $parameters = @{ days = 7; page = 1; pageSize = 2 }
+            $script:pageRows = @()
+            $empty = Invoke-PortalRead -Operation $operation -Parameters $parameters
+            ($empty -is [array]) | Should -BeTrue
+            $empty | Should -HaveCount 0
+            $script:pageRows = @([pscustomobject]@{ alertId = 'a'; representableName = 'b' })
+            $one = Invoke-PortalRead -Operation $operation -Parameters $parameters
+            ($one -is [array]) | Should -BeTrue
+            $one | Should -HaveCount 1
         }
     }
 

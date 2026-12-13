@@ -4,6 +4,16 @@
 
 This note records the correctness, recovery, and performance evidence used for the Cloud Apps timeline implementation on `feature/export-cloud-apps-activity-timeline`. It contains aggregate results only; no activity payloads, cookies, tokens, or tenant identifiers are retained.
 
+## Resume compatibility
+
+The live results below describe the original draft. The integrated exporter uses
+schema 2 and `TimestampKeysetDenseFallbackV2`. The original filter fingerprint could
+collapse one-element arrays into scalars and the old manifest did not record the
+destination hash for forced replacement. Preserve old state and use a different
+path, even with `-Force`. Only a matching Publishing manifest can authorize recovery
+of a final partial file. An interrupted merge without that record requires a new
+path or manual inspection. Keep the directory private to one writer and tenant.
+
 ## Kept implementation decisions
 
 - `Export-XdrCloudAppsActivityTimeline` uses six-hour windows, page size 250, eight workers, timestamp keyset pagination, creation-time keyset recovery for dense recent timestamps, and stable-ID convergence only for dense archived timestamps.

@@ -45,19 +45,19 @@
 
             if ($null -eq $InputObject) { return $null }
             if ($InputObject -is [System.Collections.IDictionary]) {
-                if ($InputObject.Contains($Name)) { return $InputObject[$Name] }
+                if ($InputObject.Contains($Name)) { return ,$InputObject[$Name] }
                 foreach ($key in $InputObject.Keys) {
-                    if ([string]$key -ceq $Name) { return $InputObject[$key] }
+                    if ([string]$key -ceq $Name) { return ,$InputObject[$key] }
                 }
                 foreach ($key in $InputObject.Keys) {
-                    if ([string]$key -ieq $Name) { return $InputObject[$key] }
+                    if ([string]$key -ieq $Name) { return ,$InputObject[$key] }
                 }
                 return $null
             }
             $property = $InputObject.PSObject.Properties | Where-Object Name -CEQ $Name | Select-Object -First 1
-            if ($property) { return $property.Value }
+            if ($property) { return ,$property.Value }
             $property = $InputObject.PSObject.Properties | Where-Object Name -IEQ $Name | Select-Object -First 1
-            if ($property) { return $property.Value }
+            if ($property) { return ,$property.Value }
             return $null
         }
 
@@ -252,12 +252,14 @@
             }
 
             $countResponse = & $invokeRequest $countUri @{ filters = (& $newFilter $requestToMilliseconds) }
-            if (-not (& $hasProperty $countResponse 'total') -or -not (& $hasProperty $countResponse 'moreThanTotal')) {
+            $total = & $getValue $countResponse 'total'
+            $lowerBound = & $getValue $countResponse 'moreThanTotal'
+            if (($total -isnot [long] -and $total -isnot [int]) -or $total -lt 0 -or $lowerBound -isnot [bool]) {
                 $state.FailureClass = 'PartialResponse'
                 throw "Chunk $chunkIndex received an incomplete count response."
             }
-            $expectedEventCount = [long](& $getValue $countResponse 'total')
-            $countIsLowerBound = [bool](& $getValue $countResponse 'moreThanTotal')
+            $expectedEventCount = [long]$total
+            $countIsLowerBound = $lowerBound
 
             $partStream = $null
             $partWriter = $null
@@ -290,10 +292,13 @@
                     }
                     $response = & $invokeRequest $activityUri $requestBody
                     $hasData = & $hasProperty $response 'data'
-                    $dataValue = if ($hasData) { & $getValue $response 'data' } else { $null }
-                    $responseData = if ($null -eq $dataValue) { @() } else { @($dataValue) }
-
-                    if (-not $hasData -and ($eventCount -lt $expectedEventCount -or $countIsLowerBound)) {
+                    $responseData = & $getValue $response 'data'
+                    # Preserve arrays, including a singleton null, through PowerShell's pipeline.
+                    if (-not $hasData -and $null -ne $response -and $expectedEventCount -eq 0 -and
+                        -not $countIsLowerBound -and ($response | ConvertTo-Json -Compress) -eq '{}') {
+                        $responseData = @()
+                    }
+                    if ($responseData -isnot [array] -or ($responseData.Count -eq 0 -and (& $getValue $response 'hasNext'))) {
                         $state.FailureClass = 'PartialResponse'
                         throw "Chunk $chunkIndex received an activity response without data before the counted events were retrieved."
                     }
@@ -351,12 +356,14 @@
                             $denseFilters = $sharedParameters.Filters.Clone()
                             $denseFilters.date = @{ range = @(@{ start = $denseTimestampMilliseconds; end = $denseTimestampMilliseconds }) }
                             $denseCountResponse = & $invokeRequest $countUri @{ filters = $denseFilters }
-                            if (-not (& $hasProperty $denseCountResponse 'total') -or -not (& $hasProperty $denseCountResponse 'moreThanTotal')) {
+                            $total = & $getValue $denseCountResponse 'total'
+                            $lowerBound = & $getValue $denseCountResponse 'moreThanTotal'
+                            if (($total -isnot [long] -and $total -isnot [int]) -or $total -lt 0 -or $lowerBound -isnot [bool]) {
                                 $state.FailureClass = 'PartialResponse'
-                                throw "Chunk $chunkIndex received an incomplete dense timestamp count response."
+                                throw "Chunk $chunkIndex received an incomplete count response."
                             }
-                            $denseExpectedCount = [long](& $getValue $denseCountResponse 'total')
-                            $denseCountIsLowerBound = [bool](& $getValue $denseCountResponse 'moreThanTotal')
+                            $denseExpectedCount = [long]$total
+                            $denseCountIsLowerBound = $lowerBound
 
                             $denseSeenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                             $densePayloadKeyById = @{}
@@ -379,10 +386,8 @@
                                         sortDirection     = $denseSweepDirection
                                         sortField         = 'created'
                                     }
-                                    $secondaryHasData = & $hasProperty $secondaryResponse 'data'
-                                    $secondaryDataValue = if ($secondaryHasData) { & $getValue $secondaryResponse 'data' } else { $null }
-                                    $secondaryData = if ($null -eq $secondaryDataValue) { @() } else { @($secondaryDataValue) }
-                                    if (-not $secondaryHasData -or $secondaryData.Count -eq 0) {
+                                    $secondaryData = & $getValue $secondaryResponse 'data'
+                                    if ($secondaryData -isnot [array] -or $secondaryData.Count -eq 0) {
                                         $state.FailureClass = 'PartialResponse'
                                         throw "Chunk $chunkIndex received an incomplete archived dense timestamp response."
                                     }
@@ -437,7 +442,7 @@
                                         if ($densePayloadKeyById.ContainsKey($activityId) -and
                                             [string]$densePayloadKeyById[$activityId] -ne [string]$payloadKey) {
                                             $state.FailureClass = 'UnpageableBoundary'
-                                            throw "Chunk $chunkIndex received different archived dense-timestamp payloads for stable activity identifier '$activityId'."
+                                            throw "Chunk $chunkIndex received different archived dense-timestamp payloads for one stable activity identifier."
                                         }
                                         $densePayloadKeyById[$activityId] = $payloadKey
 
@@ -525,10 +530,8 @@
                                 sortDirection     = 'desc'
                                 sortField         = 'created'
                             }
-                            $secondaryHasData = & $hasProperty $secondaryResponse 'data'
-                            $secondaryDataValue = if ($secondaryHasData) { & $getValue $secondaryResponse 'data' } else { $null }
-                            $secondaryData = if ($null -eq $secondaryDataValue) { @() } else { @($secondaryDataValue) }
-                            if (-not $secondaryHasData -or $secondaryData.Count -eq 0) {
+                            $secondaryData = & $getValue $secondaryResponse 'data'
+                            if ($secondaryData -isnot [array] -or $secondaryData.Count -eq 0) {
                                 $state.FailureClass = 'PartialResponse'
                                 throw "Chunk $chunkIndex received an incomplete dense timestamp response."
                             }

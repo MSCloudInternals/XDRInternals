@@ -29,7 +29,7 @@
         archived activity.
 
     .PARAMETER Force
-        Starts a replacement export when Path or incompatible resumable state exists.
+        Starts a replacement export. Unrecognized sidecars require a different path.
         An existing final file remains available until the replacement is complete.
 
     .EXAMPLE
@@ -95,7 +95,11 @@
                 return $ordered
             }
             if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
-                return @($Value | ForEach-Object { & $canonicalize $_ })
+                $items = [System.Collections.Generic.List[object]]::new()
+                foreach ($item in $Value) {
+                    $items.Add((& $canonicalize $item))
+                }
+                return ,$items.ToArray()
             }
             return $Value
         }
@@ -104,7 +108,12 @@
             [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($filterJson))
         ).ToLowerInvariant()
 
-        $outputPath = [System.IO.Path]::GetFullPath($Path)
+        $provider = $null
+        $drive = $null
+        $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') {
+            throw "Path '$Path' must use the FileSystem provider."
+        }
         if ([System.IO.Path]::GetExtension($outputPath) -ine '.ndjson') {
             throw "Path '$Path' must use the .ndjson extension."
         }
@@ -120,21 +129,40 @@
         $manifestPartialPath = "$manifestPath.partial"
         $partsPath = "$outputPath.parts"
         $outputPartialPath = "$outputPath.partial"
+        # Check the directory entry itself, including dangling links. Only a
+        # committed Publishing manifest can establish ownership of an output partial.
+        $testSidecar = {
+            param([string]$FilePath)
+
+            try { $attributes = [IO.File]::GetAttributes($FilePath) }
+            catch [IO.FileNotFoundException] { return $false }
+            if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
+            }
+            return $true
+        }
         $writeManifest = {
             param($Manifest)
 
             $Manifest.UpdatedUtc = [datetime]::UtcNow.ToString('o')
-            [System.IO.File]::WriteAllText(
-                $manifestPartialPath,
-                ($Manifest | ConvertTo-Json -Depth 30),
-                [System.Text.UTF8Encoding]::new($false)
-            )
-            [System.IO.File]::Move($manifestPartialPath, $manifestPath, $true)
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($Manifest | ConvertTo-Json -Depth 20 -ErrorAction Stop))
+            # Create exclusively in the destination directory and commit by rename.
+            $temporary = Join-Path $outputDirectory ([IO.Path]::GetRandomFileName())
+            $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                try { $stream.Write($bytes, 0, $bytes.Length) }
+                finally { $stream.Dispose() }
+                [IO.File]::Move($temporary, $manifestPath, $true)
+            }
+            catch {
+                [IO.File]::Delete($temporary)
+                throw
+            }
         }
 
         $chunkHours = 6
         $pageSize = 250
-        $paginationStrategy = 'TimestampKeysetDenseFallbackV1'
+        $paginationStrategy = 'TimestampKeysetDenseFallbackV2'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -149,44 +177,138 @@
         $manifest = $null
         $loadedManifest = $false
         $resumedChunkCount = 0
-        $existingOutputAtStart = Test-Path -LiteralPath $outputPath -PathType Leaf
-
-        if ($Force) {
-            foreach ($staleFile in @($manifestPath, $manifestPartialPath, $outputPartialPath)) {
-                if (Test-Path -LiteralPath $staleFile) {
-                    Remove-Item -LiteralPath $staleFile -Force -ErrorAction Stop
-                }
-            }
-            if (Test-Path -LiteralPath $partsPath) {
-                Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop
-            }
+        $existingOutputAtStart = & $testSidecar $outputPath
+        $partsExist = Test-Path -LiteralPath $partsPath -ErrorAction Stop
+        $unsafeParts = "Cannot verify ownership of parts directory '$partsPath'. Preserve it and choose another Path."
+        $hasManifest = & $testSidecar $manifestPath
+        if ($partsExist -and -not $hasManifest) { throw $unsafeParts }
+        if (& $testSidecar $manifestPartialPath) {
+            throw "Cannot verify ownership of sidecar '$manifestPartialPath'. Preserve it and choose another Path."
         }
-        elseif (Test-Path -LiteralPath $manifestPath) {
+        $hasPartial = & $testSidecar $outputPartialPath
+        if ($hasManifest) {
             try {
                 $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
-                    ConvertFrom-Json -AsHashtable -Depth 30 -ErrorAction Stop
+                    ConvertFrom-Json -AsHashtable -Depth 20 -NoEnumerate -ErrorAction Stop
+                if ($manifest -isnot [System.Collections.IDictionary]) {
+                    throw 'The manifest must contain a JSON object.'
+                }
             }
             catch {
-                throw "Manifest '$manifestPath' could not be read. Use -Force to start a new export. $($_.Exception.Message)"
+                if ($partsExist) { throw $unsafeParts }
+                throw "Manifest '$manifestPath' could not be read. Preserve it and choose another Path. $($_.Exception.Message)"
             }
-            $loadedManifest = $true
         }
-        elseif ($existingOutputAtStart) {
+        elseif (-not $Force -and $existingOutputAtStart) {
             throw "Path '$outputPath' already exists without resumable state. Use -Force to replace it."
         }
 
-        if ($manifest) {
-            $compatible =
-                [int]$manifest.SchemaVersion -eq 1 -and
-                ([datetime]$manifest.FromDateUtc).ToUniversalTime().Ticks -eq $rangeStart.Ticks -and
-                ([datetime]$manifest.ToDateUtc).ToUniversalTime().Ticks -eq $rangeEnd.Ticks -and
-                [string]$manifest.FilterFingerprint -eq $filterFingerprint -and
-                [int]$manifest.ChunkHours -eq $chunkHours -and
-                [int]$manifest.PageSize -eq $pageSize -and
-                [string]$manifest.PaginationStrategy -eq $paginationStrategy
-            if (-not $compatible) {
-                throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
+        # Resuming can split pending windows and append new indices. Validate
+        # contiguous coverage in publication order, not by regenerating today's plan.
+        if ($hasManifest) {
+            if ($manifest.SchemaVersion -ne 2 -or $manifest.PaginationStrategy -cne $paginationStrategy -or
+                $manifest.ChunkHours -ne $chunkHours -or $manifest.PageSize -ne $pageSize -or
+                $manifest.FilterFingerprint -notmatch '^[0-9a-f]{64}$' -or
+                (-not $Force -and ($manifest.FilterFingerprint -ne $filterFingerprint -or
+                    ([datetime]$manifest.FromDateUtc).ToUniversalTime() -ne $rangeStart -or
+                    ([datetime]$manifest.ToDateUtc).ToUniversalTime() -ne $rangeEnd))) {
+                throw "Manifest '$manifestPath' does not match this request. Preserve it and choose another Path."
             }
+            $invalidPlan = "Invalid Cloud Apps chunk plan in '$manifestPath'. Preserve it and choose another Path."
+            $cursor = ([datetime]$manifest.ToDateUtc).ToUniversalTime()
+            $start = ([datetime]$manifest.FromDateUtc).ToUniversalTime()
+            if ($manifest.Chunks -isnot [array] -or !$manifest.Chunks.Count -or
+                $cursor -le $start -or ($cursor - $start).TotalDays -gt 180 -or
+                $manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete')) { throw $invalidPlan }
+            $indices = [Collections.Generic.HashSet[int]]::new()
+            foreach ($item in $manifest.Chunks) {
+                $from = ([datetime]$item.FromDateUtc).ToUniversalTime()
+                $to = ([datetime]$item.ToDateUtc).ToUniversalTime()
+                $route = if ($item.Archived) { 'archived' } else { 'recent' }
+                $name = 'chunk_{0:D4}_{1}_{2:yyyyMMddTHHmmssfffZ}_{3:yyyyMMddTHHmmssfffZ}.ndjson' -f $item.Index, $route, $from, $to
+                if ($item.Index -isnot [long] -or $item.Index -lt 0 -or $item.Index -ge $manifest.Chunks.Count -or
+                    -not $indices.Add($item.Index) -or $item.Archived -isnot [bool] -or
+                    $from -ge $to -or $to -ne $cursor -or ($to - $from).TotalHours -gt $chunkHours -or
+                    $item.DurationTicks -ne ($to - $from).Ticks -or $item.FileName -isnot [string] -or
+                    -not [string]::Equals($item.FileName, $name, [StringComparison]::Ordinal)) { throw $invalidPlan }
+                $cursor = $from
+            }
+            if ($cursor -ne $start) { throw $invalidPlan }
+            $loadedManifest = -not $Force
+        }
+
+        if ($hasPartial) {
+            if (-not $manifest) { throw "No manifest owns sidecar '$outputPartialPath'. Choose another Path." }
+            $summary = $manifest.Summary
+            if ($manifest.State -isnot [string] -or $manifest.State -ne 'Publishing' -or
+                $summary -isnot [System.Collections.IDictionary] -or $summary.FileBytes -isnot [long] -or
+                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$' -or
+                (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne $summary.FileBytes -or
+                (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $summary.FileSha256) {
+                throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
+            }
+        }
+
+        # Never recursively remove this directory. Only regular files named by
+        # the validated plan may be touched, including interrupted worker writes.
+        $checkParts = {
+            param($Plan)
+
+            $directory = Get-Item -LiteralPath $partsPath -Force -ErrorAction Stop
+            if (-not $directory.PSIsContainer -or $directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw $unsafeParts
+            }
+            $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($chunk in $Plan) {
+                $null = $allowed.Add($chunk.FileName)
+                $null = $allowed.Add("$($chunk.FileName).partial")
+            }
+            foreach ($entry in $directory.GetFileSystemInfos()) {
+                if (-not $allowed.Contains($entry.Name) -or $entry.Attributes -band
+                    ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                    throw $unsafeParts
+                }
+                $entry.FullName
+            }
+        }
+        $removeParts = {
+            param($Plan)
+
+            $files = @(& $checkParts $Plan)
+            foreach ($file in $files) { [IO.File]::Delete($file) }
+            [IO.Directory]::Delete($partsPath, $false)
+        }
+        if ($partsExist) {
+            if ($manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete') -or
+                ($manifest.State -eq 'Complete' -and $manifest.Summary.PartsRetained -ne $true)) {
+                throw $unsafeParts
+            }
+            if ($Force) {
+                & $removeParts $manifest.Chunks
+                $partsExist = $false
+            }
+            else { $null = & $checkParts $manifest.Chunks }
+        }
+        if ($Force) {
+            if ($hasPartial) { [IO.File]::Delete($outputPartialPath) }
+            $manifest = $null
+        }
+
+        # Both publication paths must independently recheck overwrite permission and identity.
+        $assertPublicationDestination = {
+            if (-not (& $testSidecar $outputPath)) { return $false }
+            $replacement = $manifest.Replacement
+            $authorized = $manifest.ReplaceExisting -is [bool] -and $manifest.ReplaceExisting -and $replacement -and
+                $null -ne $replacement.FileBytes -and
+                -not [string]::IsNullOrWhiteSpace([string]$replacement.FileSha256)
+            if ($authorized) {
+                $authorized = (Get-Item -LiteralPath $outputPath -ErrorAction Stop).Length -eq [long]$replacement.FileBytes -and
+                    (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256 -ErrorAction Stop).Hash -eq [string]$replacement.FileSha256
+            }
+            if (-not $authorized) {
+                throw 'The destination does not match an authorized replacement. It was not overwritten. Use -Force to start a new replacement or choose another Path.'
+            }
+            return $true
         }
 
         if ($manifest -and [string]$manifest.State -in @('Publishing', 'Complete')) {
@@ -199,22 +321,22 @@
                     $validOutput = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
                 }
             }
-            if (-not $validOutput -and [string]$manifest.State -eq 'Publishing' -and
-                (Test-Path -LiteralPath $outputPartialPath -PathType Leaf)) {
-                $validPartial = (Get-Item -LiteralPath $outputPartialPath).Length -eq $expectedBytes
-                if ($validPartial) {
-                    $validPartial = (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
+            if ($hasPartial) {
+                if ($validOutput) {
+                    [IO.File]::Delete($outputPartialPath)
                 }
-                if ($validPartial) {
-                    [System.IO.File]::Move($outputPartialPath, $outputPath, $true)
+                else {
+                    $replaceDestination = & $assertPublicationDestination
+                    $null = & $testSidecar $outputPartialPath
+                    [IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
                     $validOutput = $true
                 }
             }
 
             if ($validOutput) {
                 $partsRetained = $false
-                if (Test-Path -LiteralPath $partsPath) {
-                    try { Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop }
+                if ($partsExist) {
+                    try { & $removeParts $manifest.Chunks }
                     catch { $partsRetained = $true }
                 }
                 $manifest.State = 'Complete'
@@ -243,11 +365,11 @@
             if ([string]$manifest.State -eq 'Complete') {
                 throw "Completed export '$outputPath' failed validation. Use -Force to replace it."
             }
+            $null = & $assertPublicationDestination
             $manifest.State = 'InProgress'
-            if (Test-Path -LiteralPath $outputPartialPath) {
-                Remove-Item -LiteralPath $outputPartialPath -Force -ErrorAction SilentlyContinue
-            }
         }
+
+        if ($manifest) { $null = & $assertPublicationDestination }
 
         if (-not $manifest) {
             $chunks = [System.Collections.Generic.List[object]]::new()
@@ -293,11 +415,17 @@
                 }
             )
             $manifest = [ordered]@{
-                SchemaVersion = 1; State = 'InProgress'; FilterFingerprint = $filterFingerprint
+                SchemaVersion = 2; State = 'InProgress'; FilterFingerprint = $filterFingerprint
                 FromDateUtc = $rangeStart.ToString('o'); ToDateUtc = $rangeEnd.ToString('o')
                 ArchiveBoundaryUtc = $archiveBoundary.ToString('o'); ChunkHours = $chunkHours
                 PageSize = $pageSize; PaginationStrategy = $paginationStrategy
-                Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'; ReplaceExisting = $existingOutputAtStart
+                Ordering = 'NewestTimeWindowFirst;ApiTimestampDescending'; ReplaceExisting = ($Force.IsPresent -and $existingOutputAtStart)
+                Replacement = if ($Force.IsPresent -and $existingOutputAtStart) {
+                    [ordered]@{
+                        FileBytes = (Get-Item -LiteralPath $outputPath -ErrorAction Stop).Length
+                        FileSha256 = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                    }
+                } else { $null }
                 CreatedUtc = [datetime]::UtcNow.ToString('o'); UpdatedUtc = [datetime]::UtcNow.ToString('o')
                 Chunks = $manifestChunks; Summary = $null
             }
@@ -336,6 +464,11 @@
                     $resumeChunks.Add($pendingChunk)
                     continue
                 }
+                # Discard only this verified pending worker's orphaned writes
+                # before replanning changes its filename.
+                $pendingPath = Join-Path $partsPath $pendingChunk.FileName
+                [IO.File]::Delete("$pendingPath.partial")
+                [IO.File]::Delete($pendingPath)
                 $pendingStart = ([datetime]$pendingChunk.FromDateUtc).ToUniversalTime()
                 $pendingEnd = ([datetime]$pendingChunk.ToDateUtc).ToUniversalTime()
                 $segments = @()
@@ -575,55 +708,12 @@
             throw "Finalizing the Cloud Apps activity timeline requires at least $([math]::Round($requiredMergeBytes / 1GB, 2)) GiB free. Completed parts were preserved for resume."
         }
 
-        if (Test-Path -LiteralPath $outputPartialPath) { Remove-Item -LiteralPath $outputPartialPath -Force }
+        # The merger creates the file exclusively. Never unlink a late arrival.
         $mergeStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $destination = $null
-        $outputHasher = $null
-        $hashingDestination = $null
-        try {
-            $destination = [System.IO.FileStream]::new(
-                $outputPartialPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write,
-                [System.IO.FileShare]::None, 1MB, [System.IO.FileOptions]::SequentialScan
-            )
-            $outputHasher = [System.Security.Cryptography.SHA256]::Create()
-            $hashingDestination = [System.Security.Cryptography.CryptoStream]::new(
-                $destination, $outputHasher, [System.Security.Cryptography.CryptoStreamMode]::Write, $true
-            )
-            foreach ($partItem in $orderedParts) {
-                $source = $null; $partHasher = $null; $hashingSource = $null
-                try {
-                    $source = [System.IO.FileStream]::new(
-                        [string]$partItem.FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
-                        [System.IO.FileShare]::Read, 1MB, [System.IO.FileOptions]::SequentialScan
-                    )
-                    $partHasher = [System.Security.Cryptography.SHA256]::Create()
-                    $hashingSource = [System.Security.Cryptography.CryptoStream]::new(
-                        $source, $partHasher, [System.Security.Cryptography.CryptoStreamMode]::Read, $true
-                    )
-                    $hashingSource.CopyTo($hashingDestination, 1MB)
-                }
-                finally {
-                    if ($hashingSource) { $hashingSource.Dispose() }
-                    if ($source) { $source.Dispose() }
-                }
-                $actualPartHash = [Convert]::ToHexString($partHasher.Hash).ToLowerInvariant()
-                $partHasher.Dispose()
-                if ($actualPartHash -ne [string]$partItem.FileSha256) {
-                    throw "Timeline part '$($partItem.FilePath)' failed SHA-256 validation."
-                }
-            }
-            $hashingDestination.FlushFinalBlock(); $hashingDestination.Dispose(); $hashingDestination = $null
-            $destination.Flush($true); $destination.Dispose(); $destination = $null
-            $mergedFileHash = [Convert]::ToHexString($outputHasher.Hash).ToLowerInvariant()
-        }
-        finally {
-            if ($hashingDestination) { $hashingDestination.Dispose() }
-            if ($outputHasher) { $outputHasher.Dispose() }
-            if ($destination) { $destination.Dispose() }
-        }
+        $mergeResult = Merge-XdrTimelineNdjsonPart -Part $orderedParts -DestinationPath $outputPartialPath
         $mergeStopwatch.Stop()
 
-        $totalEvents = [long](($manifest.Chunks | ForEach-Object { [long]$_.EventCount } | Measure-Object -Sum).Sum)
+        $totalEvents = [long]$mergeResult.EventCount
         $totalPages = [long](($manifest.Chunks | ForEach-Object { [long]$_.PageCount } | Measure-Object -Sum).Sum)
         $totalRetries = [long](($manifest.Chunks | ForEach-Object { [long]$_.RetryCount } | Measure-Object -Sum).Sum)
         $totalRewinds = [long](($manifest.Chunks | ForEach-Object { [long]$_.RewindCount } | Measure-Object -Sum).Sum)
@@ -640,7 +730,7 @@
         $manifest.Summary = [ordered]@{
             OutputPath = $outputPath; EventCount = $totalEvents; PageCount = $totalPages
             RetryCount = $totalRetries; ChunkRestartCount = $totalRestarts; PaginationRewindCount = $totalRewinds
-            FileBytes = (Get-Item -LiteralPath $outputPartialPath).Length; FileSha256 = $mergedFileHash
+            FileBytes = $mergeResult.FileBytes; FileSha256 = $mergeResult.FileSha256
             MissingTimestampCount = $missingTimestampCount; BoundaryTimestampCount = $boundaryTimestampCount
             DuplicateRepresentationCount = $duplicateRepresentationCount
             CountLowerBoundChunkCount = $countLowerBoundChunkCount; ResumedChunkCount = $resumedChunkCount
@@ -651,10 +741,12 @@
             CompletedUtc = [datetime]::UtcNow.ToString('o')
         }
         & $writeManifest $manifest
-        [System.IO.File]::Move($outputPartialPath, $outputPath, $true)
+        $replaceDestination = & $assertPublicationDestination
+        $null = & $testSidecar $outputPartialPath
+        [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
 
         $partsRetained = $false
-        try { Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop }
+        try { & $removeParts $manifest.Chunks }
         catch {
             $partsRetained = $true
             Write-Warning "The export completed, but temporary parts could not be removed from '$partsPath': $($_.Exception.Message)"
@@ -671,7 +763,7 @@
             CountLowerBoundChunks = $countLowerBoundChunkCount; CountUnderreportedChunks = $countUnderreportedChunkCount
             CountOverreportedChunks = $countOverreportedChunkCount; CountDelta = $countDelta
             FileBytes = [long]$manifest.Summary.FileBytes
-            FileSha256 = $mergedFileHash; MissingTimestampCount = $missingTimestampCount
+            FileSha256 = $mergeResult.FileSha256; MissingTimestampCount = $missingTimestampCount
             BoundaryTimestampCount = $boundaryTimestampCount; DuplicateRepresentationCount = $duplicateRepresentationCount
             MergeSeconds = [math]::Round($mergeStopwatch.Elapsed.TotalSeconds, 3)
             ElapsedSeconds = [math]::Round($operationStopwatch.Elapsed.TotalSeconds, 3)

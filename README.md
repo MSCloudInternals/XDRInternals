@@ -345,11 +345,13 @@ archived API does not expose creation time as a filter. Completed parts are leng
 SHA-256-validated, so rerunning the same command resumes
 only incomplete or corrupted windows. The final file is published atomically after every
 part and the merged SHA-256 are validated; `-Force` keeps an existing final export in place
-until its replacement is complete.
+until its replacement is complete. Reuse the exact UTC bounds and filters to resume.
+Choose a new path for older draft manifests or unrecognized sidecars. Keep the
+destination private to one export and one tenant throughout collection and resume.
 
 The Cloud Apps count API is used as a consistency signal, but it is not an exact snapshot
 of the activity list. A shortfall restarts the affected window once with a fresh request
-contexts. Persistent count differences are recorded in the result and manifest as
+context. Persistent count differences are recorded in the result and manifest as
 `CountDelta`, while the exporter preserves the complete unique payload returned by the
 list API. Exact repeated payloads are suppressed at pagination boundaries. Normal keyset
 pagination retains records that reuse identifiers but differ in content; archived dense

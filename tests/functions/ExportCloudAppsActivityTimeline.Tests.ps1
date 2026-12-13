@@ -153,6 +153,26 @@
         }
     }
 
+    It 'rejects malformed <_> even at zero count after a retry' -ForEach @('null row', 'null data', 'null count') {
+        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Scenario = $_ } {
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*/count/') {
+                    return @{ total = $(if ($Scenario -ne 'null count') { 0 }); moreThanTotal = $false }
+                }
+                $page = @{ data = @(); hasNext = $false }
+                if ($Scenario -eq 'null data') { $page.data = $null }
+                if ($Scenario -eq 'null row') { $page.data = @($null) }
+                return $page
+            }
+            $chunk = @{ Index = 0; Attempt = 1; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'bad.ndjson' }
+            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
+            $result.Success | Should -BeFalse
+            $result.FailureClass | Should -Be 'PartialResponse'
+        }
+    }
+
     It 'accepts an empty response only when the count is zero' {
         InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
             Mock Invoke-RestMethod {
@@ -632,6 +652,65 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         } -ModuleName XDRInternals
     }
 
+    It 'preserves unowned <_> on forced export' -ForEach @('parts', 'partial', 'manifest.json.partial') {
+        $path = Join-Path $TestDrive "owned-$_.ndjson"
+        $foreign = "$path.$_"
+        if ($_ -eq 'parts') {
+            $null = New-Item $foreign -ItemType Directory
+            $foreign = Join-Path $foreign 'unrelated'
+        }
+        [IO.File]::WriteAllText($foreign, 'original')
+        { Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-02' -Path $path -Force } | Should -Throw
+        [IO.File]::ReadAllText($foreign) | Should -BeExactly 'original'
+    }
+
+    It 'never follows a linked manifest staging path' -Skip:$IsWindows {
+        $path = Join-Path $TestDrive 'link.ndjson'
+        $target = Join-Path $TestDrive 'sentinel'
+        [IO.File]::WriteAllText($target, 'original')
+        $null = New-Item -ItemType SymbolicLink -Path "$path.manifest.json.partial" -Target $target
+        { Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-02' -Path $path } | Should -Throw
+        [IO.File]::ReadAllText($target) | Should -BeExactly 'original'
+    }
+
+    It 'rejects <_> before reusing a validated export' -ForEach @('legacy state','changed destination','wrong part name','scalar filter') {
+        $path = Join-Path $TestDrive "ownership-$_.ndjson"
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-02'; Path = $path; Filters = @{ ids = @('one') } }
+        [IO.File]::WriteAllText($path, 'original')
+        $null = Export-XdrCloudAppsActivityTimeline @request -Force
+        $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+        switch ($_) {
+            'legacy state' { $manifest.SchemaVersion = 1 }
+            'changed destination' {
+                $manifest.State = 'Publishing'
+                [IO.File]::Move($path, "$path.partial")
+                [IO.File]::WriteAllText($path, 'modified')
+            }
+            'wrong part name' { $manifest.Chunks[0].FileName = 'foreign.ndjson' }
+            'scalar filter' { $request.Filters.ids = 'one' }
+        }
+        [IO.File]::WriteAllText("$path.manifest.json", ($manifest | ConvertTo-Json -Depth 30))
+        $before = (Get-FileHash $path).Hash
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw
+        (Get-FileHash $path).Hash | Should -Be $before
+    }
+
+    It 'does not overwrite a destination created during the merge' {
+        InModuleScope XDRInternals {
+            $script:cloudMerge = (Get-Command Merge-XdrTimelineNdjsonPart).ScriptBlock
+        }
+        Mock Merge-XdrTimelineNdjsonPart {
+            param($Part, $DestinationPath)
+            InModuleScope XDRInternals -Parameters @{ Part = $Part; DestinationPath = $DestinationPath } {
+                & $script:cloudMerge -Part $Part -DestinationPath $DestinationPath
+                [IO.File]::WriteAllText($DestinationPath.Replace('.partial', ''), 'concurrent')
+            }
+        } -ModuleName XDRInternals
+        $path = Join-Path $TestDrive 'late.ndjson'
+        { Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-02' -Path $path } | Should -Throw '*authorized replacement*'
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'concurrent'
+    }
+
     It 'exports newest windows first and publishes a validated manifest' {
         $from = [datetime]'2026-01-01T00:00:00Z'
         $outputPath = Join-Path $TestDrive 'cloud-apps.ndjson'
@@ -795,6 +874,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         $pending.ToDateUtc = $to.ToString('o')
         $pending.DurationTicks = ($to - $from).Ticks
         $pending.Archived = $false
+        $pending.FileName = 'chunk_0000_recent_{0:yyyyMMddTHHmmssfffZ}_{1:yyyyMMddTHHmmssfffZ}.ndjson' -f $from, $to
         $pending.Status = 'Pending'
         $manifest.Chunks = @($pending)
         $manifest.ArchiveBoundaryUtc = $boundary.AddDays(-1).ToString('o')

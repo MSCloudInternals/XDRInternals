@@ -381,8 +381,10 @@ function Get-XdrCloudAppsActivityTimeline {
         $newDateFilter = {
             param([datetime]$Start, [datetime]$End, [bool]$UseArchived, [hashtable]$BaseFilters)
 
-            $epochStart = [long]($Start.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds
-            $epochEnd = [long]($End.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds
+            # Count the same [Start, End) milliseconds as the list worker.
+            $epochStart = [datetimeoffset]::new($Start).ToUnixTimeMilliseconds()
+            if ($Start.Ticks % [timespan]::TicksPerMillisecond) { $epochStart++ }
+            $epochEnd = [datetimeoffset]::new($End.AddTicks(-1)).ToUnixTimeMilliseconds()
             $queryFilters = $BaseFilters.Clone()
             if ($UseArchived) {
                 $queryFilters.date = @{ range = @( @{ start = $epochStart; end = $epochEnd } ) }

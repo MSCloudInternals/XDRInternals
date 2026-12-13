@@ -217,6 +217,15 @@
         $result[0].PSObject.TypeNames[0] | Should -Be 'XdrCloudAppsPolicyShadowIT'
     }
 
+    It 'uses the same inclusive lower and exclusive upper milliseconds for count and list' {
+        $from = [datetime]::UtcNow.Date.AddDays(-2).AddTicks(1)
+        $startMs = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        Get-XdrCloudAppsActivityTimeline -CountOnly -FromDate $from -ToDate $from.AddHours(1).AddTicks(-1)
+        Should -Invoke Invoke-XdrCloudAppsRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Body.filters.date.gte -eq ($startMs + 1) -and $Body.filters.date.lte -eq ($startMs + 3599999)
+        }
+    }
+
     It 'splits mixed recent and archived count-only timeline requests' {
         $from = [datetime]::UtcNow.AddDays(-35)
         $to = [datetime]::UtcNow.AddDays(-1)

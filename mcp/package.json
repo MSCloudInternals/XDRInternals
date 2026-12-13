@@ -1,4 +1,4 @@
-﻿{
+{
     "name": "xdrinternals-readonly-mcp",
     "version": "1.0.0-rc.1",
     "private": true,
@@ -19,7 +19,7 @@
         "zod": "^4.6.7"
     },
     "devDependencies": {
-        "@types/node": "^22.13.0",
+        "@types/node": "^26.6.12",
         "typescript": "^5.9.3"
     }
 }

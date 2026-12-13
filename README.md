@@ -91,6 +91,7 @@ Get-XdrTenantContext -Force
 | Get-XdrEndpointConfigurationCustomCollectionModel               | Retrieves the available custom data collection platforms and tables for Defender for Endpoint. |
 | Get-XdrEndpointConfigurationCustomCollectionRule                | Retrieves custom collection rules for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationIntuneConnection                    | Retrieves the Intune connection status for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointConfigurationIsolationAllowRule                  | Retrieves Defender for Endpoint device isolation allow rules. |
 | Get-XdrEndpointConfigurationLiveResponse                        | Retrieves the Live Response configuration settings for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPotentiallyUnwantedApplications     | Retrieves the potentially unwanted applications (PUA) configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPreviewFeature                      | Retrieves the preview features configuration for Microsoft Defender for Endpoint. |

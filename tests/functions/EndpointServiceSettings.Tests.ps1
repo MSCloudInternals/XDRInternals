@@ -37,3 +37,95 @@ Describe 'Additional Endpoint service settings' -Tag 'Functions', 'Endpoint' {
         }
     }
 }
+
+Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
+    BeforeEach {
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = @{}
+            $script:session = $null
+            $script:headers = @{}
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+    }
+
+    It 'uses the canonical <Platform> query and caches a successful empty array' -ForEach @(
+        @{ Platform = 'Windows'; InputPlatform = 'windows' }
+        @{ Platform = 'MacOs'; InputPlatform = 'macos' }
+    ) {
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+
+        $fresh = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $InputPlatform
+        $cached = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform
+
+        ($fresh -is [object[]]) | Should -BeTrue
+        $fresh.Count | Should -Be 0
+        ($cached -is [object[]]) | Should -BeTrue
+        $cached.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Method -eq 'Get' -and
+            $Uri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$Platform"
+        }
+    }
+
+    It 'caches singleton arrays separately by tenant and platform and refreshes only the forced entry' {
+        Mock Invoke-RestMethod {
+            ,@([pscustomobject]@{ Tenant = $Headers['tenant-id']; Platform = ([uri]$Uri).Query.Split('=')[-1] })
+        } -ModuleName XDRInternals
+
+        $windows = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+        $mac = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
+        ($windows -is [object[]]) | Should -BeTrue
+        $windows.Count | Should -Be 1
+        $windows[0].Platform | Should -Be 'Windows'
+        $mac[0].Platform | Should -Be 'MacOs'
+
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0].Tenant | Should -Be 'tenant-b'
+        $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Force
+        $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0].Tenant | Should -Be 'tenant-a'
+        $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
+    }
+
+    It 'preserves every item in a populated array' {
+        Mock Invoke-RestMethod { ,@([pscustomobject]@{ Id = 1 }, [pscustomobject]@{ Id = 2 }) } -ModuleName XDRInternals
+
+        $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+
+        $rules.Count | Should -Be 2
+        $rules.Id | Should -Be @(1, 2)
+    }
+
+    It 'rejects unsupported platforms before preparing a connection' {
+        Mock Invoke-RestMethod { throw 'Unexpected request' } -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Linux } | Should -Throw
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'distinguishes malformed or missing responses and request errors from an empty array' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ Message = 'Unexpected payload' } } -ModuleName XDRInternals
+        { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs -ErrorAction Stop } |
+            Should -Throw '*Expected an array of isolation allow rules*'
+
+        Mock Invoke-RestMethod { $null } -ModuleName XDRInternals
+        { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs -ErrorAction Stop } |
+            Should -Throw '*Expected an array of isolation allow rules*'
+
+        Mock Invoke-RestMethod { throw 'fixture request failed' } -ModuleName XDRInternals
+        { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs -ErrorAction Stop } |
+            Should -Throw '*fixture request failed*'
+
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+        $recovered = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
+        ($recovered -is [object[]]) | Should -BeTrue
+        $recovered.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
+    }
+}

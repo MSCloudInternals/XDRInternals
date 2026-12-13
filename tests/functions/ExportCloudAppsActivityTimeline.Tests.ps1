@@ -6,6 +6,59 @@
         }
     }
 
+    It 'checks replay and response integrity for <_>' -ForEach @(
+        'timestamp', 'recent dense', 'archived dense', 'created', 'page size one', 'list errors', 'count errors', 'invalid continuation', 'primary collision'
+    ) {
+        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Scenario = $_ } {
+            $from = [datetime]'2026-01-01T00:00:00Z'
+            $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+            $a = @{ _id = 'A'; timestamp = $t; created = $t + 3 }
+            $b = @{ _id = 'B'; timestamp = $t; created = $t + 2 }
+            $c = @{ _id = 'C'; timestamp = $t; created = $t + 1 }
+            if ($Scenario -eq 'timestamp') { $a.timestamp += 3; $b.timestamp += 2; $c.timestamp++ }
+            $script:Page = 0
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*/count/') {
+                    $count = @{ total = 2; moreThanTotal = $false }
+                    if ($Scenario -eq 'count errors') { $count.errors = @('partial') }
+                    if ($Scenario -eq 'page size one') { $count.total = 1 }
+                    return $count
+                }
+                $script:Page++
+                if ($Scenario -eq 'invalid continuation') { return @{ data = @($a); hasNext = 'bad' } }
+                if ($Scenario -eq 'primary collision') {
+                    $b._id = $a._id
+                    if ($script:Page -eq 1) { return @{ data = @($a, $b); hasNext = $true } }
+                    return @{ data = @($a, $c); hasNext = $false }
+                }
+                if ($Scenario -eq 'page size one') { return @{ data = @($a); hasNext = $false } }
+                if ($Scenario -eq 'count errors') { return @{ data = @($a); hasNext = $false } }
+                if ($Scenario -like '*errors') {
+                    return @{ data = @($a); hasNext = $false; errors = @('partial') }
+                }
+                if ($script:Page -eq 1 -or ($Scenario -eq 'created' -and $script:Page -eq 2)) {
+                    return @{ data = @($a, $b); hasNext = $true }
+                }
+                return @{ data = @($c); hasNext = $false }
+            }
+            $chunk = @{ Index = 0; Attempt = 1; FromDate = $from; ToDate = $from.AddHours(1); Archived = ($Scenario -in @('archived dense', 'primary collision')); FileName = "$Scenario.ndjson" }
+            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100; MaxCountMismatchRestarts = 1 }
+            if ($Scenario -eq 'page size one') { $shared.PageSize = 1 }
+            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
+            if ($Scenario -eq 'page size one') {
+                $result.Success | Should -BeTrue
+                $result.EventCount | Should -Be 1
+            }
+            else {
+                $result.Success | Should -BeFalse
+                if ($Scenario -in @('primary collision','timestamp','recent dense','archived dense','created')) { $result.FailureClass | Should -Be 'UnpageableBoundary' }
+                else { $result.FailureClass | Should -Be 'PartialResponse' }
+                Test-Path (Join-Path $TestRoot $chunk.FileName) | Should -BeFalse
+            }
+        }
+    }
+
     It 'uses timestamp keyset pagination and writes every counted activity once' {
         InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
             $from = [datetime]'2026-01-01T00:00:00Z'
@@ -170,6 +223,23 @@
             $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
+        }
+    }
+
+    It 'preserves ISO milliseconds and interprets numeric dates consistently in the worker and getter' {
+        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
+            $from = ([datetime]'2026-01-01T00:00:00.123Z').ToUniversalTime()
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*/count/') { return @{ total = 1; moreThanTotal = $false } }
+                return '{"data":[{"timestamp":"2026-01-01T00:00:00.123Z"}],"hasNext":false}'
+            }
+            $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddMilliseconds(1); Archived = $false; FileName = 'millisecond.ndjson' }
+            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
+            $result.Success | Should -BeTrue
+            Get-XdrCloudAppsActivityEventTime -Activity @{ timestamp = $from.ToString('o') } | Should -Be $from
+            Get-XdrCloudAppsActivityEventTime -Activity @{ date = [datetimeoffset]::new($from).ToUnixTimeMilliseconds() } | Should -Be $from
         }
     }
 
@@ -673,13 +743,25 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         [IO.File]::ReadAllText($target) | Should -BeExactly 'original'
     }
 
-    It 'rejects <_> before reusing a validated export' -ForEach @('legacy state','changed destination','wrong part name','scalar filter') {
+    It 'rejects <_> before reusing a validated export' -ForEach @('legacy state','changed destination','wrong part name','scalar filter','array fingerprint','failed publishing chunk','previous pagination') {
         $path = Join-Path $TestDrive "ownership-$_.ndjson"
         $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-02'; Path = $path; Filters = @{ ids = @('one') } }
         [IO.File]::WriteAllText($path, 'original')
         $null = Export-XdrCloudAppsActivityTimeline @request -Force
         $manifest = Get-Content "$path.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
         switch ($_) {
+            'previous pagination' { $manifest.PaginationStrategy = 'TimestampKeysetDenseFallbackV2' }
+            { $_ -in @('array fingerprint', 'failed publishing chunk') } {
+                $manifest.State = 'Publishing'
+                $manifest.Summary.PartsRetained = $true
+                [IO.File]::Move($path, "$path.partial")
+                [IO.File]::WriteAllText($path, 'original')
+                if ($_ -eq 'array fingerprint') {
+                    $manifest.FilterFingerprint = @()
+                    $request.Filters.ids = @('two')
+                }
+                else { $manifest.Chunks[0].Status = 'Failed' }
+            }
             'legacy state' { $manifest.SchemaVersion = 1 }
             'changed destination' {
                 $manifest.State = 'Publishing'
@@ -693,6 +775,25 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
         $before = (Get-FileHash $path).Hash
         { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw
         (Get-FileHash $path).Hash | Should -Be $before
+    }
+
+    It 'rejects a same-length change to the merged partial' {
+        InModuleScope XDRInternals {
+            $script:cloudMerge = (Get-Command Merge-XdrTimelineNdjsonPart).ScriptBlock
+        }
+        Mock Merge-XdrTimelineNdjsonPart {
+            param($Part, $DestinationPath)
+            InModuleScope XDRInternals -Parameters @{ Part = $Part; DestinationPath = $DestinationPath } {
+                & $script:cloudMerge -Part $Part -DestinationPath $DestinationPath
+                $bytes = [IO.File]::ReadAllBytes($DestinationPath)
+                $bytes[0] = 0
+                [IO.File]::WriteAllBytes($DestinationPath, $bytes)
+            }
+        } -ModuleName XDRInternals
+        $path = Join-Path $TestDrive 'tamper.ndjson'
+        [IO.File]::WriteAllText($path, 'original')
+        { Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-02' -Path $path -Force } | Should -Throw '*partial*'
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'original'
     }
 
     It 'does not overwrite a destination created during the merge' {

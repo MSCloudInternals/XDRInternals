@@ -7,7 +7,9 @@ This note records the correctness, recovery, and performance evidence used for t
 ## Resume compatibility
 
 The live results below describe the original draft. The integrated exporter uses
-schema 2 and `TimestampKeysetDenseFallbackV2`. The original filter fingerprint could
+schema 2 and `TimestampKeysetDenseFallbackV3`. V3 requires every withheld payload to reappear before committing a part.
+Earlier pagination strategies could lose a known row even with count parity.
+The original filter fingerprint could
 collapse one-element arrays into scalars and the old manifest did not record the
 destination hash for forced replacement. Preserve old state and use a different
 path, even with `-Force`. Only a matching Publishing manifest can authorize recovery

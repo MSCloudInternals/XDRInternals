@@ -162,7 +162,7 @@
 
         $chunkHours = 6
         $pageSize = 250
-        $paginationStrategy = 'TimestampKeysetDenseFallbackV2'
+        $paginationStrategy = 'TimestampKeysetDenseFallbackV3'
         $throttleLimit = 8
         $requestTimeoutSeconds = 120
         $maxRetries = 5
@@ -206,7 +206,12 @@
         # Resuming can split pending windows and append new indices. Validate
         # contiguous coverage in publication order, not by regenerating today's plan.
         if ($hasManifest) {
-            if ($manifest.SchemaVersion -ne 2 -or $manifest.PaginationStrategy -cne $paginationStrategy -or
+            if ($manifest.SchemaVersion -isnot [long] -or $manifest.PaginationStrategy -isnot [string] -or
+                $manifest.ChunkHours -isnot [long] -or $manifest.PageSize -isnot [long] -or
+                $manifest.FilterFingerprint -isnot [string] -or $manifest.State -isnot [string] -or
+                $manifest.FromDateUtc -isnot [datetime] -or $manifest.ToDateUtc -isnot [datetime] -or
+                $manifest.ReplaceExisting -isnot [bool] -or
+                $manifest.SchemaVersion -ne 2 -or $manifest.PaginationStrategy -cne $paginationStrategy -or
                 $manifest.ChunkHours -ne $chunkHours -or $manifest.PageSize -ne $pageSize -or
                 $manifest.FilterFingerprint -notmatch '^[0-9a-f]{64}$' -or
                 (-not $Force -and ($manifest.FilterFingerprint -ne $filterFingerprint -or
@@ -220,8 +225,32 @@
             if ($manifest.Chunks -isnot [array] -or !$manifest.Chunks.Count -or
                 $cursor -le $start -or ($cursor - $start).TotalDays -gt 180 -or
                 $manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete')) { throw $invalidPlan }
+            if ($manifest.ReplaceExisting -and (
+                $manifest.Replacement -isnot [System.Collections.IDictionary] -or
+                $manifest.Replacement.FileBytes -isnot [long] -or $manifest.Replacement.FileBytes -lt 0 -or
+                $manifest.Replacement.FileSha256 -isnot [string] -or $manifest.Replacement.FileSha256 -notmatch '^[0-9a-f]{64}$')) {
+                throw $invalidPlan
+            }
+            $terminal = $manifest.State -in @('Publishing', 'Complete')
+            $plannedEvents = 0L
+            $plannedBytes = 0L
             $indices = [Collections.Generic.HashSet[int]]::new()
             foreach ($item in $manifest.Chunks) {
+                if ($item -isnot [System.Collections.IDictionary] -or $item.Status -isnot [string] -or
+                    $item.Status -notin @('Completed', 'Pending', 'Failed') -or
+                    $item.FromDateUtc -isnot [datetime] -or $item.ToDateUtc -isnot [datetime] -or
+                    $item.DurationTicks -isnot [long] -or ($terminal -and $item.Status -ne 'Completed')) {
+                    throw $invalidPlan
+                }
+                if ($item.Status -eq 'Completed') {
+                    if ($item.EventCount -isnot [long] -or $item.EventCount -lt 0 -or
+                        $item.FileBytes -isnot [long] -or $item.FileBytes -lt 0 -or
+                        $item.FileSha256 -isnot [string] -or $item.FileSha256 -notmatch '^[0-9a-f]{64}$') {
+                        throw $invalidPlan
+                    }
+                    $plannedEvents += $item.EventCount
+                    $plannedBytes += $item.FileBytes
+                }
                 $from = ([datetime]$item.FromDateUtc).ToUniversalTime()
                 $to = ([datetime]$item.ToDateUtc).ToUniversalTime()
                 $route = if ($item.Archived) { 'archived' } else { 'recent' }
@@ -234,20 +263,28 @@
                 $cursor = $from
             }
             if ($cursor -ne $start) { throw $invalidPlan }
+            if ($terminal) {
+                $summary = $manifest.Summary
+                if ($summary -isnot [System.Collections.IDictionary] -or $summary.PartsRetained -isnot [bool] -or
+                    $summary.EventCount -isnot [long] -or $summary.EventCount -ne $plannedEvents -or
+                    $summary.FileBytes -isnot [long] -or $summary.FileBytes -ne $plannedBytes -or
+                    $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$') {
+                    throw $invalidPlan
+                }
+            }
             $loadedManifest = -not $Force
         }
 
-        if ($hasPartial) {
-            if (-not $manifest) { throw "No manifest owns sidecar '$outputPartialPath'. Choose another Path." }
+        $assertPartial = {
             $summary = $manifest.Summary
-            if ($manifest.State -isnot [string] -or $manifest.State -ne 'Publishing' -or
-                $summary -isnot [System.Collections.IDictionary] -or $summary.FileBytes -isnot [long] -or
-                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$' -or
+            if (-not $manifest -or $manifest.State -ne 'Publishing' -or
+                -not (& $testSidecar $outputPartialPath) -or
                 (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne $summary.FileBytes -or
                 (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $summary.FileSha256) {
                 throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
             }
         }
+        if ($hasPartial) { & $assertPartial }
 
         # Never recursively remove this directory. Only regular files named by
         # the validated plan may be touched, including interrupted worker writes.
@@ -326,8 +363,8 @@
                     [IO.File]::Delete($outputPartialPath)
                 }
                 else {
+                    & $assertPartial
                     $replaceDestination = & $assertPublicationDestination
-                    $null = & $testSidecar $outputPartialPath
                     [IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
                     $validOutput = $true
                 }
@@ -741,8 +778,8 @@
             CompletedUtc = [datetime]::UtcNow.ToString('o')
         }
         & $writeManifest $manifest
+        & $assertPartial
         $replaceDestination = & $assertPublicationDestination
-        $null = & $testSidecar $outputPartialPath
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
 
         $partsRetained = $false

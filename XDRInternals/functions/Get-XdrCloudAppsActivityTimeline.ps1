@@ -78,19 +78,25 @@ function Get-XdrCloudAppsActivityEventTime {
         [object]$Activity
     )
 
-    $timestampValue = Get-XdrCloudAppsObjectValue -InputObject $Activity -Name 'timestamp'
-    if ($timestampValue) {
-        $numericTimestamp = [double]$timestampValue
-        if ($numericTimestamp -gt 9999999999) {
-            return [DateTimeOffset]::FromUnixTimeMilliseconds([long]$numericTimestamp).UtcDateTime
+    foreach ($name in @('timestamp', 'date')) {
+        $value = Get-XdrCloudAppsObjectValue -InputObject $Activity -Name $name
+        if ($null -eq $value) { continue }
+        if ($value -is [datetime] -or $value -is [datetimeoffset]) { $value = $value.ToString('o') }
+        $number = 0L
+        if ([long]::TryParse([string]$value, [ref]$number)) {
+            try {
+                if ([math]::Abs($number) -gt 9999999999L) {
+                    return [datetimeoffset]::FromUnixTimeMilliseconds($number).UtcDateTime
+                }
+                return [datetimeoffset]::FromUnixTimeSeconds($number).UtcDateTime
+            }
+            catch { continue }
         }
-
-        return [DateTimeOffset]::FromUnixTimeSeconds([long]$numericTimestamp).UtcDateTime
-    }
-
-    $dateValue = Get-XdrCloudAppsObjectValue -InputObject $Activity -Name @('date', 'Date')
-    if ($dateValue) {
-        return ([datetime]$dateValue).ToUniversalTime()
+        $parsed = [datetimeoffset]::MinValue
+        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+        if ([datetimeoffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+            return $parsed.UtcDateTime
+        }
     }
 
     return $null

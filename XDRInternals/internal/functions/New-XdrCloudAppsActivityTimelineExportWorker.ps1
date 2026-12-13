@@ -105,6 +105,9 @@
         $parseTimeValue = {
             param($Value)
 
+            # JSON conversion may already have materialized an ISO date. The
+            # default PowerShell string conversion drops fractional seconds.
+            if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { $Value = $Value.ToString('o') }
             if ($null -ne $Value -and -not [string]::IsNullOrWhiteSpace([string]$Value)) {
                 $numericTimestamp = 0L
                 if ([long]::TryParse([string]$Value, [ref]$numericTimestamp)) {
@@ -156,6 +159,32 @@
             }
         }
 
+        $registerDenseActivity = {
+            param($Activity, [string]$PayloadKey)
+
+            $activityId = $null
+            foreach ($idName in @('_id', 'id', 'recordId')) {
+                $candidateId = & $getValue $activity $idName
+                if (-not [string]::IsNullOrWhiteSpace([string]$candidateId)) {
+                    $activityId = [string]$candidateId
+                    break
+                }
+            }
+            if ($null -eq $activityId) {
+                $state.FailureClass = 'UnpageableBoundary'
+                throw "Chunk $chunkIndex received an archived dense timestamp activity without a stable identifier."
+            }
+
+            if ($densePayloadKeyById.ContainsKey($activityId) -and
+                [string]$densePayloadKeyById[$activityId] -ne [string]$payloadKey) {
+                $state.FailureClass = 'UnpageableBoundary'
+                throw "Chunk $chunkIndex received different archived dense-timestamp payloads for one stable activity identifier."
+            }
+            $densePayloadKeyById[$activityId] = $payloadKey
+
+            return $activityId
+        }
+
         $invokeRequest = {
             param([string]$Uri, [hashtable]$Body)
 
@@ -165,7 +194,8 @@
                     $response = Invoke-RestMethod -Uri $Uri -Method POST -ContentType 'application/json' `
                         -Body ($Body | ConvertTo-Json -Depth 20 -Compress) -WebSession $webSession `
                         -Headers $sharedParameters.HeadersData -TimeoutSec $sharedParameters.RequestTimeoutSeconds -ErrorAction Stop
-                    return & $parseResponse $response
+                    $response = & $parseResponse $response
+                    break
                 }
                 catch {
                     $statusCode = $null
@@ -210,6 +240,19 @@
                     Start-Sleep -Seconds $delaySeconds
                 }
             }
+            # Service errors can accompany otherwise usable count or list data.
+            foreach ($field in @('error', 'errors')) {
+                $detail = & $getValue $response $field
+                if ($null -ne $detail -and (ConvertTo-Json -InputObject $detail -Compress -Depth 2 -WarningAction SilentlyContinue) -notin @('{}', '[]', 'false', '""')) {
+                    $state.FailureClass = 'PartialResponse'
+                    throw "Chunk $chunkIndex received service errors."
+                }
+            }
+            if ((& $hasProperty $response 'data') -and (& $getValue $response 'hasNext') -isnot [bool]) {
+                $state.FailureClass = 'PartialResponse'
+                throw "Chunk $chunkIndex received invalid list continuation metadata."
+            }
+            return $response
         }
 
         try {
@@ -276,6 +319,9 @@
                 $partWriter.NewLine = "`n"
                 $seenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
+                # Count parity cannot prove an inclusive replay retained a known
+                # payload. Include both dense triggers and creation-time rewinds.
+                $withheldKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                 while ($true) {
                     if ($pageCount -ge [int]$sharedParameters.MaxPagesPerChunk) {
                         throw "Chunk $chunkIndex exceeded the page safety limit."
@@ -347,8 +393,10 @@
 
                     $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
                     $hasNext = & $getValue $response 'hasNext'
-                    $pageHasMore = $pageIsFull -or $hasNext -eq $true
+                    $pageHasMore = $hasNext -eq $true -or ($pageIsFull -and
+                        -not ($sharedParameters.PageSize -eq 1 -and $hasNext -is [bool] -and -not $hasNext))
                     if ($pageHasMore -and $pageNewestMilliseconds -eq $pageOldestMilliseconds) {
+                        foreach ($row in $pageRows) { $null = $withheldKeys.Add($row.StableKey) }
                         $denseTimestampMilliseconds = [long]$pageOldestMilliseconds
                         $rewindCount++
 
@@ -366,7 +414,12 @@
                             $denseCountIsLowerBound = $lowerBound
 
                             $denseSeenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                            $densePayloadKeyById = @{}
+                            $densePayloadKeyById = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+                            # Validate the triggering page too. Only the sweeps
+                            # count towards convergence and emit archived rows.
+                            for ($i = 0; $i -lt $pageRows.Count; $i++) {
+                                $null = & $registerDenseActivity $responseData[$i] $pageRows[$i].StableKey
+                            }
                             $denseDirectionConverged = @{ desc = $false; asc = $false }
                             $denseCountSatisfied = $false
                             for ($denseSweep = 0; $denseSweep -lt 6; $denseSweep++) {
@@ -424,29 +477,11 @@
                                         }
                                         $secondaryPreviousMilliseconds = $created.UnixMilliseconds
 
-                                        $activityId = $null
-                                        foreach ($idName in @('_id', 'id', 'recordId')) {
-                                            $candidateId = & $getValue $activity $idName
-                                            if (-not [string]::IsNullOrWhiteSpace([string]$candidateId)) {
-                                                $activityId = [string]$candidateId
-                                                break
-                                            }
-                                        }
-                                        if ($null -eq $activityId) {
-                                            $state.FailureClass = 'UnpageableBoundary'
-                                            throw "Chunk $chunkIndex received an archived dense timestamp activity without a stable identifier."
-                                        }
-
                                         $json = $activity | ConvertTo-Json -Depth 100 -Compress
                                         $payloadKey = & $getStableKey $json
-                                        if ($densePayloadKeyById.ContainsKey($activityId) -and
-                                            [string]$densePayloadKeyById[$activityId] -ne [string]$payloadKey) {
-                                            $state.FailureClass = 'UnpageableBoundary'
-                                            throw "Chunk $chunkIndex received different archived dense-timestamp payloads for one stable activity identifier."
-                                        }
-                                        $densePayloadKeyById[$activityId] = $payloadKey
-
+                                        $activityId = & $registerDenseActivity $activity $payloadKey
                                         if ($denseSeenIds.Add($activityId)) {
+                                            $null = $seenKeys.Add($payloadKey)
                                             $partWriter.WriteLine($json)
                                             $eventCount++
                                         }
@@ -578,14 +613,18 @@
 
                             $secondaryPageIsFull = $secondaryData.Count -eq [int]$sharedParameters.PageSize
                             $secondaryHasNext = & $getValue $secondaryResponse 'hasNext'
-                            $secondaryPageHasMore = $secondaryPageIsFull -or $secondaryHasNext -eq $true
+                            $secondaryPageHasMore = $secondaryHasNext -eq $true -or ($secondaryPageIsFull -and
+                                -not ($sharedParameters.PageSize -eq 1 -and $secondaryHasNext -is [bool] -and -not $secondaryHasNext))
                             if ($secondaryPageHasMore -and $secondaryNewestMilliseconds -eq $secondaryOldestMilliseconds) {
                                 $state.FailureClass = 'UnpageableBoundary'
                                 throw "Chunk $chunkIndex cannot prove completeness because one created timestamp millisecond filled a complete $([int]$sharedParameters.PageSize)-row page."
                             }
 
                             foreach ($row in $secondaryRows) {
-                                if ($secondaryPageHasMore -and $row.UnixMilliseconds -eq $secondaryOldestMilliseconds) { continue }
+                                if ($secondaryPageHasMore -and $row.UnixMilliseconds -eq $secondaryOldestMilliseconds) {
+                                    $null = $withheldKeys.Add($row.StableKey)
+                                    continue
+                                }
                                 if ($seenKeys.Add([string]$row.StableKey)) {
                                     $partWriter.WriteLine($row.Json)
                                     $eventCount++
@@ -615,7 +654,10 @@
                     }
 
                     foreach ($row in $pageRows) {
-                        if ($pageHasMore -and $row.UnixMilliseconds -eq $pageOldestMilliseconds) { continue }
+                        if ($pageHasMore -and $row.UnixMilliseconds -eq $pageOldestMilliseconds) {
+                            $null = $withheldKeys.Add($row.StableKey)
+                            continue
+                        }
                         if ($seenKeys.Add([string]$row.StableKey)) {
                             $partWriter.WriteLine($row.Json)
                             $eventCount++
@@ -648,6 +690,10 @@
                 if ($partStream) { $partStream.Dispose() }
             }
 
+            if (-not $withheldKeys.IsSubsetOf($seenKeys)) {
+                $state.FailureClass = 'UnpageableBoundary'
+                throw "Chunk $chunkIndex lost previously observed activities during pagination replay."
+            }
             $countDelta = $eventCount - $expectedEventCount
             $countMismatchRestartLimit = if ($sharedParameters.ContainsKey('MaxCountMismatchRestarts')) {
                 [int]$sharedParameters.MaxCountMismatchRestarts

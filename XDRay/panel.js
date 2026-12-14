@@ -12,13 +12,48 @@ fetch('CmdletApiMapping.json')
 // Add disclaimer on load
 addDisclaimerToUI();
 
+function getDefenderRequestPath(url) {
+    if (url.origin !== 'https://security.microsoft.com' || url.username || url.password || url.hash) return null;
+    try {
+        const segments = url.pathname.split('/').map(segment => decodeURIComponent(segment));
+        if (segments.slice(1, -1).includes('')) return null;
+        if (segments.some(segment => /[%\\/?#\u0000-\u001f\u007f]/u.test(segment))) return null;
+        return segments.join('/');
+    } catch {
+        return null;
+    }
+}
+
 // Listen for network requests
 chrome.devtools.network.onRequestFinished.addListener(request => {
-    const url = request.request.url;
-    if (url.includes('https://security.microsoft.com/apiproxy')) {
+    const path = getDefenderRequestPath(new URL(request.request.url));
+    if (path && (path.startsWith('/apiproxy/') || /^\/api\/(?:Report(?:V2)?\/GetReport|historicalsearch\/GetList|reportschedule\/GetList)/.test(path))) {
         processRequest(request);
     }
 });
+
+function findReportMapping(url, method, body) {
+    const path = getDefenderRequestPath(url);
+    if (!path) return null;
+    return cmdletMapping.find(map => map.Cmdlet === 'Get-XdrReport' && !map.ReportBinary &&
+        new URL(map.ApiUri).pathname.toLowerCase() === path.toLowerCase() &&
+        map.Method.toLowerCase() === method.toLowerCase() &&
+        Object.entries(map.QueryMatch || {}).every(([key, value]) => url.searchParams.getAll(key).length === 1 && url.searchParams.get(key) === value) &&
+        Object.entries(map.BodyMatch || {}).every(([key, value]) => {
+            let actualValue = body;
+            const pathParts = key.split('.');
+            for (const [index, part] of pathParts.entries()) {
+                if (Array.isArray(actualValue) && /^\d+$/.test(part)) {
+                    const prefix = pathParts.slice(0, index + 1).join('.');
+                    const identityField = ['metricId', 'id'].find(field => Object.prototype.hasOwnProperty.call(map.BodyMatch, `${prefix}.${field}`));
+                    actualValue = identityField ? actualValue.find(item => item?.[identityField] === map.BodyMatch[`${prefix}.${identityField}`]) : actualValue[part];
+                } else {
+                    actualValue = actualValue?.[part];
+                }
+            }
+            return actualValue === value;
+        }));
+}
 
 function processRequest(request) {
     const url = new URL(request.request.url);
@@ -38,8 +73,10 @@ function processRequest(request) {
     let matchedCmdlet = null;
     let matchedParams = null;
     let matchedApiUri;
+    let matchedReport = null;
 
     for (const map of cmdletMapping) {
+        if (map.Cmdlet === 'Get-XdrReport') continue;
         if (map.Method && map.Method !== method) continue;
 
         if (map.Query !== undefined) {
@@ -121,6 +158,23 @@ function processRequest(request) {
             const useGenericSchemaReplay = matchedCmdlet === 'Get-XdrAdvancedHuntingTableSchema' &&
                 (postData || backgroundBody != null);
 
+            if (!matchedCmdlet) {
+                let reportBody = body;
+                const wireText = request.request.postData?.text;
+                if (typeof wireText === 'string') {
+                    try { reportBody = JSON.parse(wireText); } catch { reportBody = null; }
+                } else if (response?.method && response.method !== method) {
+                    reportBody = null;
+                }
+                const reportMap = findReportMapping(url, method, reportBody);
+                if (reportMap) {
+                    matchedCmdlet = reportMap.Cmdlet;
+                    matchedParams = reportMap.Parameters;
+                    matchedReport = { name: reportMap.Parameters.Name.substring(6), queryKeys: reportMap.ReportQueryKeys, binary: reportMap.ReportBinary };
+                    body = reportBody;
+                }
+            }
+
             const requestData = {
                 method: method,
                 url: request.request.url,
@@ -130,6 +184,7 @@ function processRequest(request) {
                 validationBody,
                 schemaContentType: isUrlEncoded ? postData.mimeType : null,
                 parameters: matchedParams,
+                report: matchedReport,
                 body: body,
                 timestamp: new Date().toISOString()
             };
@@ -268,10 +323,23 @@ function addRequestToUI(data) {
 }
 
 function generatePowerShellCode(data) {
+    const urlObj = new URL(data.url);
+    const replayPath = getDefenderRequestPath(urlObj);
+    if (!replayPath) return '# Replay unavailable for this origin or ambiguous request path.';
+    if (/^\/apiproxy\/aatp\/api\/reports\/(?:Summary|SensitiveGroupMembershipChanges|LdapCleartextPasswords|LateralMovementPaths)\/?$/i.test(replayPath)) {
+        return '# This Identity report action generates a report on demand. No existing-file replay is available.';
+    }
     if (data.endpointReplay) return generateEndpointReplay(data);
 
-    const urlObj = new URL(data.url);
     let code = '';
+    if (data.report) {
+        const quote = value => `'${String(value).replace(/'/g, "''")}'`;
+        code = `Get-XdrReport -Name ${quote(data.report.name)}`;
+        const query = [...urlObj.searchParams].filter(([key]) => data.report.queryKeys.includes(key) && urlObj.searchParams.getAll(key).length === 1);
+        if (query.length) code += ` -Parameters @{ ${query.map(([key, value]) => `${quote(key)} = ${quote(value)}`).join('; ')} }`;
+        if (data.body && typeof data.body === 'object') code += ` -Body (${quote(JSON.stringify(data.body))} | ConvertFrom-Json -AsHashtable)`;
+        return code;
+    }
 
     // Helper function to escape values for PowerShell
     function escapeForPowerShell(value) {

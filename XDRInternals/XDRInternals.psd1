@@ -192,6 +192,7 @@
         "Set-XdrConnectionSettings",
         "Set-XdrEndpointAdvancedFeatures",
         "Set-XdrEndpointConfigurationCustomCollectionRule",
+        "Set-XdrEndpointConfigurationIsolationAllowRule",
         "Set-XdrEndpointDeviceAssetValue",
         "Set-XdrEndpointDeviceCriticalityLevel",
         "Set-XdrEndpointDeviceExclusionState",

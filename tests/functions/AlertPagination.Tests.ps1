@@ -119,7 +119,7 @@
         { Get-XdrAlert -All -PageSize 1 -ErrorAction Stop | ForEach-Object { $received.Add($_) } } | Should -Throw $ExpectedError
         $received.Count | Should -Be 0
         $errors = @()
-        @(Get-XdrAlert -All -PageSize 1 -ErrorVariable +errors 2>$null) | Should -HaveCount 0
+        @(Get-XdrAlert -All -PageSize 1 -ErrorAction Continue -ErrorVariable +errors 2>$null) | Should -HaveCount 0
         @($errors).Count | Should -BeGreaterThan 0
         $script:requests.pageNumber | Should -Be @(1, 2, 1, 2)
     }
@@ -155,7 +155,7 @@
         { Get-XdrAlert -All -PageSize 1 -ErrorAction Stop | ForEach-Object { $received.Add($_) } } | Should -Throw '*16 consecutive pages without a new alert ID*'
         $received.Count | Should -Be 0
         $errors = @()
-        @(Get-XdrAlert -All -PageSize 1 -ErrorVariable +errors 2>$null) | Should -HaveCount 0
+        @(Get-XdrAlert -All -PageSize 1 -ErrorAction Continue -ErrorVariable +errors 2>$null) | Should -HaveCount 0
         $errors[0].Exception.Message | Should -BeLike '*16 consecutive pages without a new alert ID*'
         $script:requests.pageNumber | Should -Be (@(1..17) + @(1..17))
     }

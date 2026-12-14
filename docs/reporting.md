@@ -19,7 +19,7 @@ Date-based operations default to 30 days ending at the latest half-hour boundary
 
 The module preserves report envelopes and top-level array cardinality, including empty and singleton arrays. `-All` follows up to 100 verified GET pages for same-path OData links carrying the exact next numeric offset and preserving fixed query fields, or Device Control continuation headers. Use an explicit subsequent read for Data Insights watermark operations. Failed or incomplete responses are excluded from cache. Cache keys include the authenticated session, effective requesting scope, URI, body, method, and paging mode with a 30-minute lifetime. `-Force` bypasses the selected key.
 
-ASR detection responses can include an unsupported relative continuation marker. On a fully shaped, counted first page that fills the requested page size, the default read clears the marker, reports that more rows exist, and leaves the page uncached. `-All` refuses that marker before a subsequent request. For a complete bounded result, narrow the date range or choose a supported page size large enough for the count, then verify the returned row count.
+ASR detection responses can include an unsupported relative continuation marker. The first-page exception accepts an unencoded relative marker with no dot segments or surrounding whitespace. On a fully shaped, counted first page that fills the requested page size, the default read clears the marker, reports that more rows exist, and leaves the page uncached. `-All` refuses that marker before a subsequent request. For a complete bounded result, narrow the date range or choose a supported page size large enough for the count, then verify the returned row count.
 
 ## Historical and current evidence
 

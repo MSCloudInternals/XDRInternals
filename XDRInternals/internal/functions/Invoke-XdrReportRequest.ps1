@@ -165,7 +165,8 @@
                 $nextLink -is [string] -and $nextLink.Length -eq 0 -and '@odata.count' -in $fields) {
                 $nextLink = $null
             }
-            if ($null -ne $nextLink -and ($nextLink -isnot [string] -or [string]::IsNullOrWhiteSpace($nextLink))) {
+            if ($null -ne $nextLink -and ($nextLink -isnot [string] -or [string]::IsNullOrWhiteSpace($nextLink) -or
+                -not [string]::Equals($nextLink, $nextLink.Trim(), [StringComparison]::Ordinal))) {
                 throw 'The report API returned an invalid continuation link.'
             }
             if ('morePagesAvailable' -in $fields -and $result.morePagesAvailable -isnot [bool]) {
@@ -229,6 +230,7 @@
                 [int]::TryParse($baseQuery['$top'], [ref]$requestedTop) -and $requestedTop -le 10000 -and
                 $observedRows -eq [Math]::Min([long]$requestedTop, $counted) -and
                 $nextLink -cmatch '\A[^/\\:?#\p{Cc}][^\\:?#\p{Cc}]{0,4095}\z' -and
+                $nextLink -cnotmatch '%|//|(?:\A|/)\.{1,2}(?:/|\z)' -and
                 $resolved -and $nextUri.Scheme -eq 'https' -and $nextUri.Host -ceq $Uri.Host -and
                 $nextUri.Port -eq 443 -and -not $nextUri.UserInfo -and -not $nextUri.Query -and -not $nextUri.Fragment -and
                 -not [string]::Equals($nextUri.AbsolutePath, $Uri.AbsolutePath, [StringComparison]::OrdinalIgnoreCase)) {

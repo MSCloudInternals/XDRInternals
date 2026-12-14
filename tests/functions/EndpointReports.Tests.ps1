@@ -364,6 +364,14 @@ Describe 'Shared report request handling' -Tag 'Functions', 'Reports' {
         @{ Case = 'a different absolute route'; Rows = 200; Total = 202; Link = '/apiproxy/other/action' }
         @{ Case = 'an absolute alternate origin'; Rows = 200; Total = 202; Link = 'https://example.test/report' }
         @{ Case = 'a relative alternate route with a query'; Rows = 200; Total = 202; Link = 'relative-marker?offset=200' }
+        @{ Case = 'leading whitespace'; Rows = 200; Total = 202; Link = ' relative-marker' }
+        @{ Case = 'trailing whitespace'; Rows = 200; Total = 202; Link = 'relative-marker ' }
+        @{ Case = 'a leading parent segment'; Rows = 200; Total = 202; Link = '../relative-marker' }
+        @{ Case = 'an embedded parent segment'; Rows = 200; Total = 202; Link = 'nested/../relative-marker' }
+        @{ Case = 'a leading current-directory segment'; Rows = 200; Total = 202; Link = './relative-marker' }
+        @{ Case = 'an encoded parent segment'; Rows = 200; Total = 202; Link = '%2e%2e/relative-marker' }
+        @{ Case = 'an encoded slash'; Rows = 200; Total = 202; Link = 'opaque%2frelative-marker' }
+        @{ Case = 'an empty path segment'; Rows = 200; Total = 202; Link = 'nested//relative-marker' }
     ) {
         Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = $Total; value = @(1..$Rows); '@odata.nextLink' = $Link } } -ModuleName XDRInternals
         InModuleScope XDRInternals {
@@ -499,7 +507,7 @@ Describe 'Shared report request handling' -Tag 'Functions', 'Reports' {
                     ($response -is [array]) | Should -BeTrue
                     $response.Count | Should -Be 2
                 } finally {
-                    Remove-Variable neutralFirewallResponse -Scope Script -ErrorAction SilentlyContinue
+                    $script:neutralFirewallResponse = $null
                 }
             }
             $null = Receive-Job -Job $job -Wait -ErrorAction Stop

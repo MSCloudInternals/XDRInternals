@@ -311,7 +311,7 @@ function Initialize-XdrKustainerTable {
         }
     }
 
-    $mapping = if ($TableProfile) { @($TableProfile.ColumnMappings) } else { @(@{ Column = 'Event'; Properties = @{ Path = '$' } }) }
+    $mapping = @(if ($TableProfile) { $TableProfile.ColumnMappings } else { @{ Column = 'Event'; Properties = @{ Path = '$' } } })
     $current = Invoke-XdrKustainerManagementCommand @connection -Command ".show table $TableName ingestion json mappings | where Name == '$MappingName'"
     $mappingRow = Get-XdrKustainerMetadataRow -Response $current -RequiredColumns @('Name', 'Kind', 'Mapping', 'Database', 'Table')
     $created = $null -eq $mappingRow

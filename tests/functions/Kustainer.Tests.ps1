@@ -201,6 +201,30 @@ Describe 'Kustainer retry and bootstrap safeguards' {
         Should -Invoke Start-Sleep -ModuleName XDRInternals -Exactly -Times 2
     }
 
+    It 'accepts an existing flattened native mapping containing exactly one raw column' {
+        Mock Invoke-XdrKustainerManagementCommand {
+            if ($Command -like '.show table * schema as json') {
+                @{ Tables = @(@{
+                    Columns = @(@{ ColumnName = 'TableName' }, @{ ColumnName = 'Schema' }, @{ ColumnName = 'DatabaseName' })
+                    Rows = @(,@('RawEvents', '{"Name":"RawEvents","OrderedColumns":[{"Name":"Event","CslType":"dynamic"}]}', 'SyntheticDB'))
+                }) }
+            }
+            elseif ($Command -like '.show table * ingestion json mappings*') {
+                @{ Tables = @(@{
+                    Columns = @(@{ ColumnName = 'Name' }, @{ ColumnName = 'Kind' }, @{ ColumnName = 'Mapping' }, @{ ColumnName = 'Database' }, @{ ColumnName = 'Table' })
+                    Rows = @(,@('TestMap', 'Json', '[{"column":"Event","path":"$","datatype":"dynamic"}]', 'SyntheticDB', 'RawEvents'))
+                }) }
+            }
+            else { throw 'Unexpected management write.' }
+        } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Initialize-XdrKustainerTable -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap } |
+                Should -Not -Throw
+        }
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }
+    }
+
     It 'does not treat empty malformed schema metadata as permission to create a table' {
         Mock Invoke-XdrKustainerManagementCommand {
             @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Unrelated' }); Rows = @() }) }

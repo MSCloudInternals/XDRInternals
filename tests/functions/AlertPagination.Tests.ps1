@@ -124,6 +124,19 @@
         $script:requests.pageNumber | Should -Be @(1, 2, 1, 2)
     }
 
+    It 'rejects a populated array envelope before manual or automatic output' {
+        $collection = ConvertFrom-Json -NoEnumerate -InputObject '[{"entities":[{"alertId":"x"},{"alertId":"y"}]}]'
+        $script:pages[1] = $collection
+        { Get-XdrAlert -ErrorAction Stop } | Should -Throw '*bounded entities array*'
+
+        $script:pages[1] = [pscustomobject]@{ entities = @([pscustomobject]@{ alertId = 'first' }); nextPageParameters = 'next' }
+        $script:pages[2] = $collection
+        $received = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrAlert -All -ErrorAction Stop | ForEach-Object { $received.Add($_) } } | Should -Throw '*bounded entities array*'
+        $received.Count | Should -Be 0
+        $script:requests.pageNumber | Should -Be @(1, 1, 2)
+    }
+
     It 'bounds true <Stall> under both error actions without emitting earlier rows' -ForEach @(
         @{ Stall = 'full duplicate-only pages'; Empty = $false }
         @{ Stall = 'marked empty pages'; Empty = $true }

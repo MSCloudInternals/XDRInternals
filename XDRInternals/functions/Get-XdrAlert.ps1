@@ -160,7 +160,7 @@
 
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
-                if ($result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
+                if ($result -is [array] -or $result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
                     throw 'Invalid alert page. Expected a bounded entities array.'
                 }
                 $pageErrors = $result.errors
@@ -170,7 +170,7 @@
                 }
                 # Check members before PowerShell can treat a singleton falsey row as empty.
                 foreach ($entity in $result.entities) {
-                    if ($entity -isnot [pscustomobject]) { throw 'Invalid alert page member.' }
+                    if ($entity -is [array] -or $entity -isnot [pscustomobject]) { throw 'Invalid alert page member.' }
                 }
 
                 $count = $result.entities.Count

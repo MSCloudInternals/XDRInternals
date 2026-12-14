@@ -215,6 +215,7 @@ Describe 'Kustainer retry and bootstrap safeguards' {
 
     It 'validates native mapping metadata before permitting use (<Variant>)' -ForEach @(
         @{ Variant = 'valid' }
+        @{ Variant = 'native empty datatype' }
         @{ Variant = 'array database' }
         @{ Variant = 'array table' }
         @{ Variant = 'wrapped mapping entry' }
@@ -235,6 +236,7 @@ Describe 'Kustainer retry and bootstrap safeguards' {
                 $tableIdentity = 'RawEvents'
                 $mapping = '[{"column":"Event","path":"$","datatype":"dynamic"}]'
                 switch ($Variant) {
+                    'native empty datatype' { $mapping = $mapping.Replace('"datatype":"dynamic"', '"datatype":""') }
                     'array database' { $databaseIdentity = @($databaseIdentity) }
                     'array table' { $tableIdentity = @($tableIdentity) }
                     'wrapped mapping entry' { $mapping = '[' + $mapping + ']' }
@@ -247,7 +249,7 @@ Describe 'Kustainer retry and bootstrap safeguards' {
             }
             else { throw 'Unexpected management write.' }
         } -ModuleName XDRInternals
-        InModuleScope XDRInternals -Parameters @{ IsValid = $Variant -eq 'valid' } {
+        InModuleScope XDRInternals -Parameters @{ IsValid = $Variant -in @('valid', 'native empty datatype') } {
             $initialize = { Initialize-XdrKustainerTable -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap }
             if ($IsValid) { $initialize | Should -Not -Throw }
             else { $initialize | Should -Throw }
@@ -257,7 +259,7 @@ Describe 'Kustainer retry and bootstrap safeguards' {
 
     It 'never ingests into a <Mode> table after <Variant> metadata' -ForEach @(
         foreach ($mode in @('raw', 'typed')) {
-            foreach ($variant in @('wrapped schema', 'wrapped properties', 'conflicting paths', 'incompatible datatype')) {
+            foreach ($variant in @('wrapped schema', 'wrapped properties', 'conflicting paths', 'incompatible datatype', 'whitespace datatype', 'array datatype')) {
                 @{ Mode = $mode; Variant = $variant }
             }
         }
@@ -284,6 +286,8 @@ Describe 'Kustainer retry and bootstrap safeguards' {
                     'wrapped properties' { '[{"column":"Event","properties":[{"path":"$"}]}]' }
                     'conflicting paths' { '[{"column":"Event","path":"$.other","properties":{"path":"$"}}]' }
                     'incompatible datatype' { '[{"column":"Event","path":"$","datatype":"string"}]' }
+                    'whitespace datatype' { '[{"column":"Event","path":"$","datatype":" "}]' }
+                    'array datatype' { '[{"column":"Event","path":"$","datatype":[""]}]' }
                 }
                 @{ Tables = @(@{
                     Columns = @(@{ ColumnName = 'Name' }, @{ ColumnName = 'Kind' }, @{ ColumnName = 'Mapping' }, @{ ColumnName = 'Database' }, @{ ColumnName = 'Table' })
@@ -300,7 +304,7 @@ Describe 'Kustainer retry and bootstrap safeguards' {
             'wrapped schema' { '*invalid table schema*' }
             'wrapped properties' { '*invalid nested ingestion mapping properties*' }
             'conflicting paths' { '*conflicting flattened and nested*' }
-            'incompatible datatype' { '*mapping data type incompatible*' }
+            default { '*mapping data type incompatible*' }
         }
         { [pscustomobject]@{ ActionType = 'ProcessCreated' } | Export-XdrKustainer @params } | Should -Throw $expectedError
         Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }

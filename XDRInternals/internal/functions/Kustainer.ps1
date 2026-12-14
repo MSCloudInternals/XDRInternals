@@ -419,8 +419,9 @@ function Initialize-XdrKustainerTable {
             }
         }
         foreach ($datatype in @($entry.DataType, $properties.DataType)) {
+            # The emulator returns an empty string when a mapping omits its optional data type.
             if ($null -ne $datatype -and ($datatype -isnot [string] -or
-                    -not [string]::Equals($datatype, $columns[$entry.Column], [StringComparison]::OrdinalIgnoreCase))) {
+                    ($datatype.Length -gt 0 -and -not [string]::Equals($datatype, $columns[$entry.Column], [StringComparison]::OrdinalIgnoreCase)))) {
                 throw 'Kustainer returned a mapping data type incompatible with the table column.'
             }
         }

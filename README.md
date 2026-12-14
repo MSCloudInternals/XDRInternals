@@ -44,6 +44,8 @@ Get-XdrTenantContext -Force
 
 | Cmdlet | Description |
 | --- | --- |
+| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IPv4 host exclusions. |
+| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IPv4 host exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
 | Connect-XdrByCredential                                         | Authenticates to Microsoft Defender XDR using username, password, and optional TOTP MFA. |
 | Connect-XdrByEstsCookie                                         | Establishes an authenticated session to the Microsoft Defender XDR portal. |
@@ -116,7 +118,9 @@ Get-XdrTenantContext -Force
 | Get-XdrIdentityAlertThreshold                                   | Retrieves alert threshold configuration for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationDirectoryServiceAccount             | Retrieves directory service accounts for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationRemediationActionAccount            | Retrieves the remediation action account configuration for Microsoft Defender for Identity. |
+| Get-XdrIdentityDetectionExclusion                               | Retrieves Defender for Identity detections or their excluded entities. |
 | Get-XdrIdentityDomainControllerCoverage                         | Retrieves domain controller coverage from Microsoft Defender for Identity. |
+| Get-XdrIdentityGlobalExclusion                                  | Retrieves Defender for Identity global excluded entities. |
 | Get-XdrIdentityIdentity                                         | Retrieves identities from Microsoft Defender for Identity. |
 | Get-XdrIdentityOnboardingStatus                                 | Retrieves the onboarding status of Microsoft Defender for Identity. |
 | Get-XdrIdentityServiceAccount                                   | Retrieves service accounts from Microsoft Defender for Identity. |
@@ -166,6 +170,8 @@ Get-XdrTenantContext -Force
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
+| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IPv4 host exclusions. |
+| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IPv4 host exclusion. |
 | Set-XdrAdvancedHuntingFunction                                  | Updates an existing Advanced Hunting function in Microsoft Defender XDR. |
 | Set-XdrAzureDataExplorerConnection                              | Configures Azure Data Explorer connection settings for export cmdlets. |
 | Set-XdrCloudAppsDiscoveredApp                                   | Updates a discovered app note in Microsoft Defender for Cloud Apps. |

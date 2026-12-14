@@ -1,0 +1,247 @@
+﻿. (Join-Path $PSScriptRoot '..\helpers\Xdr.TestHelpers.ps1')
+
+Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity' {
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:session = $null
+            $script:headers = @{}
+        }
+
+        $global:__xdrIdentityExclusionWriteTest = @{
+            Global = @([pscustomobject]@{ Id = '192.0.2.1'; SystemDisplayName = '192.0.2.1'; ExclusionType = 'Subnet' })
+            FirstSecurityAlert = @()
+            Requests = [System.Collections.Generic.List[object]]::new()
+            Fault = ''
+            FailOnRequest = 0
+        }
+        Mock Invoke-RestMethod {
+            $request = [uri]$Uri
+            $state = $global:__xdrIdentityExclusionWriteTest
+            $scope = $request.Segments[-1].TrimEnd('/')
+            if ($Method -eq 'Get') {
+                if ($scope -eq 'SecurityAlertExclusionDatas') {
+                    $items = @([pscustomobject]@{ SecurityAlertTypeName = 'FirstSecurityAlert'; ExclusionTypes = 'User, Subnet' })
+                } else {
+                    $items = @($state[$scope])
+                }
+                $offset = [int][regex]::Match($request.Query, '\$skip=(\d+)').Groups[1].Value
+                $page = @($items | Select-Object -Skip $offset -First 20)
+                return [pscustomobject]@{ '@odata.count' = $items.Count; value = $page }
+            }
+            $payload = $Body | ConvertFrom-Json
+            $state.Requests.Add([pscustomobject]@{ Scope = $scope; Method = $Method; Payload = $payload })
+            if ($state.Fault -eq 'transport') { throw 'Synthetic failure after dispatch' }
+
+            if ($Method -eq 'Post') {
+                $addresses = @($payload.ExcludedEntityIdentifiers | ForEach-Object { $_ -replace '/32$', '' })
+                if ($state.Fault -eq 'partial' -and ($state.FailOnRequest -eq 0 -or $state.Requests.Count -eq $state.FailOnRequest)) {
+                    $addresses = @($addresses[0])
+                }
+                foreach ($address in $addresses) {
+                    $display = $address
+                    if ($state.Fault -eq 'invalid display readback') {
+                        $display = @($address, '198.51.100.59')
+                    }
+                    $state[$scope] += [pscustomobject]@{ Id = $address; SystemDisplayName = $display; ExclusionType = 'Subnet' }
+                }
+                if ($state.Fault -eq 'drop unrelated') {
+                    $state[$scope] = @($state[$scope] | Where-Object { $_.Id -ne '192.0.2.1' })
+                }
+                return $addresses.Count
+            }
+
+            $state[$scope] = @($state[$scope] | Where-Object { $_.Id -cnotin $payload.ExcludedEntityIdentifiers })
+        } -ModuleName XDRInternals
+    }
+
+    AfterEach { $global:__xdrIdentityExclusionWriteTest = $null }
+
+    BeforeAll {
+        function New-SyntheticSubnetRows {
+            param ([int]$Count)
+
+            for ($i = 0; $i -lt $Count; $i++) {
+                $address = '10.0.{0}.{1}' -f [Math]::Floor($i / 256), ($i % 256)
+                [pscustomobject]@{ Id = $address; SystemDisplayName = $null; ExclusionType = 'Subnet' }
+            }
+        }
+    }
+
+    It 'sends one native-shaped detection POST and DELETE for two exact owned IPv4 hosts' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType subnet -IpAddress @('192.0.2.56', '198.51.100.56/32') -Confirm:$false
+        $state.FirstSecurityAlert.Count | Should -Be 2
+        $state.Requests[0].Scope | Should -BeExactly 'FirstSecurityAlert'
+        $state.Requests[0].Payload.ExclusionType | Should -Be @('Subnet')
+        ($state.Requests[0].Payload.ExclusionType -is [array]) | Should -BeTrue
+        $state.Requests[0].Payload.ExcludedEntityIdentifiers | Should -Be @('192.0.2.56/32', '198.51.100.56/32')
+
+        Remove-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('192.0.2.56/32', '198.51.100.56') -Confirm:$false
+        $state.FirstSecurityAlert.Count | Should -Be 0
+        $state.Requests.Count | Should -Be 2
+        $state.Requests[0].Method | Should -Be 'Post'
+        $state.Requests[1].Method | Should -Be 'Delete'
+        $state.Requests[1].Payload.ExcludedEntityIdentifiers | Should -Be @('192.0.2.56', '198.51.100.56')
+        $state.Global.Count | Should -Be 1
+    }
+
+    It 'updates 108 hosts in deterministic two-identifier requests for Add and Remove' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $addresses = @(1..108 | ForEach-Object { '203.0.113.{0}' -f $_ })
+        Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -Confirm:$false
+        $state.Requests.Count | Should -Be 54
+        $state.FirstSecurityAlert.Count | Should -Be 108
+        for ($i = 0; $i -lt 54; $i++) {
+            $request = $state.Requests[$i]
+            $request.Method | Should -Be 'Post'
+            $request.Payload.ExcludedEntityIdentifiers | Should -Be @(($addresses[2 * $i] + '/32'), ($addresses[2 * $i + 1] + '/32'))
+        }
+        Remove-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -Confirm:$false
+        $state.Requests.Count | Should -Be 108
+        $state.FirstSecurityAlert.Count | Should -Be 0
+        for ($i = 0; $i -lt 54; $i++) {
+            $request = $state.Requests[54 + $i]
+            $request.Method | Should -Be 'Delete'
+            $request.Payload.ExcludedEntityIdentifiers | Should -Be @($addresses[2 * $i], $addresses[2 * $i + 1])
+        }
+    }
+
+    It 'stops a 108-host command at a partial third chunk and reports the untouched input range' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state.Fault = 'partial'
+        $state.FailOnRequest = 3
+        $addresses = @(1..108 | ForEach-Object { '203.0.113.{0}' -f $_ })
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -Confirm:$false } |
+            Should -Throw '*4 earlier hosts were verified*positions 5 through 6 were attempted*102 later hosts were not submitted*1 of 2*'
+        $state.Requests.Count | Should -Be 3
+        $state.FirstSecurityAlert.Count | Should -Be 5
+        $state.Requests[2].Payload.ExcludedEntityIdentifiers | Should -Be @('203.0.113.5/32', '203.0.113.6/32')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Delete' }
+    }
+
+    It 'rejects a duplicate at the end of a 108-host request before writing' {
+        $addresses = @(1..107 | ForEach-Object { '203.0.113.{0}' -f $_ })
+        $addresses += '203.0.113.1/32'
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -Confirm:$false } |
+            Should -Throw '*distinct IPv4*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'uses explicit singleton Global scope and preserves unrelated membership' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56/32' -Confirm:$false
+        $state.Global.Id | Should -Be @('192.0.2.1', '198.51.100.56')
+        Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56' -Confirm:$false
+        $state.Global.Id | Should -Be @('192.0.2.1')
+        @($state.Requests | Where-Object Scope -EQ 'Global').Count | Should -Be 2
+        $state.Requests[0].Payload.ExcludedEntityIdentifiers | Should -Be @('198.51.100.56/32')
+        ($state.Requests[0].Payload.ExcludedEntityIdentifiers -is [array]) | Should -BeTrue
+    }
+
+    It 'does not connect or write under WhatIf on any public mutation' {
+        Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
+        Remove-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
+        Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
+        Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects unsupported types, a scope alias, duplicates and broad input before connecting' {
+        { Add-XdrIdentityGlobalExclusion -ExclusionType DomainName -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*only the Subnet*'
+        { Add-XdrIdentityDetectionExclusion -DetectionName Global -ExclusionType Subnet -IpAddress '192.0.2.56' } | Should -Throw '*explicit Global*'
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('192.0.2.56', '192.0.2.56/32') } | Should -Throw '*distinct IPv4*'
+        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.0/24' -Confirm:$false } | Should -Throw '*without broad prefixes*'
+        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '::ffff:192.0.2.56' -Confirm:$false } | Should -Throw '*canonical IPv4*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'fails preflight on a covering subnet or missing exact removal target' {
+        $global:__xdrIdentityExclusionWriteTest.Global = @([pscustomobject]@{
+            Id = '192.0.2.0/24'; SystemDisplayName = '192.0.2.0/24'; ExclusionType = 'Subnet'
+        })
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*already contains*'
+        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*exact IPv4 host*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -ne 'Get' }
+    }
+
+    It 'reports a partial or uncertain request without retrying' -ForEach @(
+        @{ Mode = 'partial' }
+        @{ Mode = 'transport' }
+    ) {
+        $global:__xdrIdentityExclusionWriteTest.Fault = $Mode
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('192.0.2.56', '198.51.100.56') } |
+            Should -Throw '*mutation could not be verified*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+    }
+
+
+    It 'accepts a command with more than 108 explicit hosts under WhatIf' {
+        $addresses = @(1..109 | ForEach-Object { '203.0.113.{0}' -f $_ })
+        Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -WhatIf
+        Remove-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -WhatIf
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'verifies an addition from 3999 to 4000 Subnet rows in <Scope>' -ForEach @(
+        @{ Scope = 'FirstSecurityAlert' }
+        @{ Scope = 'Global' }
+    ) {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state[$Scope] = @(New-SyntheticSubnetRows -Count 3999)
+        if ($Scope -eq 'Global') {
+            Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '203.0.113.56' -Confirm:$false
+        } else {
+            Add-XdrIdentityDetectionExclusion -DetectionName $Scope -ExclusionType Subnet -IpAddress '203.0.113.56' -Confirm:$false
+        }
+        $state[$Scope].Count | Should -Be 4000
+        $state.Requests.Count | Should -Be 1
+    }
+
+    It 'writes nothing when <Scope> would exceed the read ceiling from <StartingCount> rows' -ForEach @(
+        @{ Scope = 'FirstSecurityAlert'; StartingCount = 4000; AddedCount = 1 }
+        @{ Scope = 'Global'; StartingCount = 4000; AddedCount = 1 }
+        @{ Scope = 'FirstSecurityAlert'; StartingCount = 3998; AddedCount = 5 }
+    ) {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state[$Scope] = @(New-SyntheticSubnetRows -Count $StartingCount)
+        $addresses = @(1..$AddedCount | ForEach-Object { '203.0.113.{0}' -f $_ })
+        if ($Scope -eq 'Global') {
+            { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress $addresses[0] -Confirm:$false } |
+                Should -Throw '*verified 4000-row limit*'
+        } else {
+            { Add-XdrIdentityDetectionExclusion -DetectionName $Scope -ExclusionType Subnet -IpAddress $addresses -Confirm:$false } |
+                Should -Throw '*verified 4000-row limit*'
+        }
+        $state.Requests.Count | Should -Be 0
+        $state[$Scope].Count | Should -Be $StartingCount
+    }
+
+    It 'rejects non-scalar or conflicting display values before sending any write' -ForEach @(
+        @{ Display = @('192.0.2.1', '192.0.2.2') }
+        @{ Display = @('192.0.2.1') }
+        @{ Display = '192.0.2.2' }
+        @{ Display = '' }
+    ) {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state.Global[0].SystemDisplayName = $Display
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56' -Confirm:$false } | Should -Throw
+        $state.Requests.Count | Should -Be 0
+    }
+
+    It 'stops before later chunks when readback has a non-scalar display value' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state.Fault = 'invalid display readback'
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('203.0.113.56', '203.0.113.57', '203.0.113.58') } |
+            Should -Throw '*1 later hosts were not submitted*could not be reconciled*'
+        $state.Requests.Count | Should -Be 1
+    }
+
+    It 'does not accept readback that lost an unrelated member' {
+        $global:__xdrIdentityExclusionWriteTest.Fault = 'drop unrelated'
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56' -Confirm:$false } |
+            Should -Throw '*mutation could not be verified*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+    }
+}

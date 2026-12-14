@@ -255,6 +255,58 @@ Describe 'Kustainer retry and bootstrap safeguards' {
         Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }
     }
 
+    It 'never ingests into a <Mode> table after <Variant> metadata' -ForEach @(
+        foreach ($mode in @('raw', 'typed')) {
+            foreach ($variant in @('wrapped schema', 'wrapped properties', 'conflicting paths', 'incompatible datatype')) {
+                @{ Mode = $mode; Variant = $variant }
+            }
+        }
+    ) {
+        Mock Resolve-XdrAzureDataExplorerTableProfile {
+            @{
+                TableName = 'SyntheticTyped'
+                Columns = @(@{ Name = 'Event'; Type = 'dynamic' })
+                ColumnMappings = @(@{ Column = 'Event'; Properties = @{ Path = '$' } })
+            }
+        } -ModuleName XDRInternals
+        Mock Invoke-XdrKustainerManagementCommand {
+            $target = if ($Mode -eq 'raw') { 'RawEvents' } else { 'SyntheticTyped' }
+            if ($Command -like '.show table * schema as json') {
+                $schema = '{"Name":"' + $target + '","OrderedColumns":[{"Name":"Event","CslType":"dynamic"}]}'
+                if ($Variant -eq 'wrapped schema') { $schema = '[' + $schema + ']' }
+                @{ Tables = @(@{
+                    Columns = @(@{ ColumnName = 'TableName' }, @{ ColumnName = 'Schema' }, @{ ColumnName = 'DatabaseName' })
+                    Rows = @(,@($target, $schema, 'SyntheticDB'))
+                }) }
+            }
+            elseif ($Command -like '.show table * ingestion json mappings*') {
+                $mapping = switch ($Variant) {
+                    'wrapped properties' { '[{"column":"Event","properties":[{"path":"$"}]}]' }
+                    'conflicting paths' { '[{"column":"Event","path":"$.other","properties":{"path":"$"}}]' }
+                    'incompatible datatype' { '[{"column":"Event","path":"$","datatype":"string"}]' }
+                }
+                @{ Tables = @(@{
+                    Columns = @(@{ ColumnName = 'Name' }, @{ ColumnName = 'Kind' }, @{ ColumnName = 'Mapping' }, @{ ColumnName = 'Database' }, @{ ColumnName = 'Table' })
+                    Rows = @(,@("${target}_EventMapping", 'Json', $mapping, 'SyntheticDB', $target))
+                }) }
+            }
+            else { throw 'Unexpected management write.' }
+        } -ModuleName XDRInternals
+        Mock Send-XdrKustainerInlineIngestion {} -ModuleName XDRInternals
+        $params = @{ ClusterUri = 'http://localhost:8080'; Database = 'SyntheticDB'; TempPath = $TestDrive }
+        if ($Mode -eq 'raw') { $params += @{ TableName = 'RawEvents'; MappingName = 'RawEvents_EventMapping' } }
+        else { $params.Source = 'DeviceTimeline' }
+        $expectedError = switch ($Variant) {
+            'wrapped schema' { '*invalid table schema*' }
+            'wrapped properties' { '*invalid nested ingestion mapping properties*' }
+            'conflicting paths' { '*conflicting flattened and nested*' }
+            'incompatible datatype' { '*mapping data type incompatible*' }
+        }
+        { [pscustomobject]@{ ActionType = 'ProcessCreated' } | Export-XdrKustainer @params } | Should -Throw $expectedError
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'does not treat empty malformed schema metadata as permission to create a table' {
         Mock Invoke-XdrKustainerManagementCommand {
             @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Unrelated' }); Rows = @() }) }

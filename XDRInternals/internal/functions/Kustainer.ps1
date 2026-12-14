@@ -353,7 +353,7 @@ function Initialize-XdrKustainerTable {
         throw 'Kustainer returned invalid metadata for the requested table.'
     }
 
-    $schema = ConvertFrom-Json -InputObject $schemaRow.Schema -ErrorAction Stop
+    $schema = ConvertFrom-Json -InputObject $schemaRow.Schema -NoEnumerate -ErrorAction Stop
     if (-not (Test-XdrKustainerObject $schema) -or $schema.Name -isnot [string] -or
         -not [string]::Equals($schema.Name, $TableName, [StringComparison]::Ordinal) -or
         $schema.OrderedColumns -isnot [array] -or $schema.OrderedColumns.Length -eq 0) {
@@ -401,10 +401,30 @@ function Initialize-XdrKustainerTable {
     $actual = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($entry in $entries) {
         if (-not (Test-XdrKustainerObject $entry)) { throw 'Kustainer returned a malformed ingestion mapping entry.' }
-        $properties = if ($null -eq $entry.Properties) { $entry } else { $entry.Properties }
-        if ($entry.Column -isnot [string] -or -not $columns.ContainsKey($entry.Column) -or
-            -not (Test-XdrKustainerObject $properties) -or
-            ($null -ne $properties.Path -and ($properties.Path -isnot [string] -or [string]::IsNullOrWhiteSpace($properties.Path))) -or
+        if ($entry.Column -isnot [string] -or -not $columns.ContainsKey($entry.Column)) {
+            throw 'Kustainer returned an invalid ingestion mapping column.'
+        }
+        $properties = $entry
+        if ($null -ne $entry.Properties) {
+            if (-not (Test-XdrKustainerObject $entry.Properties)) {
+                throw 'Kustainer returned invalid nested ingestion mapping properties.'
+            }
+            $properties = $entry.Properties
+            foreach ($field in @('Path', 'Transform', 'ConstValue')) {
+                $flattened = $entry.PSObject.Properties[$field]
+                $nested = $properties.PSObject.Properties[$field]
+                if ($null -ne $flattened -and -not [object]::Equals($flattened.Value, $nested.Value)) {
+                    throw 'Kustainer returned conflicting flattened and nested ingestion mapping properties.'
+                }
+            }
+        }
+        foreach ($datatype in @($entry.DataType, $properties.DataType)) {
+            if ($null -ne $datatype -and ($datatype -isnot [string] -or
+                    -not [string]::Equals($datatype, $columns[$entry.Column], [StringComparison]::OrdinalIgnoreCase))) {
+                throw 'Kustainer returned a mapping data type incompatible with the table column.'
+            }
+        }
+        if (($null -ne $properties.Path -and ($properties.Path -isnot [string] -or [string]::IsNullOrWhiteSpace($properties.Path))) -or
             ($null -ne $properties.Transform -and $properties.Transform -isnot [string]) -or
             ($null -eq $properties.Path -and $null -eq $properties.ConstValue) -or
             ($properties.ConstValue -is [Collections.IEnumerable] -and $properties.ConstValue -isnot [string]) -or

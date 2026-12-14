@@ -110,8 +110,6 @@ Typed tables created automatically:
 
 Every typed table includes an `Event` dynamic column containing the complete original event, so fields that aren't promoted remain available.
 
-For `XDRCloudAppsActivityTimeline`, `Date` is the query-friendly UTC `datetime` converted from the source's Unix-millisecond `timestamp`. `Timestamp` retains that original numeric source value for fidelity, and `Event` retains the complete activity object.
-
 ### Manual table mode
 
 For custom schemas or ad-hoc exports, specify a table name directly:
@@ -149,6 +147,8 @@ docker run -e ACCEPT_EULA=Y -m 4G -d -p 127.0.0.1:8080:8080 -t mcr.microsoft.com
 Kustainer does not authenticate callers. Keep the local port bound to `127.0.0.1` before exporting telemetry. Remote access requires a deliberately secured network or an access-controlled proxy; TLS alone does not authenticate callers. A localhost client URL does not restrict the server listener. Use a current Docker Engine and verify that the published `HostIp` is `127.0.0.1`; see [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) for platform and routing limits.
 
 The client accepts literal loopback HTTP or HTTPS endpoints. It rejects remote origins, credentials embedded in URLs, proxy environment routes, and redirects. Use a loopback-bound authenticated tunnel if you work from another host. Kustainer uses the management endpoint for inline ingestion. Microsoft lists streaming and managed ingestion as unsupported in the emulator. [Kusto emulator limitations](https://learn.microsoft.com/en-us/azure/data-explorer/kusto-emulator-overview)
+
+The emulator mapping for `XDRCloudAppsActivityTimeline` converts the source's Unix-millisecond `timestamp` to UTC `datetime` in `Date`. Hosted Azure Data Explorer uses its existing `date` mapping. `Timestamp` retains that original numeric source value for fidelity, and `Event` retains the complete activity object.
 
 The default emulator database is commonly named `NetDefaultDB`. Confirm the databases before exporting:
 

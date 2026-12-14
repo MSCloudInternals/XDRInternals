@@ -1,4 +1,4 @@
-Describe 'Get-XdrAlert pagination' {
+﻿Describe 'Get-XdrAlert pagination' {
     BeforeEach {
         $script:requests = [System.Collections.Generic.List[object]]::new()
         $script:pages = @{}
@@ -40,6 +40,17 @@ Describe 'Get-XdrAlert pagination' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $Uri -eq 'https://security.microsoft.com/apiproxy/mtp/alertsApiService/alerts' -and $Method -eq 'Post' -and $ContentType -eq 'application/json'
         }
+    }
+
+    It 'accepts a successful page with an explicitly empty error list' {
+        $script:pages[1] = [pscustomobject]@{
+            success = $true
+            entities = @([pscustomobject]@{ alertId = 'fixture' })
+            errors = @()
+        }
+        (Get-XdrAlert -ErrorAction Stop).alertId | Should -BeExactly 'fixture'
+        (Get-XdrAlert -All -ErrorAction Stop).alertId | Should -BeExactly 'fixture'
+        $script:requests.pageNumber | Should -Be @(1, 1)
     }
 
     It 'preserves overlapping rows and order after repeated empty or duplicate-only pages' {
@@ -98,8 +109,10 @@ Describe 'Get-XdrAlert pagination' {
         @{ Failure = 'null member'; ExpectedError = '*invalid alert page member*'; BadPage = [pscustomobject]@{ entities = @($null) } }
         @{ Failure = 'oversized page'; ExpectedError = '*bounded entities array*'; BadPage = [pscustomobject]@{ entities = @([pscustomobject]@{}, [pscustomobject]@{}) } }
         @{ Failure = 'explicit error with rows'; ExpectedError = '*returned an error envelope*'; BadPage = [pscustomobject]@{ entities = @([pscustomobject]@{ alertId = 'misleading' }); error = [pscustomobject]@{ code = 'Synthetic' } } }
+        @{ Failure = 'populated error list'; ExpectedError = '*returned an error envelope*'; BadPage = [pscustomobject]@{ entities = @(); errors = @([pscustomobject]@{ code = 'Synthetic' }) } }
+        @{ Failure = 'rejected offset in a successful HTTP envelope'; ExpectedError = '*returned an error envelope*'; BadPage = [pscustomobject]@{ entities = @(); success = $false; errorCode = 'OffsetRefused' } }
     ) {
-        $script:pages[1] = [pscustomobject]@{ entities = @([pscustomobject]@{ alertId = 'first' }) }
+        $script:pages[1] = [pscustomobject]@{ entities = @([pscustomobject]@{ alertId = 'first' }); nextPageParameters = 'advertised' }
         $script:pages[2] = $BadPage
 
         $received = [System.Collections.Generic.List[object]]::new()

@@ -163,7 +163,9 @@
                 if ($result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
                     throw 'Invalid alert page. Expected a bounded entities array.'
                 }
-                if ($null -ne $result.error -or $null -ne $result.errors) {
+                $pageErrors = $result.errors
+                if (($result.success -is [bool] -and -not $result.success) -or $null -ne $result.error -or
+                    ($null -ne $pageErrors -and ($pageErrors -isnot [array] -or $pageErrors.Length -gt 0))) {
                     throw 'The service returned an error envelope for the alert page.'
                 }
                 # Check members before PowerShell can treat a singleton falsey row as empty.

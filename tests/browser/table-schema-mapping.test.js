@@ -47,11 +47,18 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             { method: 'GET', url: schemaUrl + '?fixture=1' },
             { method: 'GET', url: schemaUrl + '?' },
             { method: 'GET', url: schemaUrl, postData: { mimeType: 'application/json' } },
-            { method: 'GET', url: schemaUrl.replace('/hunting/', '/mtp/') },
-            { method: 'GET', url: schemaUrl.replace('security.microsoft.com', 'example.test') + '#' + schemaUrl }
+            { method: 'GET', url: schemaUrl.replace('/hunting/', '/mtp/') }
         ]) {
             assert.equal(render(request), `Invoke-XdrRestMethod -Uri "${request.url}" -Method "${request.method}"`);
         }
+
+        receiveBody = null;
+        const beforeOffOrigin = vm.runInContext('capturedRequests.length', context);
+        onRequestFinished({
+            request: { method: 'GET', url: schemaUrl.replace('security.microsoft.com', 'example.test') + '#' + schemaUrl }
+        });
+        assert.equal(receiveBody, null);
+        assert.equal(vm.runInContext('capturedRequests.length', context), beforeOffOrigin);
 
         const background = {
             success: true,

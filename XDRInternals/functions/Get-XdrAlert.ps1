@@ -134,12 +134,12 @@
 
     process {
         $automatic = $PSCmdlet.ParameterSetName -eq 'All' -and $All
-        $currentPage = $PageNumber
         $body = @{
             sortByField                = 'LastEventTime'
             order                      = $Order
             daysAgo                    = $DaysAgo.ToString()
             shouldReturnAlertsLinkedBy = $false
+            pageNumber                 = $PageNumber
             pageSize                   = $PageSize
         }
 
@@ -154,8 +154,7 @@
         }
 
         do {
-            Write-Verbose "Retrieving alert page $currentPage (PageSize: $PageSize)"
-            $body.pageNumber = $currentPage
+            Write-Verbose "Retrieving alert page $($body.pageNumber) (PageSize: $PageSize)"
             $bodyJson = ConvertTo-Json -InputObject $body
 
             try {
@@ -196,12 +195,12 @@
                 if ($consecutivePagesWithoutProgress -ge $maxPagesWithoutProgress) {
                     throw "Alert pagination stopped after $maxPagesWithoutProgress consecutive pages without a new alert ID."
                 }
-                if ($currentPage -eq [int]::MaxValue) {
+                if ($body.pageNumber -eq [int]::MaxValue) {
                     throw 'Alert pagination cannot advance beyond the maximum page number.'
                 }
-                $currentPage++
+                $body.pageNumber++
             } catch {
-                Write-Error -Exception $_.Exception -Message "Failed to retrieve alerts on page $currentPage : $($_.Exception.Message)"
+                Write-Error -Exception $_.Exception -Message "Failed to retrieve alerts on page $($body.pageNumber) : $($_.Exception.Message)"
                 return
             }
         } while ($true)

@@ -174,6 +174,7 @@ Get-XdrTenantContext -Force
 | Set-XdrConnectionSettings                                       | Creates XDR connection settings using authentication cookies. |
 | Set-XdrEndpointAdvancedFeatures                                 | Configures advanced features settings for Microsoft Defender for Endpoint. |
 | Set-XdrEndpointConfigurationCustomCollectionRule                | Updates an existing custom collection rule for Microsoft Defender for Endpoint. |
+| Set-XdrEndpointConfigurationIsolationAllowRule                  | Updates a Defender for Endpoint isolation allow rule. |
 | Set-XdrEndpointDeviceAssetValue                                 | Sets the asset value on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrEndpointDeviceCriticalityLevel                           | Sets the criticality level on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrEndpointDeviceExclusionState                             | Sets the exclusion state on endpoint devices in Microsoft Defender XDR. |

@@ -45,6 +45,11 @@
 Describe 'Kustainer response contracts' {
     It 'rejects malformed or unconfirmed query frames before publishing any rows' -ForEach @(
         @{ Variant = 'missing completion' }
+        @{ Variant = 'null frame' }
+        @{ Variant = 'explicit error' }
+        @{ Variant = 'duplicate header' }
+        @{ Variant = 'array frame type' }
+        @{ Variant = 'array table kind' }
         @{ Variant = 'failed completion' }
         @{ Variant = 'cancelled completion' }
         @{ Variant = 'duplicate completion' }
@@ -59,6 +64,11 @@ Describe 'Kustainer response contracts' {
             $frames = @($header, $result, $end)
             switch ($Case) {
                 'missing completion' { $frames = @($header, $result) }
+                'null frame' { $frames = @($header, $result, $null, $end) }
+                'explicit error' { $result.error = @{ Code = 'Synthetic' } }
+                'duplicate header' { $frames = @($header, $header, $result, $end) }
+                'array frame type' { $result.FrameType = @('DataTable') }
+                'array table kind' { $result.TableKind = @('PrimaryResult') }
                 'failed completion' { $end.HasErrors = $true }
                 'cancelled completion' { $end.Cancelled = $true }
                 'duplicate completion' { $frames = @($header, $result, $end, $end) }
@@ -87,6 +97,7 @@ Describe 'Kustainer response contracts' {
         InModuleScope XDRInternals {
             $result = @{ Columns = @(@{ ColumnName = 'Value' }); Rows = @(,@(1)) }
             { ConvertFrom-XdrKustainerResponse -Response @{ Tables = @($result,$result) } -Management } | Should -Throw
+            { ConvertFrom-XdrKustainerResponse -Response @{ Tables = @($result); error = @{ Code = 'Synthetic' } } -Management } | Should -Throw
         }
     }
 
@@ -147,7 +158,7 @@ Describe 'Kustainer inline export behavior' {
     It 'keeps cloud routing and transform emulator-specific' {
         InModuleScope XDRInternals {
             $hosted = Resolve-XdrAzureDataExplorerTableProfile -Source CloudAppsActivityTimeline -InputEvent @{ timestamp = 1 }
-            $local = Get-XdrKustainerTableProfile -Profile $hosted
+            $local = Get-XdrKustainerTableProfile -ResolvedProfile $hosted
             ($hosted.ColumnMappings | Where-Object Column -eq 'Date').Properties.Path | Should -BeExactly '$.date'
             ($local.ColumnMappings | Where-Object Column -eq 'Date').Properties.Transform | Should -BeExactly 'DateTimeFromUnixMilliseconds'
         }
@@ -159,6 +170,7 @@ Describe 'Kustainer inline receipt validation' {
         @{ Extent = '00000000-0000-0000-0000-000000000000'; Failed = $false; HasRow = $true }
         @{ Extent = '00000000-0000-0000-0000-000000000001'; Failed = $true; HasRow = $true }
         @{ Extent = '00000000-0000-0000-0000-000000000001'; Failed = $false; HasRow = $false }
+        @{ Extent = @('00000000-0000-0000-0000-000000000001'); Failed = $false; HasRow = $true }
     ) {
         $fixture = Join-Path $TestDrive 'single.json'
         [IO.File]::WriteAllText($fixture, '{"fixture":1}')
@@ -201,27 +213,45 @@ Describe 'Kustainer retry and bootstrap safeguards' {
         Should -Invoke Start-Sleep -ModuleName XDRInternals -Exactly -Times 2
     }
 
-    It 'accepts an existing flattened native mapping containing exactly one raw column' {
+    It 'validates native mapping metadata before permitting use (<Variant>)' -ForEach @(
+        @{ Variant = 'valid' }
+        @{ Variant = 'array database' }
+        @{ Variant = 'array table' }
+        @{ Variant = 'wrapped mapping entry' }
+        @{ Variant = 'nonordinal path' }
+        @{ Variant = 'array schema database' }
+    ) {
         Mock Invoke-XdrKustainerManagementCommand {
             if ($Command -like '.show table * schema as json') {
+                $databaseIdentity = 'SyntheticDB'
+                if ($Variant -eq 'array schema database') { $databaseIdentity = @($databaseIdentity) }
                 @{ Tables = @(@{
                     Columns = @(@{ ColumnName = 'TableName' }, @{ ColumnName = 'Schema' }, @{ ColumnName = 'DatabaseName' })
-                    Rows = @(,@('RawEvents', '{"Name":"RawEvents","OrderedColumns":[{"Name":"Event","CslType":"dynamic"}]}', 'SyntheticDB'))
+                    Rows = @(,@('RawEvents', '{"Name":"RawEvents","OrderedColumns":[{"Name":"Event","CslType":"dynamic"}]}', $databaseIdentity))
                 }) }
             }
             elseif ($Command -like '.show table * ingestion json mappings*') {
+                $databaseIdentity = 'SyntheticDB'
+                $tableIdentity = 'RawEvents'
+                $mapping = '[{"column":"Event","path":"$","datatype":"dynamic"}]'
+                switch ($Variant) {
+                    'array database' { $databaseIdentity = @($databaseIdentity) }
+                    'array table' { $tableIdentity = @($tableIdentity) }
+                    'wrapped mapping entry' { $mapping = '[' + $mapping + ']' }
+                    'nonordinal path' { $mapping = $mapping.Replace('$', '$' + [char]0x200B) }
+                }
                 @{ Tables = @(@{
                     Columns = @(@{ ColumnName = 'Name' }, @{ ColumnName = 'Kind' }, @{ ColumnName = 'Mapping' }, @{ ColumnName = 'Database' }, @{ ColumnName = 'Table' })
-                    Rows = @(,@('TestMap', 'Json', '[{"column":"Event","path":"$","datatype":"dynamic"}]', 'SyntheticDB', 'RawEvents'))
+                    Rows = @(,@('TestMap', 'Json', $mapping, $databaseIdentity, $tableIdentity))
                 }) }
             }
             else { throw 'Unexpected management write.' }
         } -ModuleName XDRInternals
-        InModuleScope XDRInternals {
-            { Initialize-XdrKustainerTable -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap } |
-                Should -Not -Throw
+        InModuleScope XDRInternals -Parameters @{ IsValid = $Variant -eq 'valid' } {
+            $initialize = { Initialize-XdrKustainerTable -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap }
+            if ($IsValid) { $initialize | Should -Not -Throw }
+            else { $initialize | Should -Throw }
         }
-        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 2
         Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }
     }
 

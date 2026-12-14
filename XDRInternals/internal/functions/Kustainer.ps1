@@ -74,18 +74,35 @@ function Invoke-XdrKustainerManagementCommand {
     Invoke-XdrKustainerRestRequest -BaseUri $ClusterUri -Path '/v1/rest/mgmt' -Body @{ db = $Database; csl = $Command } -TimeoutSec $TimeoutSec
 }
 
+function Test-XdrKustainerObject {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][object]$Value)
+
+    return $Value -isnot [array] -and ($Value -is [pscustomobject] -or $Value -is [Collections.IDictionary])
+}
+
+function Test-XdrKustainerExplicitError {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([object]$Value)
+
+    $names = if ($Value -is [Collections.IDictionary]) { $Value.psbase.Keys } else { $Value.PSObject.Properties.Name }
+    return @($names | Where-Object { $_ -imatch '\A(?:error|errors|exception)\z' }).Count -gt 0
+}
+
 function ConvertFrom-XdrKustainerTable {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param([Parameter(Mandatory)]$Table)
 
-    if ($Table.Columns -isnot [array] -or $Table.Columns.Length -eq 0 -or $Table.Rows -isnot [array]) {
+    if (-not (Test-XdrKustainerObject $Table) -or $Table.Columns -isnot [array] -or $Table.Columns.Length -eq 0 -or $Table.Rows -isnot [array]) {
         throw 'Kustainer returned a malformed table schema or row collection.'
     }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $names = [Collections.Generic.List[string]]::new()
     foreach ($column in $Table.Columns) {
-        if ($column.ColumnName -isnot [string] -or [string]::IsNullOrWhiteSpace($column.ColumnName) -or -not $seen.Add($column.ColumnName)) {
+        if (-not (Test-XdrKustainerObject $column) -or $column.ColumnName -isnot [string] -or [string]::IsNullOrWhiteSpace($column.ColumnName) -or -not $seen.Add($column.ColumnName)) {
             throw 'Kustainer returned an invalid or ambiguous column name.'
         }
         $names.Add($column.ColumnName)
@@ -105,12 +122,22 @@ function ConvertFrom-XdrKustainerTable {
 
 function Resolve-XdrKustainerManagementResult {
     [CmdletBinding()]
+    [OutputType([hashtable])]
     param([Parameter(Mandatory)]$Response)
 
+    if (-not (Test-XdrKustainerObject $Response) -or (Test-XdrKustainerExplicitError $Response)) {
+        throw 'Kustainer returned an invalid or failed management response.'
+    }
     $tables = $Response.Tables
-    if ($Response -is [array] -or $tables -isnot [array] -or $tables.Length -lt 1) {
+    if ($tables -isnot [array] -or $tables.Length -lt 1) {
         throw 'Kustainer returned an invalid management response.'
     }
+    foreach ($table in $tables) {
+        if (-not (Test-XdrKustainerObject $table) -or (Test-XdrKustainerExplicitError $table)) {
+            throw 'Kustainer returned an invalid or failed management table.'
+        }
+    }
+
     if ($tables.Length -eq 1) {
         return @{ Result = $tables[0]; OtherResults = @() }
     }
@@ -124,7 +151,8 @@ function Resolve-XdrKustainerManagementResult {
     $results = [Collections.Generic.List[object]]::new()
     foreach ($entry in $descriptors) {
         if (($entry.Ordinal -isnot [int] -and $entry.Ordinal -isnot [long]) -or $entry.Ordinal -lt 0 -or
-            $entry.Ordinal -ge ($tables.Length - 1) -or -not $used.Add([int]$entry.Ordinal) -or $entry.Kind -isnot [string]) {
+            $entry.Ordinal -ge ($tables.Length - 1) -or -not $used.Add([int]$entry.Ordinal) -or $entry.Kind -isnot [string] -or
+            $entry.Kind -cnotmatch '\A(?:QueryResult|QueryProperties|QueryStatus)\z') {
             throw 'Kustainer returned an invalid management result descriptor.'
         }
         $table = $tables[$entry.Ordinal]
@@ -134,7 +162,7 @@ function Resolve-XdrKustainerManagementResult {
             'QueryStatus' {
                 foreach ($row in @(ConvertFrom-XdrKustainerTable -Table $table)) {
                     if (($row.StatusCode -isnot [int] -and $row.StatusCode -isnot [long]) -or $row.StatusCode -lt 0 -or
-                        $row.SeverityName -in @('Error', 'Fatal')) {
+                        $row.SeverityName -isnot [string] -or $row.SeverityName -in @('Error', 'Fatal')) {
                         throw 'Kustainer reported a failed or unverified management operation.'
                     }
                 }
@@ -160,22 +188,49 @@ function ConvertFrom-XdrKustainerResponse {
         return
     }
 
-    if ($Response -isnot [array] -or $Response.Length -lt 2 -or $Response[0].FrameType -cne 'DataSetHeader') {
+    if ($Response -isnot [array] -or $Response.Length -lt 2) {
         throw 'Kustainer returned an invalid query data set.'
     }
-    $completions = @($Response | Where-Object { $_.FrameType -ceq 'DataSetCompletion' })
-    if ($completions.Count -ne 1 -or $Response[-1].FrameType -cne 'DataSetCompletion' -or
-        $completions[0].HasErrors -isnot [bool] -or $completions[0].Cancelled -isnot [bool]) {
-        throw 'Kustainer query did not return an unambiguous completion frame.'
+
+    $primary = $null
+    for ($i = 0; $i -lt $Response.Length; $i++) {
+        $frame = $Response[$i]
+        if (-not (Test-XdrKustainerObject $frame) -or (Test-XdrKustainerExplicitError $frame) -or
+            $frame.FrameType -isnot [string]) {
+            throw 'Kustainer returned a malformed or failed query frame.'
+        }
+
+        if ($i -eq 0) {
+            if (-not [string]::Equals($frame.FrameType, 'DataSetHeader', [StringComparison]::Ordinal) -or
+                ($null -ne $frame.IsProgressive -and ($frame.IsProgressive -isnot [bool] -or $frame.IsProgressive))) {
+                throw 'Kustainer returned a missing or unsupported query header.'
+            }
+        }
+        elseif ($i -eq ($Response.Length - 1)) {
+            if (-not [string]::Equals($frame.FrameType, 'DataSetCompletion', [StringComparison]::Ordinal) -or
+                $frame.HasErrors -isnot [bool] -or $frame.Cancelled -isnot [bool]) {
+                throw 'Kustainer query did not return an unambiguous completion frame.'
+            }
+            if ($frame.HasErrors -or $frame.Cancelled -or
+                ($null -ne $frame.OneApiErrors -and ($frame.OneApiErrors -isnot [array] -or $frame.OneApiErrors.Length -gt 0))) {
+                throw 'Kustainer query failed or was cancelled. The response can be inspected with Raw.'
+            }
+        }
+        else {
+            if (-not [string]::Equals($frame.FrameType, 'DataTable', [StringComparison]::Ordinal) -or
+                $frame.TableKind -isnot [string] -or $frame.TableKind -cnotmatch '\A(?:PrimaryResult|QueryProperties|QueryCompletionInformation)\z') {
+                throw 'Kustainer returned an unexpected query frame or table discriminator.'
+            }
+            if ([string]::Equals($frame.TableKind, 'PrimaryResult', [StringComparison]::Ordinal)) {
+                if ($null -ne $primary) { throw 'Kustainer returned multiple PrimaryResult tables. Use Raw to retain all tables.' }
+                $primary = $frame
+            }
+            else { $null = ConvertFrom-XdrKustainerTable -Table $frame }
+        }
     }
-    if ($completions[0].HasErrors -or $completions[0].Cancelled) {
-        throw 'Kustainer query failed or was cancelled. The response can be inspected with Raw.'
-    }
-    $primary = @($Response | Where-Object { $_.FrameType -ceq 'DataTable' -and $_.TableKind -ceq 'PrimaryResult' })
-    if ($primary.Count -ne 1) {
-        throw 'Kustainer expected exactly one PrimaryResult table. Use Raw to retain all tables.'
-    }
-    ConvertFrom-XdrKustainerTable -Table $primary[0]
+    if ($null -eq $primary) { throw 'Kustainer did not return a PrimaryResult table.' }
+    ConvertFrom-XdrKustainerTable -Table $primary
+
 }
 
 function Get-XdrKustainerInlinePrefix {
@@ -206,6 +261,7 @@ function Send-XdrKustainerInlineIngestion {
 
     $response = Invoke-XdrKustainerRestRequest -BaseUri $ClusterUri -Path '/v1/rest/mgmt' -Body $body -TimeoutSec $RequestTimeout
     $result = Resolve-XdrKustainerManagementResult -Response $response
+    if ($result.OtherResults.Count -gt 1) { throw 'Kustainer returned unexpected inline receipt tables.' }
     foreach ($failureTable in $result.OtherResults) {
         if (@(ConvertFrom-XdrKustainerTable -Table $failureTable).Count -gt 0 -or
             $failureTable.Columns.ColumnName -notcontains 'FailureKind') {
@@ -217,6 +273,7 @@ function Send-XdrKustainerInlineIngestion {
     foreach ($entry in $receipts) {
         $extent = [guid]::Empty
         if ($entry.HasErrors -isnot [bool] -or $entry.HasErrors -or
+            ($entry.ExtentId -isnot [string] -and $entry.ExtentId -isnot [guid]) -or
             -not [guid]::TryParse([string]$entry.ExtentId, [ref]$extent) -or $extent -eq [guid]::Empty) {
             throw 'Kustainer returned an unsuccessful or unverified ingestion extent.'
         }
@@ -226,9 +283,9 @@ function Send-XdrKustainerInlineIngestion {
 function Get-XdrKustainerTableProfile {
     [CmdletBinding()]
     [OutputType([hashtable])]
-    param([Parameter(Mandatory)][hashtable]$Profile)
+    param([Parameter(Mandatory)][hashtable]$ResolvedProfile)
 
-    if ($Profile.TableName -ne 'XDRCloudAppsActivityTimeline') { return $Profile }
+    if ($ResolvedProfile.TableName -ne 'XDRCloudAppsActivityTimeline') { return $ResolvedProfile }
 
     $paths = @{
         Date = '$.timestamp'; RecordId = '$.uid'; UserName = '$.user.userName'; User = '$.user.userName'
@@ -237,8 +294,8 @@ function Get-XdrKustainerTableProfile {
         Action = '$.mainInfo.rawOperationName'; IpAddress = '$.device.clientIP'; Ip = '$.rawDataJson.IpAddress'
         Location = '$.location.city'; Country = '$.location.countryCode'
     }
-    $copy = $Profile.Clone()
-    $copy.ColumnMappings = @(foreach ($mapping in $Profile.ColumnMappings) {
+    $copy = $ResolvedProfile.Clone()
+    $copy.ColumnMappings = @(foreach ($mapping in $ResolvedProfile.ColumnMappings) {
         if ($paths.ContainsKey($mapping.Column)) {
             $properties = @{ Path = $paths[$mapping.Column] }
             if ($mapping.Column -eq 'Date') { $properties.Transform = 'DateTimeFromUnixMilliseconds' }
@@ -289,24 +346,28 @@ function Initialize-XdrKustainerTable {
         $creation = Invoke-XdrKustainerManagementCommand @connection -Command ".create table $TableName ($spec)"
         $schemaRow = Get-XdrKustainerMetadataRow -Response $creation -RequiredColumns @('TableName', 'Schema', 'DatabaseName')
     }
-    if ($null -eq $schemaRow -or $schemaRow.TableName -cne $TableName -or $schemaRow.DatabaseName -cne $Database -or
+    if ($null -eq $schemaRow -or $schemaRow.TableName -isnot [string] -or $schemaRow.DatabaseName -isnot [string] -or
+        -not [string]::Equals($schemaRow.TableName, $TableName, [StringComparison]::Ordinal) -or
+        -not [string]::Equals($schemaRow.DatabaseName, $Database, [StringComparison]::Ordinal) -or
         $schemaRow.Schema -isnot [string] -or [string]::IsNullOrWhiteSpace($schemaRow.Schema)) {
         throw 'Kustainer returned invalid metadata for the requested table.'
     }
 
     $schema = ConvertFrom-Json -InputObject $schemaRow.Schema -ErrorAction Stop
-    if ($schema.Name -cne $TableName -or $schema.OrderedColumns -isnot [array] -or $schema.OrderedColumns.Length -eq 0) {
+    if (-not (Test-XdrKustainerObject $schema) -or $schema.Name -isnot [string] -or
+        -not [string]::Equals($schema.Name, $TableName, [StringComparison]::Ordinal) -or
+        $schema.OrderedColumns -isnot [array] -or $schema.OrderedColumns.Length -eq 0) {
         throw 'Kustainer returned an invalid table schema.'
     }
     $columns = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($column in $schema.OrderedColumns) {
-        if ($column.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($column.Name) -or $column.CslType -isnot [string] -or
+        if (-not (Test-XdrKustainerObject $column) -or $column.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($column.Name) -or $column.CslType -isnot [string] -or
             [string]::IsNullOrWhiteSpace($column.CslType) -or -not $columns.TryAdd($column.Name, $column.CslType)) {
             throw 'Kustainer returned a malformed or duplicate schema column.'
         }
     }
     foreach ($column in $desired) {
-        if (-not $columns.ContainsKey($column.Name) -or $columns[$column.Name] -ine $column.Type) {
+        if (-not $columns.ContainsKey($column.Name) -or -not [string]::Equals($columns[$column.Name], $column.Type, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Kustainer table '$TableName' has a missing or incompatible '$($column.Name)' column."
         }
     }
@@ -325,8 +386,12 @@ function Initialize-XdrKustainerTable {
         $creation = Invoke-XdrKustainerManagementCommand @connection -Command ".create table $TableName ingestion json mapping '$MappingName' '$json'"
         $mappingRow = Get-XdrKustainerMetadataRow -Response $creation -RequiredColumns @('Name', 'Kind', 'Mapping', 'Database', 'Table')
     }
-    if ($null -eq $mappingRow -or $mappingRow.Name -cne $MappingName -or $mappingRow.Kind -ine 'Json' -or
-        $mappingRow.Database -cne $Database -or $mappingRow.Table -cne $TableName -or
+    if ($null -eq $mappingRow -or $mappingRow.Name -isnot [string] -or $mappingRow.Kind -isnot [string] -or
+        $mappingRow.Database -isnot [string] -or $mappingRow.Table -isnot [string] -or
+        -not [string]::Equals($mappingRow.Name, $MappingName, [StringComparison]::Ordinal) -or
+        -not [string]::Equals($mappingRow.Kind, 'Json', [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($mappingRow.Database, $Database, [StringComparison]::Ordinal) -or
+        -not [string]::Equals($mappingRow.Table, $TableName, [StringComparison]::Ordinal) -or
         $mappingRow.Mapping -isnot [string] -or [string]::IsNullOrWhiteSpace($mappingRow.Mapping)) {
         throw 'Kustainer returned invalid metadata for the requested ingestion mapping.'
     }
@@ -335,9 +400,15 @@ function Initialize-XdrKustainerTable {
     if ($entries -isnot [array] -or $entries.Length -eq 0) { throw 'Kustainer returned an invalid JSON ingestion mapping.' }
     $actual = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($entry in $entries) {
-        $properties = if ($entry.Properties -is [pscustomobject]) { $entry.Properties } elseif ($null -eq $entry.Properties) { $entry }
-        if ($entry.Column -isnot [string] -or -not $columns.ContainsKey($entry.Column) -or $null -eq $properties -or
-            ((($properties.Path -isnot [string]) -or [string]::IsNullOrWhiteSpace($properties.Path)) -and $null -eq $properties.ConstValue) -or
+        if (-not (Test-XdrKustainerObject $entry)) { throw 'Kustainer returned a malformed ingestion mapping entry.' }
+        $properties = if ($null -eq $entry.Properties) { $entry } else { $entry.Properties }
+        if ($entry.Column -isnot [string] -or -not $columns.ContainsKey($entry.Column) -or
+            -not (Test-XdrKustainerObject $properties) -or
+            ($null -ne $properties.Path -and ($properties.Path -isnot [string] -or [string]::IsNullOrWhiteSpace($properties.Path))) -or
+            ($null -ne $properties.Transform -and $properties.Transform -isnot [string]) -or
+            ($null -eq $properties.Path -and $null -eq $properties.ConstValue) -or
+            ($properties.ConstValue -is [Collections.IEnumerable] -and $properties.ConstValue -isnot [string]) -or
+            (Test-XdrKustainerObject $properties.ConstValue) -or
             -not $actual.TryAdd($entry.Column, $properties)) {
             throw 'Kustainer returned a malformed or duplicate ingestion mapping entry.'
         }
@@ -346,8 +417,11 @@ function Initialize-XdrKustainerTable {
     if ($actual.Count -ne $mapping.Count) { throw 'The existing Kustainer ingestion mapping differs from the expected mapping.' }
     foreach ($entry in $mapping) {
         $properties = $actual[$entry.Column]
-        if ($null -eq $properties -or $properties.Path -cne $entry.Properties.Path -or
-            [string]$properties.Transform -cne [string]$entry.Properties.Transform -or $null -ne $properties.ConstValue) {
+        if ($null -eq $properties -or $properties.Path -isnot [string] -or
+            -not [string]::Equals($properties.Path, $entry.Properties.Path, [StringComparison]::Ordinal) -or
+            (($null -eq $properties.Transform) -ne ($null -eq $entry.Properties.Transform)) -or
+            -not [string]::Equals($properties.Transform, $entry.Properties.Transform, [StringComparison]::Ordinal) -or
+            $null -ne $properties.ConstValue) {
             throw 'The existing Kustainer ingestion mapping differs from the expected mapping.'
         }
     }

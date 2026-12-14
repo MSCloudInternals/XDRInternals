@@ -251,7 +251,7 @@
             else {
                 $targetTableName = $resolvedProfile.TableName
                 $targetMappingName = "$($resolvedProfile.TableName)_EventMapping"
-                $targetProfile = Get-XdrKustainerTableProfile -Profile $resolvedProfile
+                $targetProfile = Get-XdrKustainerTableProfile -ResolvedProfile $resolvedProfile
             }
         }
         else {

@@ -62,6 +62,8 @@
 
     # Functions to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no functions to export.
     FunctionsToExport = @(
+        "Add-XdrIdentityDetectionExclusion",
+        "Add-XdrIdentityGlobalExclusion",
         "Connect-XdrByBrowser",
         "Connect-XdrByCredential",
         "Connect-XdrByEstsCookie",
@@ -134,7 +136,9 @@
         "Get-XdrIdentityAlertThreshold",
         "Get-XdrIdentityConfigurationDirectoryServiceAccount",
         "Get-XdrIdentityConfigurationRemediationActionAccount",
+        "Get-XdrIdentityDetectionExclusion",
         "Get-XdrIdentityDomainControllerCoverage",
+        "Get-XdrIdentityGlobalExclusion",
         "Get-XdrIdentityIdentity",
         "Get-XdrIdentityOnboardingStatus",
         "Get-XdrIdentityServiceAccount",
@@ -184,6 +188,8 @@
         "Remove-XdrConfigurationCriticalAssetManagementClassification",
         "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
         "Remove-XdrIdentityConfigurationRemediationActionAccount",
+        "Remove-XdrIdentityDetectionExclusion",
+        "Remove-XdrIdentityGlobalExclusion",
         "Set-XdrAdvancedHuntingFunction",
         "Set-XdrAzureDataExplorerConnection",
         "Set-XdrCloudAppsDiscoveredApp",

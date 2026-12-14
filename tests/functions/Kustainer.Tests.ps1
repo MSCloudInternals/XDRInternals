@@ -1,0 +1,215 @@
+﻿Describe 'Kustainer loopback and configuration' {
+    BeforeEach {
+        InModuleScope XDRInternals { $script:KustainerConnection = $null }
+        Mock Invoke-XdrKustainerManagementCommand {
+            @{ Tables = @(@{ Columns = @(@{ ColumnName = 'TableName' }); Rows = @() }) }
+        } -ModuleName XDRInternals
+    }
+
+    It 'stores the verified loopback connection after a normal show tables request' {
+        Set-XdrKustainer -ClusterUri 'http://127.0.0.1:8080' -Database 'SyntheticDB' -Confirm:$false
+        InModuleScope XDRInternals { (Get-XdrKustainerConnection).Database | Should -BeExactly 'SyntheticDB' }
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Command -eq '.show tables' }
+    }
+
+    It 'stops before connecting under WhatIf' {
+        Set-XdrKustainer -ClusterUri 'http://localhost:8080' -Database 'SyntheticDB' -WhatIf
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects endpoint <Endpoint> before any remote call' -ForEach @(
+        @{ Endpoint = 'https://kustainer.example.test/' }
+        @{ Endpoint = 'http://localhost.example.test:8080/' }
+        @{ Endpoint = 'http://127.0.0.2:8080/' }
+        @{ Endpoint = 'http://someone@localhost:8080/' }
+        @{ Endpoint = 'http://localhost:8080/a/..' }
+        @{ Endpoint = 'https://localhost:8080/?x=1' }
+        @{ Endpoint = 'https://localhost:8080/#x' }
+        @{ Endpoint = 'ftp://localhost:8080/' }
+    ) {
+        { Set-XdrKustainer -ClusterUri $Endpoint -Database 'SyntheticDB' -Confirm:$false } | Should -Throw '*loopback*'
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'sends no portal token, ambient proxy or redirect to the selected origin' {
+        Mock Invoke-RestMethod { @{ Tables = @() } } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $null = Invoke-XdrKustainerRestRequest -BaseUri 'https://[::1]:8443' -Path '/v1/rest/mgmt' -Body @{ db = 'SyntheticDB'; csl = '.show tables' }
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $NoProxy -and $MaximumRedirection -eq 0 -and -not $Headers.ContainsKey('Authorization')
+        }
+    }
+}
+
+Describe 'Kustainer response contracts' {
+    It 'rejects malformed or unconfirmed query frames before publishing any rows' -ForEach @(
+        @{ Variant = 'missing completion' }
+        @{ Variant = 'failed completion' }
+        @{ Variant = 'cancelled completion' }
+        @{ Variant = 'duplicate completion' }
+        @{ Variant = 'multiple results' }
+        @{ Variant = 'ragged row' }
+        @{ Variant = 'case-distinct columns' }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ Case = $Variant } {
+            $header = @{ FrameType = 'DataSetHeader' }
+            $result = @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(@{ ColumnName = 'Value' }); Rows = @(,@(1)) }
+            $end = @{ FrameType = 'DataSetCompletion'; HasErrors = $false; Cancelled = $false }
+            $frames = @($header, $result, $end)
+            switch ($Case) {
+                'missing completion' { $frames = @($header, $result) }
+                'failed completion' { $end.HasErrors = $true }
+                'cancelled completion' { $end.Cancelled = $true }
+                'duplicate completion' { $frames = @($header, $result, $end, $end) }
+                'multiple results' { $frames = @($header, $result, $result, $end) }
+                'ragged row' { $result.Rows = @(,@(1, 2)) }
+                'case-distinct columns' { $result.Columns = @(@{ ColumnName = 'A' }, @{ ColumnName = 'a' }); $result.Rows = @(,@(1, 2)) }
+            }
+            $seen = [Collections.Generic.List[object]]::new()
+            { ConvertFrom-XdrKustainerResponse -Response $frames | ForEach-Object { $seen.Add($_) } } | Should -Throw
+            $seen.Count | Should -Be 0
+        }
+    }
+
+    It 'returns the one completed PrimaryResult table as rows' {
+        InModuleScope XDRInternals {
+            $response = @(
+                @{ FrameType = 'DataSetHeader' }
+                @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(@{ ColumnName = 'Value' }); Rows = @(,@(17)) }
+                @{ FrameType = 'DataSetCompletion'; HasErrors = $false; Cancelled = $false }
+            )
+            (ConvertFrom-XdrKustainerResponse -Response $response).Value | Should -Be 17
+        }
+    }
+
+    It 'rejects management responses without a validated single result' {
+        InModuleScope XDRInternals {
+            $result = @{ Columns = @(@{ ColumnName = 'Value' }); Rows = @(,@(1)) }
+            { ConvertFrom-XdrKustainerResponse -Response @{ Tables = @($result,$result) } -Management } | Should -Throw
+        }
+    }
+
+    It 'counts genuine zero rows as absence only with the expected metadata schema' {
+        InModuleScope XDRInternals {
+            $valid = @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Name' }, @{ ColumnName = 'Mapping' }); Rows = @() }) }
+            $bad = @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Other' }); Rows = @() }) }
+            Get-XdrKustainerMetadataRow -Response $valid -RequiredColumns @('Name','Mapping') | Should -BeNullOrEmpty
+            { Get-XdrKustainerMetadataRow -Response $bad -RequiredColumns @('Name','Mapping') } | Should -Throw '*required column*'
+        }
+    }
+}
+
+Describe 'Kustainer inline export behavior' {
+    BeforeEach {
+        Mock Initialize-XdrKustainerTable {} -ModuleName XDRInternals
+        Mock Send-XdrKustainerInlineIngestion {} -ModuleName XDRInternals
+        $script:target = @{ ClusterUri = 'http://localhost:8080'; Database = 'SyntheticDB'; TempPath = $TestDrive; MaxBatchSizeMB = .0625 }
+    }
+
+    It 'routes each device and identity fixture into its own typed table and unmatched records to RawEvents' {
+        $params = $script:target
+        [pscustomobject]@{ ActionType = 'ProcessCreated'; FileName = 'fixture' } |
+            Export-XdrKustainer @params -Source DeviceTimeline -TableName RawEvents
+        @([pscustomobject]@{ SourceTable = 'SignInEvents'; EventId = 'fixture' },
+            [pscustomobject]@{ SourceTable = 'SyntheticUnmapped' }) |
+            Export-XdrKustainer @params -Source IdentityTimeline -TableName RawEvents
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'XDRDeviceTimelineProcessEvents' }
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'XDRIdentityTimelineSignInEvents' }
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'RawEvents' }
+    }
+
+    It 'splits on encoded body bytes before the combined records can exceed the limit' {
+        $params = $script:target
+        @([pscustomobject]@{ Text = '"' * 12000 }, [pscustomobject]@{ Text = '\' * 12000 }) |
+            Export-XdrKustainer @params -TableName RawEvents
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $MaxRequestBytes -eq 65536 }
+    }
+
+    It 'rejects an oversized or serializer-truncated single record before table mutation' {
+        $params = $script:target
+        { [pscustomobject]@{ Text = '"' * 40000 } | Export-XdrKustainer @params -TableName RawEvents } | Should -Throw '*serialized request*'
+        $deep = @{ Leaf = 1 }
+        for ($i = 0; $i -lt 105; $i++) { $deep = @{ Nested = $deep } }
+        { $deep | Export-XdrKustainer @params -TableName RawEvents } | Should -Throw
+        Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'stops after a possibly committed batch and reports earlier confirmation' {
+        $params = $script:target
+        Mock Send-XdrKustainerInlineIngestion { throw 'Synthetic ambiguous failure.' } -ModuleName XDRInternals -ParameterFilter { $FilePath -like '*000001.json' }
+        { 1..4 | ForEach-Object { [pscustomobject]@{ Text = 'x' * 40000 } } | Export-XdrKustainer @params -TableName RawEvents } |
+            Should -Throw "*confirmed 1 earlier records*batch of 1 records*"
+        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'keeps cloud routing and transform emulator-specific' {
+        InModuleScope XDRInternals {
+            $hosted = Resolve-XdrAzureDataExplorerTableProfile -Source CloudAppsActivityTimeline -InputEvent @{ timestamp = 1 }
+            $local = Get-XdrKustainerTableProfile -Profile $hosted
+            ($hosted.ColumnMappings | Where-Object Column -eq 'Date').Properties.Path | Should -BeExactly '$.date'
+            ($local.ColumnMappings | Where-Object Column -eq 'Date').Properties.Transform | Should -BeExactly 'DateTimeFromUnixMilliseconds'
+        }
+    }
+}
+
+Describe 'Kustainer inline receipt validation' {
+    It 'rejects an unsuccessful or missing extent without a replay' -ForEach @(
+        @{ Extent = '00000000-0000-0000-0000-000000000000'; Failed = $false; HasRow = $true }
+        @{ Extent = '00000000-0000-0000-0000-000000000001'; Failed = $true; HasRow = $true }
+        @{ Extent = '00000000-0000-0000-0000-000000000001'; Failed = $false; HasRow = $false }
+    ) {
+        $fixture = Join-Path $TestDrive 'single.json'
+        [IO.File]::WriteAllText($fixture, '{"fixture":1}')
+        Mock Invoke-XdrKustainerRestRequest {
+            $dataRows = if ($HasRow) { ,@(@($Extent, $Failed)) } else { ,@() }
+            @{ Tables = @(@{ Columns = @(@{ ColumnName = 'ExtentId' }, @{ ColumnName = 'HasErrors' }); Rows = $dataRows }) }
+        } -ModuleName XDRInternals
+        InModuleScope XDRInternals -Parameters @{ FixturePath = $fixture } {
+            { Send-XdrKustainerInlineIngestion -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap -FilePath $FixturePath -MaxRequestBytes 65536 } |
+                Should -Throw
+        }
+        Should -Invoke Invoke-XdrKustainerRestRequest -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'does not start a request once final JSON body size exceeds the wire ceiling' {
+        $fixture = Join-Path $TestDrive 'large.json'
+        [IO.File]::WriteAllText($fixture, '"' * 40000)
+        Mock Invoke-XdrKustainerRestRequest {} -ModuleName XDRInternals
+        InModuleScope XDRInternals -Parameters @{ FixturePath = $fixture } {
+            { Send-XdrKustainerInlineIngestion -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap -FilePath $FixturePath -MaxRequestBytes 65536 } |
+                Should -Throw '*byte limit*'
+        }
+        Should -Invoke Invoke-XdrKustainerRestRequest -ModuleName XDRInternals -Exactly -Times 0
+    }
+}
+
+Describe 'Kustainer retry and bootstrap safeguards' {
+    It 'retries a transient read but never retries a management request' {
+        Mock Start-Sleep {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::ServiceUnavailable)
+            throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Synthetic rate pressure.', $response)
+        } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Invoke-XdrKustainerRestRequest -BaseUri 'http://localhost:8080' -Path '/v2/rest/query' -Body '{}' -RetryCount 3 } | Should -Throw
+            { Invoke-XdrKustainerRestRequest -BaseUri 'http://localhost:8080' -Path '/v1/rest/mgmt' -Body '{}' -RetryCount 3 } | Should -Throw
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3 -ParameterFilter { $Uri.AbsolutePath -eq '/v2/rest/query' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Uri.AbsolutePath -eq '/v1/rest/mgmt' }
+        Should -Invoke Start-Sleep -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'does not treat empty malformed schema metadata as permission to create a table' {
+        Mock Invoke-XdrKustainerManagementCommand {
+            @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Unrelated' }); Rows = @() }) }
+        } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Initialize-XdrKustainerTable -ClusterUri 'http://localhost:8080' -Database SyntheticDB -TableName RawEvents -MappingName TestMap } |
+                Should -Throw '*required column*'
+        }
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrKustainerManagementCommand -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Command -like '.create*' }
+    }
+}

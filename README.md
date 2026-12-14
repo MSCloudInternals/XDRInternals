@@ -42,6 +42,8 @@ Get-XdrTenantContext -Force
 
 See the [Defender portal reporting guide](docs/reporting.md) for report discovery, execution, and scope.
 
+See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer, the local Kusto emulator, and Microsoft Sentinel.
+
 ## Available Cmdlets
 
 | Cmdlet | Description |
@@ -61,6 +63,7 @@ See the [Defender portal reporting guide](docs/reporting.md) for report discover
 | Export-XdrAzureDataExplorer                                     | Exports pipeline data to Azure Data Explorer using queued ingestion. |
 | Export-XdrCloudAppsActivityTimeline                             | Exports Microsoft Defender for Cloud Apps activity timeline data to NDJSON. |
 | Export-XdrIdentityUserTimeline                                  | Exports a Microsoft Defender for Identity user timeline to NDJSON. |
+| Export-XdrKustainer                                             | Exports pipeline data to a local Kusto emulator (Kustainer). |
 | Export-XdrToSentinel                                            | Exports XDR data to a Microsoft Sentinel (Log Analytics) custom table. |
 | Get-XdrActionsCenterHistory                                     | Retrieves historical actions from the Microsoft Defender XDR Action Center. |
 | Get-XdrActionsCenterPending                                     | Retrieves pending actions from the Microsoft Defender XDR Action Center. |
@@ -160,6 +163,7 @@ See the [Defender portal reporting guide](docs/reporting.md) for report discover
 | Invoke-XdrEndpointDeviceLiveResponseCommand                     | Sends a command to an active Live Response session in Microsoft Defender XDR. |
 | Invoke-XdrEndpointDevicePolicySync                              | Forces a policy sync on an endpoint device in Microsoft Defender XDR. |
 | Invoke-XdrHuntingQueryValidation                                | Validates an Advanced Hunting query for custom detection rules in Microsoft Defender XDR. |
+| Invoke-XdrKustainerQuery                                        | Executes a KQL query or management command against Kustainer. |
 | Invoke-XdrMtoAdvancedHunting                                    | Executes an Advanced Hunting query across multiple tenants in MTO (Multi-Tenant Organization). |
 | Invoke-XdrRestMethod                                            | Invokes a REST API call to Microsoft Defender XDR with authenticated session. |
 | Invoke-XdrXspmHuntingQuery                                      | Executes a hunting query against the Microsoft Defender XDR XSPM attack surface API. |
@@ -192,6 +196,7 @@ See the [Defender portal reporting guide](docs/reporting.md) for report discover
 | Set-XdrEndpointDeviceRbacGroup                                  | Updates Defender for Endpoint device groups. |
 | Set-XdrEndpointDeviceTag                                        | Sets, adds, or removes user-defined tags on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrIdentityConfigurationRemediationActionAccount            | Configures the remediation action account type for Microsoft Defender for Identity. |
+| Set-XdrKustainer                                                | Configures the local Kusto emulator connection used by Export-XdrKustainer. |
 | Set-XdrSentinelConnection                                       | Configures the Sentinel (Log Analytics) workspace connection for data export. |
 | Stop-XdrEndpointDeviceAction                                    | Cancels a pending device action in Microsoft Defender XDR. |
 | Update-XdrConnectionSettings                                    | Updates XDR connection session cookies and authentication tokens. |

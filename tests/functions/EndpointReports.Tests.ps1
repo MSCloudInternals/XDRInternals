@@ -333,6 +333,55 @@ Describe 'Shared report request handling' -Tag 'Functions', 'Reports' {
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'returns only a full-sized ASR first page and clears an unsupported relative marker without caching' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = 202; value = @(1..200); '@odata.nextLink' = 'relative-marker' } } -ModuleName XDRInternals
+        Mock Write-Warning {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $result = Invoke-XdrReportRequest -Uri 'https://security.microsoft.com/apiproxy/mdepasrdetections/m365/reporting/asrinsights/AsrDetections?$top=200'
+            $result.value.Count | Should -Be 200
+            $result.'@odata.count' | Should -Be 202
+            $result.'@odata.nextLink' | Should -BeNullOrEmpty
+        }
+        Should -Invoke Write-Warning -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Message -notmatch 'relative-marker' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'hard-stops ASR All on an unsupported relative marker without another dispatch or cache' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = 202; value = @(1..200); '@odata.nextLink' = 'relative-marker' } } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Invoke-XdrReportRequest -Uri 'https://security.microsoft.com/apiproxy/mdepasrdetections/m365/reporting/asrinsights/AsrDetections?$top=200' -All } |
+                Should -Throw '*unsafe continuation link*'
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'does not use the ASR first-page exception for <Case>' -ForEach @(
+        @{ Case = 'a short page'; Rows = 199; Total = 202; Link = 'relative-marker' }
+        @{ Case = 'an inconsistent total'; Rows = 200; Total = 199; Link = 'relative-marker' }
+        @{ Case = 'a malformed count'; Rows = 200; Total = '202'; Link = 'relative-marker' }
+        @{ Case = 'a different absolute route'; Rows = 200; Total = 202; Link = '/apiproxy/other/action' }
+        @{ Case = 'an absolute alternate origin'; Rows = 200; Total = 202; Link = 'https://example.test/report' }
+        @{ Case = 'a relative alternate route with a query'; Rows = 200; Total = 202; Link = 'relative-marker?offset=200' }
+    ) {
+        Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = $Total; value = @(1..$Rows); '@odata.nextLink' = $Link } } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Invoke-XdrReportRequest -Uri 'https://security.microsoft.com/apiproxy/mdepasrdetections/m365/reporting/asrinsights/AsrDetections?$top=200' } | Should -Throw
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects the same relative marker on every other report path' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = 202; value = @(1..200); '@odata.nextLink' = 'relative-marker' } } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            { Invoke-XdrReportRequest -Uri 'https://security.microsoft.com/apiproxy/report/data?$top=200' } | Should -Throw '*unsafe continuation link*'
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'rejects the ASR terminal sentinel when the count says more rows remain' {
         Mock Invoke-RestMethod { [pscustomobject]@{ '@odata.count' = 2; value = @('first'); '@odata.nextLink' = '' } } -ModuleName XDRInternals
         InModuleScope XDRInternals {
@@ -407,6 +456,57 @@ Describe 'Shared report request handling' -Tag 'Functions', 'Reports' {
             $response.currentPage.Count | Should -Be 0
         }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'preserves a real HTTP-deserialized Firewall array with an extended PowerShell wrapper' {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $job = $null
+        try {
+            $loopback = 'http://127.0.0.1:' + $listener.LocalEndpoint.Port
+            $job = Start-ThreadJob -ArgumentList $listener -ScriptBlock {
+                param($server)
+                $client = $server.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+                try {
+                    $client.ReceiveTimeout = 4000
+                    $stream = $client.GetStream()
+                    $reader = [IO.StreamReader]::new($stream)
+                    do { $line = $reader.ReadLine() } while ($line)
+                    $json = '[{"eventDate":"2026-12-01","totalBlocks":5},{"eventDate":"2026-12-02","totalBlocks":1}]'
+                    $header = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($json.Length)`r`nConnection: close`r`n`r`n"
+                    $packet = [Text.Encoding]::ASCII.GetBytes($header + $json)
+                    $stream.Write($packet, 0, $packet.Length)
+                } finally {
+                    $client.Dispose()
+                }
+            }
+            $unmocked = [powershell]::Create()
+            try {
+                $null = $unmocked.AddScript({ param($address) ,(Invoke-RestMethod -Uri $address -TimeoutSec 8) }).AddArgument($loopback)
+                $wireOutput = $unmocked.Invoke()
+                if ($unmocked.HadErrors -or $wireOutput.Count -ne 1) { throw 'The neutral loopback response was not read as one array.' }
+                $wireArray = $wireOutput[0]
+            } finally {
+                $unmocked.Dispose()
+            }
+            InModuleScope XDRInternals -Parameters @{ WireArray = $wireArray } {
+                $script:neutralFirewallResponse = [psobject]::AsPSObject($WireArray)
+                try {
+                    ($script:neutralFirewallResponse -is [array]) | Should -BeTrue
+                    ($script:neutralFirewallResponse -is [pscustomobject]) | Should -BeTrue
+                    Mock Invoke-RestMethod { ,$script:neutralFirewallResponse }
+                    $response = Invoke-XdrReportRequest -Uri 'https://security.microsoft.com/apiproxy/mdepfirewall/m365/firewallservice/firewallInbound/blockSummary'
+                    ($response -is [array]) | Should -BeTrue
+                    $response.Count | Should -Be 2
+                } finally {
+                    Remove-Variable neutralFirewallResponse -Scope Script -ErrorAction SilentlyContinue
+                }
+            }
+            $null = Receive-Job -Job $job -Wait -ErrorAction Stop
+        } finally {
+            $listener.Stop()
+            if ($job) { Remove-Job -Job $job -Force }
+        }
     }
 
     It 'preserves a plain native firewall JSON array with no pagination metadata' {

@@ -28,7 +28,8 @@
 
     .OUTPUTS
         Object
-        Returns each report envelope or top-level array.
+        Returns each report envelope or top-level array. An ASR first page may
+        have its unsupported continuation marker cleared and is then uncached.
     #>
     [CmdletBinding()]
     [OutputType([object], [array])]
@@ -117,6 +118,8 @@
     $observedRows = 0L
     $firstPageHasCount = $false
     $initialOffset = 0L
+    $isAsrDetectionReport = $Method -eq 'Get' -and
+        $Uri.AbsolutePath -ceq '/apiproxy/mdepasrdetections/m365/reporting/asrinsights/AsrDetections'
     $isDeviceControl = $Method -eq 'Get' -and
         $Uri.AbsolutePath -cmatch '^/apiproxy/mdepdevicecontrol/m365/devicecontrolservice/(?:SummaryStatistics|Policies|CookMark|EventDetails|AhQuery)$'
     foreach ($key in $baseQuery.AllKeys) {
@@ -148,7 +151,7 @@
             throw 'The report API returned markup instead of report data.'
         }
 
-        if ($result -is [pscustomobject] -or $result -is [System.Collections.IDictionary]) {
+        if ($result -isnot [array] -and ($result -is [pscustomobject] -or $result -is [System.Collections.IDictionary])) {
             $fields = if ($result -is [System.Collections.IDictionary]) { @($result.psbase.Keys) } else { @($result.PSObject.Properties.Name) }
             foreach ($field in @('error', 'errors', 'errorCode', 'exception')) {
                 if ($field -in $fields -and $null -ne $result.$field) { throw 'The report API returned an error envelope.' }
@@ -158,8 +161,7 @@
                 throw 'The report API returned a failed envelope.'
             }
             $nextLink = $result.'@odata.nextLink'
-            $asrDetectionPath = '/apiproxy/mdepasrdetections/m365/reporting/asrinsights/AsrDetections'
-            if ($Method -eq 'Get' -and $Uri.AbsolutePath -ceq $asrDetectionPath -and
+            if ($isAsrDetectionReport -and
                 $nextLink -is [string] -and $nextLink.Length -eq 0 -and '@odata.count' -in $fields) {
                 $nextLink = $null
             }
@@ -217,8 +219,25 @@
         }
         if ($nextLink) {
             $nextUri = $null
+            $resolved = [uri]::TryCreate([uri]$request.Uri, $nextLink, [ref]$nextUri)
+            $requestedTop = 0
+            # ASR can supply an opaque relative marker in place of a same-path continuation.
+            # Return only the proven first page. The marker is never returned, followed, or cached.
+            if ($isAsrDetectionReport -and -not $All -and $pages.Count -eq 0 -and $initialOffset -eq 0 -and
+                $null -ne $counted -and $counted -gt $observedRows -and $baseKeys.Contains('$top') -and
+                $baseQuery['$top'] -cmatch '\A[1-9][0-9]{0,4}\z' -and
+                [int]::TryParse($baseQuery['$top'], [ref]$requestedTop) -and $requestedTop -le 10000 -and
+                $observedRows -eq [Math]::Min([long]$requestedTop, $counted) -and
+                $nextLink -cmatch '\A[^/\\:?#\p{Cc}][^\\:?#\p{Cc}]{0,4095}\z' -and
+                $resolved -and $nextUri.Scheme -eq 'https' -and $nextUri.Host -ceq $Uri.Host -and
+                $nextUri.Port -eq 443 -and -not $nextUri.UserInfo -and -not $nextUri.Query -and -not $nextUri.Fragment -and
+                -not [string]::Equals($nextUri.AbsolutePath, $Uri.AbsolutePath, [StringComparison]::OrdinalIgnoreCase)) {
+                $result.'@odata.nextLink' = $null
+                Write-Warning 'The ASR detection report returned only the requested first page. The service continuation is unsupported and this page was not cached.'
+                return $result
+            }
             if ($Method -ne 'Get' -or $continuation -eq 'device-control' -or
-                -not [uri]::TryCreate([uri]$request.Uri, $nextLink, [ref]$nextUri) -or
+                -not $resolved -or
                 $nextUri.Scheme -ne 'https' -or $nextUri.Host -ne $Uri.Host -or $nextUri.Port -ne 443 -or
                 -not [string]::Equals($nextUri.AbsolutePath, $Uri.AbsolutePath, [StringComparison]::Ordinal) -or
                 $nextUri.UserInfo -or $nextUri.Fragment) {

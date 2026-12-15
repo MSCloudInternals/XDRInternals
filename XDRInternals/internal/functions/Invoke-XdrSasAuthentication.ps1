@@ -351,7 +351,7 @@ function Invoke-XdrSasProcessAuth {
     }
 
     return [pscustomobject]@{
-        Outcome              = Resolve-XdrAuthenticationResponse -Response $processResponse -Session $Session
+        Outcome              = Resolve-XdrAuthenticationResponse -Response $processResponse -Session $Session -RejectErrors
         ProcessResponse      = $processResponse
         ProcessResponseState = $processResponseState
     }

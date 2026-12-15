@@ -78,4 +78,4 @@ If you want mutating cmdlets to run for real in a lab tenant, enable them delibe
 pwsh .\tests\pester.live.ps1 -LiveConfigurationPath .\tests\live.settings.json -EnableLiveTests -EnableMutationTests -Output Detailed
 ```
 
-When mutation tests are not enabled, cmdlets that support `-WhatIf` are exercised in `WhatIf` mode by default.
+With mutation tests disabled, the runner forces `-WhatIf` for generated and configured scenarios on supporting cmdlets, including Live Response connect and disconnect. It overrides an explicit `WhatIf = false` and skips recognized mutating cmdlets that lack `ShouldProcess` support.

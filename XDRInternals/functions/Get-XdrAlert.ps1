@@ -32,7 +32,9 @@
 
     .PARAMETER All
         Automatically retrieves all pages of alerts for the specified time range.
-        Cannot be used with -PageNumber parameter.
+        Cannot be used with -PageNumber parameter. Automatic results are returned only after paging
+        completes. If the service advertises further pages without showing a new alert ID on 16
+        consecutive pages, the cmdlet reports an error and returns no alerts.
 
     .EXAMPLE
         Get-XdrAlert
@@ -131,101 +133,79 @@
     }
 
     process {
-        if ($PSCmdlet.ParameterSetName -eq 'All' -and $All) {
-            # Automatic pagination mode
-            Write-Verbose "Retrieving all alerts from the last $DaysAgo days with automatic pagination"
-            
+        $automatic = $PSCmdlet.ParameterSetName -eq 'All' -and $All
+        $body = @{
+            sortByField                = 'LastEventTime'
+            order                      = $Order
+            daysAgo                    = [string]$DaysAgo
+            shouldReturnAlertsLinkedBy = $false
+            pageNumber                 = $PageNumber
+            pageSize                   = $PageSize
+        }
+
+        if ($Severity) { $body.severity = $Severity }
+        if ($Status) { $body.status = $Status }
+
+        if ($automatic) {
             $allAlerts = [System.Collections.Generic.List[object]]::new()
-            $currentPage = 1
-            $hasMorePages = $true
+            $seenAlertIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $consecutivePagesWithoutProgress = 0
+            $maxPagesWithoutProgress = 16
+        }
 
-            do {
-                Write-Verbose "Retrieving page $currentPage (PageSize: $PageSize)"
-                
-                $body = @{
-                    sortByField                = "LastEventTime"
-                    order                      = $Order
-                    daysAgo                    = $DaysAgo.ToString()
-                    shouldReturnAlertsLinkedBy = $false
-                    pageNumber                 = $currentPage
-                    pageSize                   = $PageSize
-                }
-
-                # Add optional filters
-                if ($Severity) {
-                    $body.severity = $Severity
-                }
-                if ($Status) {
-                    $body.status = $Status
-                }
-
-                $bodyJson = $body | ConvertTo-Json
-
-                try {
-                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
-                    
-                    if ($result.entities -and $result.entities.Count -gt 0) {
-                        Write-Verbose "Retrieved $($result.entities.Count) alert(s) from page $currentPage"
-                        $allAlerts.AddRange($result.entities)
-                    } else {
-                        Write-Verbose "No more alerts found on page $currentPage"
-                        $hasMorePages = $false
-                    }
-
-                    # Check if there are more pages
-                    if ($result.nextPageParameters -or ($result.entities.Count -eq $PageSize)) {
-                        $currentPage++
-                    } else {
-                        $hasMorePages = $false
-                    }
-                } catch {
-                    Write-Error "Failed to retrieve alerts on page $currentPage : $($_.Exception.Message)"
-                    $hasMorePages = $false
-                }
-            } while ($hasMorePages)
-
-            Write-Verbose "Total alerts retrieved: $($allAlerts.Count)"
-            return $allAlerts.ToArray()
-        } else {
-            # Single page mode
-            Write-Verbose "Retrieving alerts from the last $DaysAgo days (Page: $PageNumber, PageSize: $PageSize, Order: $Order)"
-            
-            $body = @{
-                sortByField                = "LastEventTime"
-                order                      = $Order
-                daysAgo                    = $DaysAgo.ToString()
-                shouldReturnAlertsLinkedBy = $false
-                pageNumber                 = $PageNumber
-                pageSize                   = $PageSize
-            }
-
-            # Add optional filters
-            if ($Severity) {
-                $body.severity = $Severity
-            }
-            if ($Status) {
-                $body.status = $Status
-            }
-
-            $bodyJson = $body | ConvertTo-Json
+        do {
+            Write-Verbose "Retrieving alert page $($body.pageNumber) (PageSize: $PageSize)"
+            $bodyJson = ConvertTo-Json -InputObject $body
 
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
-                
-                if ($result.entities) {
-                    Write-Verbose "Retrieved $($result.entities.Count) of $($result.totalEntities) total alert(s)"
-                    return $result.entities
-                } else {
-                    Write-Verbose "No alerts found"
-                    return @()
+                if ($result -is [array] -or $result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
+                    throw 'Invalid alert page. Expected a bounded entities array.'
                 }
+                $pageErrors = $result.errors
+                if (($result.success -is [bool] -and -not $result.success) -or $null -ne $result.error -or
+                    ($null -ne $pageErrors -and ($pageErrors -isnot [array] -or $pageErrors.Length -gt 0))) {
+                    throw 'The service returned an error envelope for the alert page.'
+                }
+                # Check members before PowerShell can treat a singleton falsey row as empty.
+                foreach ($entity in $result.entities) {
+                    if ($entity -is [array] -or $entity -isnot [pscustomobject]) { throw 'Invalid alert page member.' }
+                }
+
+                $count = $result.entities.Count
+                Write-Verbose "Retrieved $count of $($result.totalEntities) total alert(s)"
+                if (-not $automatic) { return $result.entities }
+
+                $allAlerts.AddRange($result.entities)
+                $marker = $result.nextPageParameters
+                $hasContinuation = $null -ne $marker -and ($marker -isnot [string] -or -not [string]::IsNullOrWhiteSpace($marker))
+                if (-not $hasContinuation -and $count -lt $PageSize) { break }
+
+                # The response marker only indicates that another numeric page may exist.
+                $pageHasNewId = $false
+                foreach ($entity in $result.entities) {
+                    $id = $entity.alertId
+                    if ($id -is [string] -and -not [string]::IsNullOrWhiteSpace($id) -and $seenAlertIds.Add($id)) {
+                        $pageHasNewId = $true
+                    }
+                }
+                if ($pageHasNewId) { $consecutivePagesWithoutProgress = 0 }
+                else { $consecutivePagesWithoutProgress++ }
+
+                if ($consecutivePagesWithoutProgress -ge $maxPagesWithoutProgress) {
+                    throw "Alert pagination stopped after $maxPagesWithoutProgress consecutive pages without a new alert ID."
+                }
+                if ($body.pageNumber -eq [int]::MaxValue) {
+                    throw 'Alert pagination cannot advance beyond the maximum page number.'
+                }
+                $body.pageNumber++
             } catch {
-                Write-Error "Failed to retrieve alerts: $($_.Exception.Message)"
+                Write-Error -Exception $_.Exception -Message "Failed to retrieve alerts on page $($body.pageNumber) : $($_.Exception.Message)"
+                return
             }
-        }
-    }
+        } while ($true)
 
-    end {
-
+        Write-Verbose "Total alerts retrieved: $($allAlerts.Count)"
+        return $allAlerts.ToArray()
     }
 }

@@ -112,8 +112,8 @@
         }
 
         # Convert dates to ISO 8601 format with milliseconds
-        $toDateString = $ToDate.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        $fromDateString = $calculatedFromDate.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        $toDateString = $ToDate.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [cultureinfo]::InvariantCulture)
+        $fromDateString = $calculatedFromDate.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [cultureinfo]::InvariantCulture)
 
         # Build the URI with query parameters
         $queryParams = @(
@@ -131,10 +131,14 @@
 
         Write-Verbose "Retrieving XDR Action Center history (From: $fromDateString, To: $toDateString, Page: $PageIndex, Size: $PageSize)"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers | Select-Object -ExpandProperty Results
-            return $result
+            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            if ($result -isnot [pscustomobject] -or $result.Results -isnot [array]) { throw 'invalid_response' }
+            foreach ($item in $result.Results) {
+                if ($item -isnot [pscustomobject]) { throw 'invalid_response' }
+            }
+            return $result.Results
         } catch {
-            Write-Error "Failed to retrieve Action Center history: $_"
+            Write-Error -Exception $_.Exception -Message "Failed to retrieve Action Center history: $_"
         }
     }
 

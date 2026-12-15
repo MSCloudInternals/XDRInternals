@@ -95,8 +95,8 @@
     }
 
     It 'rejects <Label> continuation without issuing another request' -ForEach @(
-        @{ Label = 'same-origin'; Continuation = '/apiproxy/mtp/CaseManagement/be/cases/incidents/list?cursor=synthetic'; ExpectedError = '*incomplete*' }
-        @{ Label = 'off-origin'; Continuation = 'https://example.invalid/next'; ExpectedError = '*incomplete*' }
+        @{ Label = 'same-origin'; Continuation = '/apiproxy/mtp/CaseManagement/be/cases/incidents/list?cursor=synthetic'; ExpectedError = '*Invalid incident case list continuation*' }
+        @{ Label = 'off-origin'; Continuation = 'https://example.invalid/next'; ExpectedError = '*Invalid incident case list continuation*' }
         @{ Label = 'unverified empty string'; Continuation = ''; ExpectedError = '*Invalid incident case list continuation*' }
         @{ Label = 'malformed object'; Continuation = [pscustomobject]@{ path = 'synthetic' }; ExpectedError = '*Invalid incident case list continuation*' }
     ) {

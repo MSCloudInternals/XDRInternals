@@ -1,7 +1,7 @@
-﻿function Invoke-XdrConfirmedPortalMutation {
+﻿function Invoke-XdrPortalWriteRequest {
     <#
     .SYNOPSIS
-        Sends one confirmed Defender portal mutation and rejects redirects.
+        Sends a single Defender portal write request.
 
     .DESCRIPTION
         Disables redirects and retries for the mutation. Restores the connection's
@@ -23,7 +23,7 @@
         Headers for the authenticated portal request.
 
     .EXAMPLE
-        Invoke-XdrConfirmedPortalMutation -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
+        Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
     #>
     [CmdletBinding()]
     param (

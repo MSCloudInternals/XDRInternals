@@ -8,7 +8,7 @@
                 [pscustomobject]@{ ComputerDnsName = 'synthetic.example.invalid'; OsPlatform = 'Windows'; SenseClientVersion = 'fixture' }
             }
             $script:redirectMutationBody = $null
-            Mock Invoke-XdrConfirmedPortalMutation {
+            Mock Invoke-XdrPortalWriteRequest {
                 $script:redirectMutationBody = $Body
                 [pscustomobject]@{ requestId = 'original' }
             }
@@ -24,7 +24,7 @@
         ) {
             $settings = @{ $setting = $value }
             Set-XdrEndpointAdvancedFeatures @settings -Confirm:$false
-            Should -Invoke Invoke-XdrConfirmedPortalMutation -Exactly -Times 1 -ParameterFilter {
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
                 $Method -eq $verb -and $Uri -like $path
             }
             $payload = $script:redirectMutationBody | ConvertFrom-Json -AsHashtable
@@ -49,7 +49,7 @@
             $result = Invoke-XdrEndpointDeviceAction -DeviceId $deviceId @parameters -Comment 'synthetic' -Confirm:$false
             $result.requestId | Should -Be 'original'
             $result.PSObject.TypeNames[0] | Should -Be 'XdrEndpointDeviceActionResult'
-            Should -Invoke Invoke-XdrConfirmedPortalMutation -Exactly -Times 1 -ParameterFilter {
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
                 $Uri -like '*/requests/create' -and $Method -eq 'Post'
             }
             $payload = $script:redirectMutationBody | ConvertFrom-Json
@@ -59,7 +59,7 @@
         }
 
         It 'retains the existing conflict message for a scan already in progress' {
-            Mock Invoke-XdrConfirmedPortalMutation {
+            Mock Invoke-XdrPortalWriteRequest {
                 $failure = [System.Management.Automation.ErrorRecord]::new(
                     [InvalidOperationException]::new('Conflict'),
                     'SyntheticConflict', 'InvalidOperation', $null
@@ -78,7 +78,7 @@
             @{operation='setting'}
             @{operation='scan'}
         ) {
-            Mock Invoke-XdrConfirmedPortalMutation {
+            Mock Invoke-XdrPortalWriteRequest {
                 throw 'Defender returned HTTP 307. The write outcome is unconfirmed.'
             }
             $errors = @()
@@ -90,13 +90,13 @@
             }
             $output | Should -BeNullOrEmpty
             $errors[-1].Exception.Message | Should -Match 'HTTP 307.*unconfirmed'
-            Should -Invoke Invoke-XdrConfirmedPortalMutation -Exactly -Times 1
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
         }
 
         It 'does not submit an Advanced Features change or device scan under WhatIf' {
             Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -WhatIf
             Invoke-XdrEndpointDeviceAction -DeviceId ('1' * 40) -Scan Quick -WhatIf
-            Should -Invoke Invoke-XdrConfirmedPortalMutation -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
         }
     }
 }
@@ -180,7 +180,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $response = $null
                 $failure = $null
                 try {
-                    $response = Invoke-XdrConfirmedPortalMutation -Uri "$origin/write" -Method $verb -Body '{"fixture":true}' -WebSession $session -Headers $headers
+                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb -Body '{"fixture":true}' -WebSession $session -Headers $headers
                 }
                 catch { $failure = $_ }
 

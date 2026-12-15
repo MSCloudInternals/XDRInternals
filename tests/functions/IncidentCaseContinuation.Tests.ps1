@@ -14,6 +14,18 @@
             if ($script:pages.Count -eq 0) { throw 'Unexpected continuation request' }
             $page = $script:pages.Dequeue()
             if ($page -is [Exception]) { throw $page }
+
+            $status = 200
+            if ($page -is [hashtable]) {
+                $status = $page.StatusCode
+                $page = $page.Response
+                if (-not $SkipHttpErrorCheck) { throw $page.error }
+            }
+            if ($StatusCodeVariable) {
+                # Mirror the HTTP status variable written by the real cmdlet into its caller.
+                $frame = Get-PSCallStack | Where-Object { $_.Command -like 'Get-XdrIncidentCase*' } | Select-Object -First 1
+                $frame.GetFrameVariables()[$StatusCodeVariable].Value = $status
+            }
             $page
         }
     }
@@ -105,6 +117,33 @@
         { Get-XdrIncidentCase -ErrorAction Stop | ForEach-Object { $rows.Add($_) } } | Should -Throw '*100-page limit*'
         $rows.Count | Should -Be 0
         $script:requests.Count | Should -Be 100
+    }
+
+    It 'keeps the continuation out of ErrorVariable on later HTTP <StatusCode>' -ForEach @(
+        @{ StatusCode = 302 }
+        @{ StatusCode = 400 }
+        @{ StatusCode = 500 }
+    ) {
+        $script:pages.Enqueue([pscustomobject]@{ value = @($script:initialCase); nextPageLink = $script:marker })
+        $script:pages.Enqueue(@{
+            StatusCode = $StatusCode
+            Response = [pscustomobject]@{ error = 'Rejected token synthetic-page-two'; nextPageLink = $null }
+        })
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $failure = $null
+        $capturedErrors = @()
+
+        try {
+            Get-XdrIncidentCase -ErrorAction Stop -ErrorVariable capturedErrors | ForEach-Object { $rows.Add($_) }
+        } catch {
+            $failure = $_
+        }
+
+        $failure.Exception.Message | Should -Match "HTTP $StatusCode on page 2"
+        ($capturedErrors | Out-String) | Should -Not -Match 'synthetic-page-two'
+        ($capturedErrors.Exception | Out-String) | Should -Not -Match 'synthetic-page-two'
+        $rows.Count | Should -Be 0
+        $script:requests.Count | Should -Be 2
     }
 
     It 'sanitizes later transport errors and emits no earlier rows' {

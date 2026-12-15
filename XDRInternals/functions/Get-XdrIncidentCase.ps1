@@ -94,7 +94,8 @@
                     $pageNumber++
                     $Uri = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list'
                     $body = ConvertTo-Json -InputObject $requestBody -Compress
-                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
+                    $httpStatus = $null
+                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -SkipHttpErrorCheck -StatusCodeVariable httpStatus -Verbose:$false -Debug:$false -ErrorAction Stop
                 }
             } catch {
                 if ($byId) {
@@ -103,6 +104,15 @@
 
                 # The transport exception may contain the opaque continuation token.
                 throw "The incident case list request failed on page $pageNumber."
+            }
+
+            if (-not $byId) {
+                if ($httpStatus -isnot [int]) {
+                    throw "The incident case list returned no valid HTTP status on page $pageNumber."
+                }
+                if ($httpStatus -lt 200 -or $httpStatus -ge 300) {
+                    throw "The incident case list returned HTTP $httpStatus on page $pageNumber."
+                }
             }
 
             if ($result -is [array] -or $result -isnot [pscustomobject]) {

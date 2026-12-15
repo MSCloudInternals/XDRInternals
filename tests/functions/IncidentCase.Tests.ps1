@@ -12,6 +12,11 @@
         Mock Get-Date -ModuleName XDRInternals { [datetime]::new(2026, 12, 15, 5, 6, 7, 456, [DateTimeKind]::Utc) }
         Mock Update-XdrConnectionSettings -ModuleName XDRInternals {}
         Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($StatusCodeVariable) {
+                # Mirror the HTTP status variable written by the real cmdlet into its caller.
+                $frame = Get-PSCallStack | Where-Object { $_.Command -like 'Get-XdrIncidentCase*' } | Select-Object -First 1
+                $frame.GetFrameVariables()[$StatusCodeVariable].Value = 200
+            }
             if ($script:response -is [array]) { return ,$script:response }
             $script:response
         }

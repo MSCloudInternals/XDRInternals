@@ -104,10 +104,10 @@
 Describe 'Confirmed Defender portal mutation transport' {
     InModuleScope XDRInternals {
         It 'handles original HTTP <status> for <verb> and preserves a redirected read on the same session' -ForEach @(
-            @{ status=302; verb='Post'; originalLimit=-1 }
-            @{ status=307; verb='Patch'; originalLimit=2 }
-            @{ status=200; verb='Post'; originalLimit=-1 }
-            @{ status=409; verb='Post'; originalLimit=2 }
+            @{ status=302; verb='Post'; originalLimit=-1; originalRetries=0 }
+            @{ status=307; verb='Patch'; originalLimit=2; originalRetries=0 }
+            @{ status=200; verb='Post'; originalLimit=-1; originalRetries=0 }
+            @{ status=409; verb='Post'; originalLimit=2; originalRetries=1 }
         ) {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
@@ -116,8 +116,9 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $listener.Start()
                 $origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
                 $serve = {
-                    param($Listener, $Finished, $WriteStatus)
+                    param($Listener, $Finished, $WriteStatus, $ReadRetries)
                     $requests = [System.Collections.Generic.List[object]]::new()
+                    $readCount = 0
                     while (-not $Finished.IsSet) {
                         if (-not $Listener.Pending()) {
                             Start-Sleep -Milliseconds 15
@@ -150,8 +151,12 @@ Describe 'Confirmed Defender portal mutation transport' {
                                 if ($code -eq 409) { $body = '{"error":{"code":"ActiveRequestAlreadyExists","message":"synthetic conflict"}}' }
                             }
                             elseif ($path -eq '/read') {
-                                $code = 302
-                                $location = "Location: /redirected-read`r`n"
+                                $readCount++
+                                if ($ReadRetries -gt 0 -and $readCount -eq 1) { $code = 503 }
+                                else {
+                                    $code = 302
+                                    $location = "Location: /redirected-read`r`n"
+                                }
                             }
                             else { $body = '{"result":"redirected"}' }
 
@@ -163,11 +168,13 @@ Describe 'Confirmed Defender portal mutation transport' {
                     }
                     return $requests.ToArray()
                 }
-                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status)
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status).AddArgument($originalRetries)
                 $pending = $server.BeginInvoke()
 
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
                 $session.MaximumRedirection = $originalLimit
+                $session.MaximumRetryCount = $originalRetries
+                $session.RetryIntervalInSeconds = 1
                 $session.Cookies.Add([Net.Cookie]::new('qualification', 'synthetic-cookie', '/', '127.0.0.1'))
                 $headers = @{ 'X-Qualification' = 'synthetic-header' }
                 $response = $null
@@ -178,6 +185,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                 catch { $failure = $_ }
 
                 $session.MaximumRedirection | Should -Be $originalLimit
+                $session.MaximumRetryCount | Should -Be $originalRetries
                 $read = Invoke-RestMethod -Uri "$origin/read" -WebSession $session -Headers $headers -ErrorAction Stop
                 $finished.Set()
                 $requests = @($server.EndInvoke($pending))
@@ -197,8 +205,10 @@ Describe 'Confirmed Defender portal mutation transport' {
                     $response | Should -BeNullOrEmpty
                 }
                 $read.result | Should -Be 'redirected'
-                $requests.Path -join ',' | Should -Be '/write,/read,/redirected-read'
-                $requests.Method -join ',' | Should -Be "$($verb.ToUpperInvariant()),GET,GET"
+                $readPaths = if ($originalRetries -gt 0) { '/read,/read,/redirected-read' } else { '/read,/redirected-read' }
+                $readMethods = if ($originalRetries -gt 0) { 'GET,GET,GET' } else { 'GET,GET' }
+                $requests.Path -join ',' | Should -Be "/write,$readPaths"
+                $requests.Method -join ',' | Should -Be "$($verb.ToUpperInvariant()),$readMethods"
                 $requests[0].Body | Should -Be '{"fixture":true}'
                 foreach ($request in $requests) {
                     $request.Cookie | Should -Be 'qualification=synthetic-cookie'

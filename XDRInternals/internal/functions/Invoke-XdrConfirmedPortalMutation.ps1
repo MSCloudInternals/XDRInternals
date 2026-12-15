@@ -4,8 +4,8 @@
         Sends one confirmed Defender portal mutation and rejects redirects.
 
     .DESCRIPTION
-        Follows no redirects for the mutation. Restores the connection's redirect
-        limit afterward because PowerShell stores this setting on the web session.
+        Disables redirects and retries for the mutation. Restores the connection's
+        limits afterward because PowerShell stores them on the web session.
 
     .PARAMETER Uri
         The original Defender portal endpoint.
@@ -42,9 +42,15 @@
         [System.Collections.IDictionary]$Headers
     )
 
-    $previousLimit = $WebSession.MaximumRedirection
+    $previousRedirectLimit = $WebSession.MaximumRedirection
+    $previousRetryLimit = $WebSession.MaximumRetryCount
     try {
-        Invoke-RestMethod -Uri $Uri -Method $Method -Body $Body -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -ErrorAction Stop
+        # Passing MaximumRetryCount 0 alone does not override retries already
+        # configured on a WebRequestSession.
+        if ($null -ne $WebSession) {
+            $WebSession.MaximumRetryCount = 0
+        }
+        Invoke-RestMethod -Uri $Uri -Method $Method -Body $Body -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
     }
     catch {
         $status = [int]$_.Exception.Response.StatusCode
@@ -55,7 +61,8 @@
     }
     finally {
         if ($null -ne $WebSession) {
-            $WebSession.MaximumRedirection = $previousLimit
+            $WebSession.MaximumRedirection = $previousRedirectLimit
+            $WebSession.MaximumRetryCount = $previousRetryLimit
         }
     }
 }

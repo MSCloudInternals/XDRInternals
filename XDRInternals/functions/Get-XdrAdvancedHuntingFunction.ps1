@@ -68,7 +68,7 @@
         # If ID is specified, query the specific function directly
         if ($PSBoundParameters.ContainsKey('Id')) {
             Write-Verbose "Retrieving specific function with ID: $Id"
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/$Id"
+            $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/$Id"
             
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers

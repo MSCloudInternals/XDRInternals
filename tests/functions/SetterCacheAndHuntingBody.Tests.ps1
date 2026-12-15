@@ -128,12 +128,12 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             Mock Invoke-RestMethod { throw "Unexpected request to $Uri" }
             Mock Invoke-RestMethod {
                 [pscustomobject]@{ Id = 42; Name = 'SyntheticFunction'; Description = 'New description'; IsShared = $false }
-            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/huntingService/savedFunctions' }
-            Mock Invoke-RestMethod { $stored } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/functions/defender/savedfunctions/42' }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions' }
+            Mock Invoke-RestMethod { $stored } -ParameterFilter { $Method -eq 'Get' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/42' }
             Mock Invoke-RestMethod {
                 $script:updatedPayload = $Body | ConvertFrom-Json -AsHashtable
                 [pscustomobject]@{ Id = 42 }
-            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/huntingService/savedFunctions/42' }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/42' }
         }
 
         AfterEach {
@@ -183,7 +183,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             Mock Invoke-RestMethod {
                 $script:headers['tenant-id'] = 'replacement'
                 $stored
-            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/functions/defender/savedfunctions/42' }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/42' }
             {
                 Set-XdrAdvancedHuntingFunction -Id 42 -Description 'new description' -Confirm:$false -ErrorAction Stop
             } | Should -Throw '*XDR connection changed*'
@@ -202,6 +202,20 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             Get-XdrCache -CacheKey XdrAdvancedHuntingFunction -TenantId 'fixture-tenant' -ErrorAction SilentlyContinue |
                 Should -BeNullOrEmpty
             (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'replacement list'
+        }
+
+        It 'uses the same portal resource for creating, reading, and removing saved functions' {
+            Mock Invoke-RestMethod { [pscustomobject]@{ Id = 42 } } -ParameterFilter {
+                $Method -eq 'Post' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions'
+            }
+            Mock Invoke-RestMethod {} -ParameterFilter {
+                $Method -eq 'Delete' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/42'
+            }
+            $created = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -Confirm:$false -ErrorAction Stop
+            (Get-XdrAdvancedHuntingFunction -Id $created.Id).Body | Should -BeExactly $stored.Body
+            Remove-XdrAdvancedHuntingFunction -Id $created.Id -Confirm:$false -ErrorAction Stop
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Delete' }
         }
 
         It 'preserves explicit named-parameter updates' {

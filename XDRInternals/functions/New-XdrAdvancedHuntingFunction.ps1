@@ -120,7 +120,7 @@
                 Body            = $KQLQuery
             } | ConvertTo-Json -Depth 10
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions"
+            $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions"
 
             # If WhatIf is specified, output the JSON body
             if ($WhatIfPreference) {

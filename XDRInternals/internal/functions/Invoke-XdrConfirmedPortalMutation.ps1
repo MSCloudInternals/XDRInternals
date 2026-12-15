@@ -1,4 +1,4 @@
-function Invoke-XdrConfirmedPortalMutation {
+﻿function Invoke-XdrConfirmedPortalMutation {
     <#
     .SYNOPSIS
         Sends one confirmed Defender portal mutation and rejects redirects.

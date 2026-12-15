@@ -1,4 +1,4 @@
-Describe 'Confirmed Defender portal mutations' {
+﻿Describe 'Confirmed Defender portal mutations' {
     InModuleScope XDRInternals {
         BeforeEach {
             Mock Update-XdrConnectionSettings {}

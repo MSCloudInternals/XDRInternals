@@ -2236,11 +2236,12 @@
                 [pscustomobject]@{ SourceTable = 'SentinelAnomaly'; Detail = @{ Value = 2 } }
                 [pscustomobject]@{ SourceTable = 'OtherSource'; Detail = @{ Value = 3 } }
             )
-            $null = $records | Export-XdrAzureDataExplorer -Source IdentityTimeline -TempPath $TestDrive -KeepTempFiles -DisableCompression
+            $stagingRoot = Join-Path $TestDrive 'identity-fallback-payloads'
+            $null = $records | Export-XdrAzureDataExplorer -Source IdentityTimeline -TempPath $stagingRoot -KeepTempFiles -DisableCompression
             Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $TableName -eq 'XDRIdentityTimelineOtherEvents' -and $MappingName -eq 'XDRIdentityTimelineOtherEvents_EventMapping'
             }
-            $lines = Get-ChildItem -Path $TestDrive -Recurse -Filter '*.json' | Get-Content
+            $lines = Get-ChildItem -LiteralPath $stagingRoot -Recurse -Filter '*.json' | Get-Content
             @($lines).Count | Should -Be 3
             for ($i = 0; $i -lt $records.Count; $i++) {
                 $actual = $lines[$i] | ConvertFrom-Json
@@ -2373,10 +2374,11 @@
                 }
             )
 
-            $null = @($records | Export-XdrAzureDataExplorer -Source 'CloudAppsActivityTimeline' -TempPath $TestDrive -KeepTempFiles -DisableCompression)
+            $stagingRoot = Join-Path $TestDrive 'cloud-apps-deep-payload'
+            $null = @($records | Export-XdrAzureDataExplorer -Source 'CloudAppsActivityTimeline' -TempPath $stagingRoot -KeepTempFiles -DisableCompression)
 
-            $stagedJsonPath = Get-ChildItem -Path $TestDrive -Recurse -Filter '*.json' | Select-Object -First 1 -ExpandProperty FullName
-            $stagedJson = @(Get-Content -Path $stagedJsonPath -Raw | ConvertFrom-Json)
+            $stagedJson = @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -Filter '*.json' | Get-Content | ForEach-Object { $_ | ConvertFrom-Json })
+            $stagedJson.Count | Should -Be 1
 
             $stagedJson[0].level1.level2.level3.level4.level5.level6.level7.level8.level9.level10.level11 | Should -Be 'preserved'
         }

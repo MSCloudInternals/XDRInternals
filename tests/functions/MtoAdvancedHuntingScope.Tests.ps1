@@ -54,6 +54,107 @@
             $script:sentRequests[0].Context.targetTenantIds[0] | Should -BeExactly $current
         }
 
+        It 'sends all accessible tenants with -AllTenants' {
+            $script:picker += $script:picker[0]
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -AllTenants
+            Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Method -eq 'Get' }
+            $request = $script:sentRequests[0]
+            foreach ($list in @($request.Body['TenantIds'], $request.Body['tenantIds'], $request.Context.targetTenantIds)) {
+                $list | Should -HaveCount 2
+                ($list -join ',') | Should -BeExactly "$current,$other"
+            }
+        }
+
+        It 'accepts -All and keeps the default scope when it is explicitly false' {
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All -MinutesAgo 2
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All:$false -StartTime ([datetime]'2025-01-01')
+            $script:sentRequests[0].Context.targetTenantIds | Should -HaveCount 2
+            $script:sentRequests[1].Context.targetTenantIds | Should -HaveCount 1
+            $script:sentRequests[1].Context.targetTenantIds[0] | Should -BeExactly $current
+        }
+
+        It 'fails when -AllTenants has no accessible targets' {
+            $script:picker = @($script:picker[2])
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -AllTenants -ErrorAction Stop } |
+                Should -Throw '*no accessible tenants*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'rejects combined scope selectors before reading the picker or querying' {
+            foreach ($scope in @(
+                @{ TenantIds = @($other); AllTenants = $true }
+                @{ TenantIds = @($other); TenantGroup = 'SML' }
+                @{ AllTenants = $true; TenantGroup = 'SML' }
+            )) {
+                { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' @scope -ErrorAction Stop } |
+                    Should -Throw '*Specify only one*'
+            }
+            Should -Invoke Get-XdrMtoTenantList -Times 0 -Exactly
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'queries only the accessible members of the named group' {
+            Mock Invoke-RestMethod {
+                ,@(
+                    [pscustomobject]@{
+                        name = 'SML'
+                        exposedTargetTenantsInfo = @(
+                            [pscustomobject]@{ tenantId = $other }
+                            [pscustomobject]@{ tenantId = $inaccessible }
+                            [pscustomobject]@{ tenantId = '44444444-4444-4444-4444-444444444444' }
+                        )
+                    }
+                    [pscustomobject]@{
+                        name = 'SML other'
+                        exposedTargetTenantsInfo = @([pscustomobject]@{ tenantId = $current })
+                    }
+                )
+            } -ParameterFilter {
+                $Method -eq 'Get' -and $Uri -ceq 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups' -and
+                    $MaximumRedirection -eq 0
+            }
+
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup 'sml'
+            $script:sentRequests | Should -HaveCount 1
+            $request = $script:sentRequests[0]
+            foreach ($list in @($request.Body['TenantIds'], $request.Body['tenantIds'], $request.Context.targetTenantIds)) {
+                $list | Should -HaveCount 1
+                $list[0] | Should -BeExactly $other
+            }
+            Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Method -eq 'Get' }
+        }
+
+        It 'rejects a tenant group with <Count> matching names' -ForEach @(
+            @{ Count = 0 }
+            @{ Count = 2 }
+        ) {
+            Mock Invoke-RestMethod {
+                ,@(for ($i = 0; $i -lt $Count; $i++) { [pscustomobject]@{ name = 'SML' } })
+            } -ParameterFilter { $Method -eq 'Get' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup 'SML' -ErrorAction Stop } |
+                Should -Throw "*exactly one*Found $Count*"
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'rejects a tenant group without accessible members' {
+            Mock Invoke-RestMethod {
+                ,@([pscustomobject]@{
+                    name = 'SML'
+                    exposedTargetTenantsInfo = @([pscustomobject]@{ tenantId = $inaccessible })
+                })
+            } -ParameterFilter { $Method -eq 'Get' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup 'SML' -ErrorAction Stop } |
+                Should -Throw '*no accessible tenants*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'does not query after a tenant group read fails' {
+            Mock Invoke-RestMethod { throw 'Group lookup failed' } -ParameterFilter { $Method -eq 'Get' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup 'SML' -ErrorAction Stop } |
+                Should -Throw '*Group lookup failed*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
         It 'keeps explicit scope when two accessible tenants are supplied' {
             $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantIds $other, $current
             $request = $script:sentRequests[0]

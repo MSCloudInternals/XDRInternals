@@ -14,7 +14,14 @@
     .PARAMETER TenantIds
         Array of accessible tenant IDs (GUIDs) to query. If omitted, queries only the
         active connection's tenant or the sole selected tenant in the MTO picker.
-        Supply tenant IDs explicitly to query across tenants.
+        Use only one of -TenantIds, -TenantGroup, and -AllTenants.
+
+    .PARAMETER TenantGroup
+        Name of a Defender multitenant management tenant group. Queries only the
+        group's members listed as accessible in the tenant picker.
+
+    .PARAMETER AllTenants
+        Queries every accessible tenant in the tenant picker. Alias: All.
 
     .PARAMETER DaysAgo
         Number of days to look back from now for the query time range. Default is 7 days.
@@ -55,6 +62,14 @@
         $tenants = @("e3686c4f-af27-4f22-b9de-062f05b93aac", "48315f62-774c-49c9-884b-34a8931b2b1f")
         Invoke-XdrMtoAdvancedHunting -QueryText "DeviceInfo | take 5" -TenantIds $tenants
         Executes a query across multiple specified tenants.
+
+    .EXAMPLE
+        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceInfo | take 5" -TenantGroup 'Lab tenants'
+        Queries accessible members of the named Defender tenant group.
+
+    .EXAMPLE
+        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceInfo | take 5" -AllTenants
+        Queries every accessible tenant in the tenant picker.
 
     .EXAMPLE
         $query = @"
@@ -99,6 +114,15 @@
         [ValidatePattern('^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z')]
         [string[]]$TenantIds,
 
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('\S')]
+        [string]$TenantGroup,
+
+        [Alias('All')]
+        [Parameter()]
+        [switch]$AllTenants,
+
         [Parameter(ParameterSetName = 'DaysAgo')]
         [ValidateRange(1, [int]::MaxValue)]
         [int]$DaysAgo = 7,
@@ -125,10 +149,39 @@
     }
 
     process {
-        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
-        $accessibleTenantIds = @($tenants | Where-Object { $_.lostAccess -eq $false } | ForEach-Object { $_.tenantId })
+        $hasTenantIds = $PSBoundParameters.ContainsKey('TenantIds')
+        if (($hasTenantIds -and ($TenantGroup -or $AllTenants)) -or ($TenantGroup -and $AllTenants)) {
+            throw 'Specify only one of -TenantIds, -TenantGroup, and -AllTenants.'
+        }
 
-        if ($PSBoundParameters.ContainsKey('TenantIds')) {
+        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
+        $accessibleTenantIds = @($tenants | Where-Object {
+            $_.lostAccess -eq $false -and $_.tenantId -is [string] -and
+                $_.tenantId -match '^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z'
+        } | ForEach-Object { $_.tenantId.ToLowerInvariant() } | Select-Object -Unique)
+
+        if ($AllTenants) {
+            if (-not $accessibleTenantIds.Count) {
+                throw 'The MTO tenant picker returned no accessible tenants.'
+            }
+            $targetTenantIds = $accessibleTenantIds
+        } elseif ($TenantGroup) {
+            $tenantGroupUri = 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups'
+            $groups = Invoke-RestMethod -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
+                -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
+            $matchingGroups = @($groups | Where-Object {
+                $_.name -is [string] -and [string]::Equals($_.name, $TenantGroup, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($matchingGroups.Count -ne 1) {
+                throw "Expected exactly one MTO tenant group named '$TenantGroup'. Found $($matchingGroups.Count)."
+            }
+            $memberIds = @($matchingGroups[0].exposedTargetTenantsInfo | Where-Object { $_.tenantId -is [string] } |
+                ForEach-Object { $_.tenantId })
+            $targetTenantIds = @($accessibleTenantIds | Where-Object { $_ -in $memberIds })
+            if (-not $targetTenantIds.Count) {
+                throw "MTO tenant group '$TenantGroup' has no accessible tenants in the picker."
+            }
+        } elseif ($hasTenantIds) {
             $targetTenantIds = @($TenantIds | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
         } else {
             $currentTenantId = $script:headers['x-tid']

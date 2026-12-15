@@ -1,4 +1,18 @@
 ﻿function Assert-XdrPortalConnection {
+    <#
+    .SYNOPSIS
+        Verifies that a pending write still belongs to the active connection.
+
+    .DESCRIPTION
+        Compares the original session, headers, and tenant selectors with the
+        current connection. Throws if the connection changed after preparation.
+
+    .PARAMETER Connection
+        The original snapshot from Get-XdrPortalConnectionSnapshot.
+
+    .EXAMPLE
+        Assert-XdrPortalConnection -Connection $connection
+    #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]

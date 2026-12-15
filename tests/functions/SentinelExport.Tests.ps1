@@ -715,7 +715,7 @@ public sealed class XdrSentinelThrowingEnumerable : IEnumerable {
 }
 
 Describe 'Sentinel HTTP transport isolation' {
-    It 'returns original HTTP <status> without exposing web request errors' -ForEach @(
+    It 'rejects HTTP <status> without following redirects or exposing web request errors' -ForEach @(
         @{status=302}
         @{status=307}
         @{status=500}
@@ -725,46 +725,68 @@ Describe 'Sentinel HTTP transport isolation' {
 
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
+            $requestDone = [Threading.ManualResetEventSlim]::new($false)
             try {
                 $listener.Start()
                 $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/api/logs"
                 $serve = {
-                    param($Listener, $Status, $Uri)
-                    $client = $Listener.AcceptTcpClient()
-                    try {
-                        # A redirected follow-up cannot reach this single-response server.
-                        $Listener.Stop()
-                        $stream = $client.GetStream()
-                        $stream.ReadTimeout = 5000
-                        $reader = [IO.StreamReader]::new($stream)
-                        $length = 0
-                        while ($line = $reader.ReadLine()) {
-                            if ($line -match '^Content-Length:\s*(\d+)$') { $length = [int]$Matches[1] }
+                    param($Listener, $Status, $Uri, $RequestDone)
+                    $count = 0
+                    while ($count -lt 2 -and -not $RequestDone.IsSet) {
+                        if (-not $Listener.Pending()) {
+                            Start-Sleep -Milliseconds 15
+                            continue
                         }
-                        if ($length -gt 0) {
-                            $buffer = [char[]]::new($length)
-                            $null = $reader.ReadBlock($buffer, 0, $length)
+                        $client = $Listener.AcceptTcpClient()
+                        try {
+                            $count++
+                            $stream = $client.GetStream()
+                            $stream.ReadTimeout = 5000
+                            $reader = [IO.StreamReader]::new($stream)
+                            $length = 0
+                            $expectContinue = $false
+                            while ($line = $reader.ReadLine()) {
+                                if ($line -match '^Content-Length:\s*(\d+)$') { $length = [int]$Matches[1] }
+                                if ($line -match '^Expect:\s*100-continue\s*$') { $expectContinue = $true }
+                            }
+                            if ($expectContinue) {
+                                $continue = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 100 Continue`r`n`r`n")
+                                $stream.Write($continue, 0, $continue.Length)
+                            }
+                            if ($length -gt 0) {
+                                $buffer = [char[]]::new($length)
+                                $null = $reader.ReadBlock($buffer, 0, $length)
+                            }
+                            # If the client follows the redirect, a second request can
+                            # complete with HTTP 200. The exporter must never attempt it.
+                            $reply = if ($count -eq 1) { $Status } else { 200 }
+                            $message = "HTTP/1.1 $reply Synthetic`r`nLocation: $Uri/redirected`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                            $bytes = [Text.Encoding]::ASCII.GetBytes($message)
+                            $stream.Write($bytes, 0, $bytes.Length)
                         }
-                        $message = "HTTP/1.1 $Status Synthetic`r`nLocation: $Uri`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
-                        $bytes = [Text.Encoding]::ASCII.GetBytes($message)
-                        $stream.Write($bytes, 0, $bytes.Length)
+                        finally { $client.Dispose() }
                     }
-                    finally { $client.Dispose() }
+                    return $count
                 }
-                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($Status).AddArgument($uri)
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($Status).AddArgument($uri).AddArgument($requestDone)
                 $pending = $server.BeginInvoke()
 
                 $captured = @()
                 $errorCount = $Error.Count
                 $result = Invoke-XdrSentinelHttpPost -Uri $uri -Headers @{Authorization='SharedKey synthetic:marker'} -Body ([byte[]](123,125)) -ContentType 'application/json' -ErrorVariable captured -ErrorAction Stop
-                $result.StatusCode | Should -Be $Status
+                $requestDone.Set()
+                if ($Status -eq 500 -or $null -ne $result) {
+                    $result.StatusCode | Should -Be $Status
+                }
                 $captured | Should -HaveCount 0
                 $Error.Count | Should -Be $errorCount
-                $null = $server.EndInvoke($pending)
+                @($server.EndInvoke($pending))[0] | Should -Be 1
             }
             finally {
+                $requestDone.Set()
                 $listener.Stop()
                 $server.Dispose()
+                $requestDone.Dispose()
             }
         }
     }

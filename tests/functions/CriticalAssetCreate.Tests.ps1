@@ -117,11 +117,24 @@
         }
 
         It 'stops if the POST does not identify the new rule' {
-            Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Post' }
+            Mock Invoke-RestMethod { [pscustomobject]@{ success = $true } } -ParameterFilter { $Method -eq 'Post' }
             {
                 New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
             } | Should -Throw '*did not return a rule ID*'
             Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -ne 'Post' }
+        }
+
+        It 'rejects a <shape> create response without acting on any returned ID' -ForEach @(
+            @{ shape = 'failed'; payload = @{ success = $false; error = 'rejected'; ruleId = 'synthetic-created' } }
+            @{ shape = 'non-Boolean success'; payload = @{ success = 'True'; ruleId = 'synthetic-created' } }
+            @{ shape = 'array-wrapped'; payload = @(@{ ruleId = 'synthetic-created' }) }
+        ) {
+            Mock Invoke-RestMethod { return ,$payload } -ParameterFilter { $Method -eq 'Post' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*did not confirm creation*may be active*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -ne 'Post' }
+            Should -Invoke Clear-XdrCache -Exactly -Times 1 -ParameterFilter { $TenantId -eq 'original' }
         }
 
         It 'does not modify an ID that resolves to a different or predefined rule' {
@@ -142,6 +155,50 @@
             Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter { $Method -eq 'Get' }
         }
 
+        It 'treats explicit failed readbacks as inconclusive even when the row says <disabled>' -ForEach @(
+            @{ disabled = $true }
+            @{ disabled = $false }
+        ) {
+            Mock Invoke-RestMethod {
+                $fixture.isDisabled = $true
+                $failedRow = $fixture.Clone()
+                $failedRow.isDisabled = $disabled
+                foreach ($index in 1..3) {
+                    $script:responses.Enqueue(@{ success = $false; rules = @([pscustomobject]$failedRow) })
+                }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*Could not verify*disabled*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'does not dispatch a disable when the original row uses <identity>' -ForEach @(
+            @{ identity = 'an array name'; field = 'ruleName'; value = @('Synthetic rule') }
+            @{ identity = 'an array ID'; field = 'ruleId'; value = @('synthetic-created') }
+            @{ identity = 'an ordinally different name'; field = 'ruleName'; value = ('Synthetic rule' + [char]0x200B) }
+            @{ identity = 'an ordinally different ID'; field = 'ruleId'; value = ('synthetic-created' + [char]0x200B) }
+        ) {
+            $fixture[$field] = $value
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ ruleId = 'synthetic-created' }
+            } -ParameterFilter { $Method -eq 'Post' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'requires the rule list response itself to be a single object' {
+            Mock Invoke-RestMethod {
+                return ,@(@{ rules = @([pscustomobject]$fixture.Clone()) })
+            } -ParameterFilter { $Method -eq 'Get' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*Could not verify*disabled*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
         It 'removes only the owned ID, once, and reconciles a committed cleanup timeout' {
             Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
             Mock Invoke-RestMethod {
@@ -160,10 +217,15 @@
             Should -Invoke Clear-XdrCache -Exactly -Times 3 -ParameterFilter { $TenantId -eq 'original' }
         }
 
-        It 'does not mistake an error envelope for verified removal' {
+        It 'does not confirm removal from <shape>' -ForEach @(
+            @{ shape = 'an error envelope'; payload = @{ error = 'synthetic backend error' } }
+            @{ shape = 'a list with a null row'; payload = @{ rules = @($null) } }
+            @{ shape = 'an explicitly failed empty list'; payload = @{ success = $false; rules = @() } }
+            @{ shape = 'an empty page with a continuation'; payload = @{ rules = @(); continuationToken = 'pending' } }
+        ) {
             Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
             Mock Invoke-RestMethod {
-                foreach ($index in 1..3) { $script:responses.Enqueue(@{ error = 'synthetic backend error' }) }
+                foreach ($index in 1..3) { $script:responses.Enqueue($payload) }
             } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/synthetic-created' }
             {
                 New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled

@@ -15,7 +15,8 @@
     }
 
     It 'requests only the selected numeric page with its normal filters' -ForEach @(
-        @{ Arguments = @{}; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '7'; ExpectedOrder = 'desc' }
+        @{ Arguments = @{}; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '30'; ExpectedOrder = 'desc' }
+        @{ Arguments = @{ DaysAgo = 7 }; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '7'; ExpectedOrder = 'desc' }
         @{ Arguments = @{ PageNumber = 4; PageSize = 2; DaysAgo = 3; Order = 'asc'; Status = @('New'); Severity = @('High', 'Low') }
            ExpectedNumber = 4; ExpectedSize = 2; ExpectedDays = '3'; ExpectedOrder = 'asc' }
     ) {
@@ -33,12 +34,33 @@
         $request.sortByField | Should -BeExactly 'LastEventTime'
         $request.shouldReturnAlertsLinkedBy | Should -BeFalse
         $request.PSObject.Properties.Name | Should -Not -Contain 'nextPageParameters'
-        if ($Arguments.Count) {
+        if ($Arguments.ContainsKey('Status')) {
             $request.status | Should -Be @('New')
             $request.severity | Should -Be @('High', 'Low')
+        } else {
+            $request.PSObject.Properties.Name | Should -Not -Contain 'status'
         }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $Uri -eq 'https://security.microsoft.com/apiproxy/mtp/alertsApiService/alerts' -and $Method -eq 'Post' -and $ContentType -eq 'application/json'
+        }
+    }
+
+    It 'sends the <Days> day range on every automatic page' -ForEach @(
+        @{ Arguments = @{}; Days = '30' }
+        @{ Arguments = @{ DaysAgo = 7; Status = @('New', 'InProgress') }; Days = '7' }
+    ) {
+        $script:pages[1] = [pscustomobject]@{ entities = @(); nextPageParameters = 'more' }
+        $script:pages[2] = [pscustomobject]@{ entities = @() }
+
+        @(Get-XdrAlert -All @Arguments -ErrorAction Stop) | Should -HaveCount 0
+        $script:requests.pageNumber | Should -Be @(1, 2)
+        foreach ($request in $script:requests) {
+            $request.daysAgo | Should -BeExactly $Days
+            if ($Arguments.ContainsKey('Status')) {
+                $request.status | Should -Be @('New', 'InProgress')
+            } else {
+                $request.PSObject.Properties.Name | Should -Not -Contain 'status'
+            }
         }
     }
 

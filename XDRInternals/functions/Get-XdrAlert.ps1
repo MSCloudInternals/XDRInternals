@@ -6,9 +6,10 @@
     .DESCRIPTION
         Gets alerts from Microsoft Defender XDR with support for filtering by time range and pagination.
         Alerts can be retrieved with automatic pagination using the -All parameter or with manual page control.
+        Both modes now default to 30 days. Specify -DaysAgo 7 to retain the previous seven-day range.
 
     .PARAMETER DaysAgo
-        Number of days to look back for alerts. Default is 7 days.
+        Number of days to look back for alerts. Default is 30 days.
 
     .PARAMETER Order
         Sort order for results. Valid values are "desc" (descending, newest first) or "asc" (ascending, oldest first).
@@ -28,7 +29,7 @@
 
     .PARAMETER Status
         Filter alerts by status. Valid values are "New", "InProgress", "Resolved".
-        Multiple values can be specified as an array.
+        Multiple values can be specified as an array. When omitted, no status filter is sent.
 
     .PARAMETER All
         Automatically retrieves all pages of alerts for the specified time range.
@@ -38,11 +39,11 @@
 
     .EXAMPLE
         Get-XdrAlert
-        Retrieves the first page of alerts from the last 7 days, sorted by newest first.
+        Retrieves the first page of alerts from the last 30 days, sorted by newest first.
 
     .EXAMPLE
-        Get-XdrAlert -DaysAgo 30
-        Retrieves alerts from the last 30 days.
+        Get-XdrAlert -DaysAgo 7
+        Retrieves the first page of alerts using the previous seven-day range.
 
     .EXAMPLE
         Get-XdrAlert -Order asc
@@ -54,7 +55,7 @@
 
     .EXAMPLE
         Get-XdrAlert -All
-        Automatically retrieves all alerts from the last 7 days across all pages.
+        Automatically retrieves all alerts from the last 30 days across all pages.
 
     .EXAMPLE
         Get-XdrAlert -DaysAgo 14 -All
@@ -62,7 +63,7 @@
 
     .EXAMPLE
         Get-XdrAlert -Severity High, Medium
-        Retrieves only high and medium severity alerts from the last 7 days.
+        Retrieves only high and medium severity alerts from the last 30 days.
 
     .EXAMPLE
         Get-XdrAlert -Status New, InProgress
@@ -101,7 +102,7 @@
     param (
         [Parameter()]
         [ValidateRange(1, [int]::MaxValue)]
-        [int]$DaysAgo = 7,
+        [int]$DaysAgo = 30,
 
         [Parameter()]
         [ValidateSet('desc', 'asc')]
@@ -137,7 +138,7 @@
         $body = @{
             sortByField                = 'LastEventTime'
             order                      = $Order
-            daysAgo                    = $DaysAgo.ToString()
+            daysAgo                    = [string]$DaysAgo
             shouldReturnAlertsLinkedBy = $false
             pageNumber                 = $PageNumber
             pageSize                   = $PageSize

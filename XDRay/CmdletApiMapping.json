@@ -58,6 +58,7 @@
     "Cmdlet": "Get-XdrAlert",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/alertsApiService/alerts",
     "Parameters": {
+      "DaysAgo": "body.daysAgo",
       "Order": "body.order",
       "PageNumber": "body.pageNumber",
       "PageSize": "body.pageSize"

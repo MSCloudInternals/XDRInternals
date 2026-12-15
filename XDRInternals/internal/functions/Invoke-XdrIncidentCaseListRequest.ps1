@@ -1,4 +1,30 @@
 ﻿function Invoke-XdrIncidentCaseListRequest {
+    <#
+    .SYNOPSIS
+        Sends an incident case list request with isolated transport diagnostics.
+
+    .DESCRIPTION
+        Posts a list request in a private in-process PowerShell runspace. Returns the
+        HTTP status and, on success, the parsed response. Transport failures return no
+        response so PowerShell's underlying error records stay outside the caller's runspace.
+
+    .PARAMETER Uri
+        The fixed incident case list endpoint.
+
+    .PARAMETER Body
+        The JSON request body containing the original filter and any validated skip token.
+
+    .PARAMETER WebSession
+        The existing authenticated Defender web session.
+
+    .PARAMETER Headers
+        The existing headers for the authenticated Defender request.
+
+    .EXAMPLE
+        Invoke-XdrIncidentCaseListRequest -Uri $uri -Body $body -WebSession $session -Headers $headers
+
+        Posts the list body using the established Defender session.
+    #>
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]

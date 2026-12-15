@@ -17,8 +17,8 @@
         The primary or secondary shared key for the workspace.
 
     .PARAMETER DceEndpoint
-        Optional Data Collection Endpoint URI. When set, uses the DCR/DCE ingestion API
-        instead of the legacy HTTP Data Collector API. Not required for most use cases.
+        Deprecated compatibility parameter. The exporter uses the workspace HTTP Data Collector
+        API. Supplying a DCE endpoint has no effect on the destination.
 
     .PARAMETER Confirm
         Prompts for confirmation before updating the module's Sentinel connection settings.
@@ -47,12 +47,12 @@
 
     process {
         if ($PSCmdlet.ShouldProcess($WorkspaceId, 'Configure Sentinel connection settings')) {
-            $script:SentinelWorkspaceId = $WorkspaceId
-            $script:SentinelSharedKey = $SharedKey
             if ($DceEndpoint) {
-                $script:SentinelDceEndpoint = $DceEndpoint
+                Write-Warning "DceEndpoint is deprecated and ignored. Data will be sent to the configured workspace using the HTTP Data Collector API."
             }
 
+            $script:SentinelWorkspaceId = $WorkspaceId
+            $script:SentinelSharedKey = $SharedKey
             Write-Verbose "Configured Sentinel connection for workspace: $WorkspaceId"
         }
     }

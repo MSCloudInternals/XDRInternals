@@ -66,7 +66,8 @@
         }
 
     .PARAMETER Disabled
-        If specified, creates the rule in a disabled state.
+        Defender creates rules in an enabled state. Specifying this switch stops
+        the invocation before contacting Defender. Omit it to create an enabled rule.
 
     .PARAMETER PassThru
         When specified, returns the full rule object after creation.
@@ -174,9 +175,6 @@
     .NOTES
         - Rule names must be unique within the tenant
         - Use Get-XdrConfigurationCriticalAssetManagementClassificationSchema to discover available properties
-        - Rules are always created in an enabled state (the -Disabled parameter is currently
-          ignored by the API). To disable a rule after creation, use
-          Set-XdrConfigurationCriticalAssetManagementClassification -Enabled $false
         - Predefined rules cannot be created; this cmdlet only creates user-defined rules
     #>
     [OutputType([PSCustomObject])]
@@ -226,6 +224,10 @@
     )
 
     begin {
+        if ($Disabled) {
+            throw 'Defender creates rules in an enabled state. No rule was created because -Disabled was specified.'
+        }
+
         Update-XdrConnectionSettings
 
         # Transform CriticalityLevel if string alias was provided

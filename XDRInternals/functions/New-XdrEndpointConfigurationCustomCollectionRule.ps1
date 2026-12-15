@@ -12,6 +12,8 @@
 
     .PARAMETER FilePath
         Path to one or more YAML files containing custom collection rule definitions.
+        A file can contain several rules separated by '---', such as the output of
+        Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML.
         Supports wildcards for batch processing.
 
     .PARAMETER Enabled
@@ -36,6 +38,11 @@
         Creates custom collection rules from all YAML files in the specified directory.
 
     .EXAMPLE
+        Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML | Out-File "C:\Rules\AllRules.yaml"
+        New-XdrEndpointConfigurationCustomCollectionRule -FilePath "C:\Rules\AllRules.yaml"
+        Exports all rules to one file and recreates every rule in it, for example in another tenant.
+
+    .EXAMPLE
         Get-ChildItem "C:\Rules" -Filter "*.yaml" |
             New-XdrEndpointConfigurationCustomCollectionRule
         Creates custom collection rules from all YAML files using pipeline input.
@@ -56,6 +63,8 @@
 
         Optional YAML properties:
         - description: Rule description (string)
+        - tags: Device tags the rule applies to. Required when scope is 'Tags'.
+          Use the same structure that Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML exports.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
@@ -104,62 +113,85 @@
                 try {
                     Write-Verbose "Processing file: $($resolvedPath.Path)"
 
-                    # Read YAML content
                     $yamlContent = Get-Content -Path $resolvedPath.Path -Raw -ErrorAction Stop
 
-                    # Parse YAML using ConvertFrom-Yaml
-                    $rule = ConvertFrom-Yaml -Yaml $yamlContent -ErrorAction Stop
-
-                    # Validate required properties
-                    $requiredProps = @('name', 'platform', 'scope', 'table', 'actionType', 'filters')
-                    foreach ($prop in $requiredProps) {
-                        if ($rule.GetEnumerator().Name -notcontains $prop) {
-                            throw "Missing required property: $prop"
-                        }
-                    }
-
-                    # Check if there is a rule with the same name already existing
-                    $existingRules = Get-XdrEndpointConfigurationCustomCollectionRule
-                    if ($existingRules.RuleName -contains $rule.name) {
-                        throw "A custom collection rule with the name '$($rule.name)' already exists. Choose a different name."
-                    }
-
-                    # Build API request body
-                    $body = @{
-                        ruleName        = $rule.name
-                        ruleDescription = if ($rule.description) { $rule.description } else { "" }
-                        isEnabled       = $Enabled
-                        table           = $rule.table
-                        platform        = $rule.platform
-                        actionType      = $rule.actionType
-                        scope           = $rule.scope
-                        filters         = ConvertTo-ApiFilterFormat -Filters $rule.filters
-                        tags            = $null
-                        createdBy       = $createdBy
-                    } | ConvertTo-Json -Depth 20
-
-                    $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
-
-                    # If WhatIf is specified, output the JSON body
-                    if ($WhatIfPreference) {
-                        Write-Host "JSON Body for rule '$($rule.name)':"
-                        Write-Host $body
-                        continue
-                    }
-
-                    if ($PSCmdlet.ShouldProcess($rule.name, "Create custom collection rule")) {
-                        Write-Verbose "Creating custom collection rule: $($rule.name)"
-
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
-
-                        # Clear the cache for the Get cmdlet
-                        Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -ErrorAction SilentlyContinue
-
-                        Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
-                        $result
-                    }
+                    # A file can hold several rules separated by '---'; comment-only sections parse to $null
+                    $rules = @(ConvertFrom-Yaml -Yaml $yamlContent -AllDocuments -ErrorAction Stop | Where-Object { $null -ne $_ })
                 } catch {
-                    Write-Error "Failed to create custom collection rule from file '$($resolvedPath.Path)': $($_.Exception.Message)"
+                    Write-Error "Failed to read custom collection rules from file '$($resolvedPath.Path)': $($_.Exception.Message)"
+                    continue
+                }
+
+                Write-Verbose "Found $($rules.Count) rule(s) in file: $($resolvedPath.Path)"
+                $ruleIndex = 0
+
+                foreach ($rule in $rules) {
+                    $ruleIndex++
+                    $ruleLabel = if ($rule.name) { "'$($rule.name)'" } else { "#$ruleIndex" }
+                    try {
+                        # Validate required properties
+                        $requiredProps = @('name', 'platform', 'scope', 'table', 'actionType', 'filters')
+                        foreach ($prop in $requiredProps) {
+                            if ($rule.GetEnumerator().Name -notcontains $prop) {
+                                throw "Missing required property: $prop"
+                            }
+                        }
+
+                        # Check if there is a rule with the same name already existing
+                        $existingRules = Get-XdrEndpointConfigurationCustomCollectionRule
+                        if ($existingRules.RuleName -contains $rule.name) {
+                            throw "A custom collection rule with the name '$($rule.name)' already exists. Choose a different name."
+                        }
+
+                        $tags = $null
+                        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+                            $tags = $rule.tags
+                        }
+                        if ($rule.scope -eq 'Tags' -and $null -eq $tags) {
+                            throw "Rule '$($rule.name)' has scope 'Tags' but no 'tags' property. Add the device tags the rule applies to, or set scope to 'Organization'."
+                        }
+
+                        # Build API request body
+                        $body = @{
+                            ruleName        = $rule.name
+                            ruleDescription = if ($rule.description) { $rule.description } else { "" }
+                            isEnabled       = $Enabled
+                            table           = $rule.table
+                            platform        = $rule.platform
+                            actionType      = $rule.actionType
+                            scope           = $rule.scope
+                            filters         = ConvertTo-ApiFilterFormat -Filters $rule.filters
+                            tags            = $tags
+                            createdBy       = $createdBy
+                        } | ConvertTo-Json -Depth 20
+
+                        $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
+
+                        # If WhatIf is specified, output the JSON body
+                        if ($WhatIfPreference) {
+                            Write-Host "JSON Body for rule '$($rule.name)':"
+                            Write-Host $body
+                            continue
+                        }
+
+                        if ($PSCmdlet.ShouldProcess($rule.name, "Create custom collection rule")) {
+                            Write-Verbose "Creating custom collection rule: $($rule.name)"
+
+                            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+
+                            # Clear the cache for the Get cmdlet
+                            Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -ErrorAction SilentlyContinue
+
+                            Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
+                            $result
+                        }
+                    } catch {
+                        $errorMessage = $_.Exception.Message
+                        if ($_.ErrorDetails.Message) {
+                            $errorMessage += " Details: $($_.ErrorDetails.Message)"
+                        }
+                        Write-Error "Failed to create custom collection rule $ruleLabel from file '$($resolvedPath.Path)': $errorMessage"
+                    }
                 }
             }
         }

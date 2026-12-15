@@ -83,24 +83,6 @@
         $Path = "https://security.microsoft.com/apiproxy$Path"
     }
 
-    if ($CacheKey -and -not $Force) {
-        $cachedValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-        if ($cachedValue -and $cachedValue.NotValidAfter -gt (Get-Date)) {
-            $cachedResult = $cachedValue.Value
-            if (-not $Raw -and $GridResponse) {
-                return ConvertFrom-XdrCloudAppsResponse -InputObject $cachedResult -TypeName $TypeName
-            }
-            if (-not $Raw -and $TypeName) {
-                return $cachedResult | Add-XdrCloudAppsTypeName -TypeName $TypeName
-            }
-            return $cachedResult
-        }
-    }
-
-    if ($CacheKey -and $Force) {
-        Clear-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-    }
-
     $requestParams = @{
         Uri         = $Path
         Method      = $Method
@@ -116,6 +98,28 @@
         }
         else {
             $Body | ConvertTo-Json -Depth 20 -Compress
+        }
+    }
+
+    if ($CacheKey) {
+        $fingerprint = Get-XdrRequestCacheFingerprint -Method $Method -Uri $Path -Body $requestParams.Body
+        $baseKey = "XdrCloudAppsRequest_${fingerprint}_${DataProperty}_${TypeName}_$($GridResponse.IsPresent)"
+        # Both projections must observe an explicit refresh.
+        if ($Force) {
+            Clear-XdrCache -CacheKey "${baseKey}_True" -ErrorAction SilentlyContinue
+            Clear-XdrCache -CacheKey "${baseKey}_False" -ErrorAction SilentlyContinue
+        }
+        $CacheKey = "${baseKey}_$($Raw.IsPresent)"
+        $cachedValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
+        if (-not $Force -and $cachedValue -and $cachedValue.NotValidAfter -gt (Get-Date)) {
+            $cachedResult = $cachedValue.Value
+            if (-not $Raw -and $GridResponse) {
+                return ConvertFrom-XdrCloudAppsResponse -InputObject $cachedResult -TypeName $TypeName
+            }
+            if (-not $Raw -and $TypeName) {
+                return $cachedResult | Add-XdrCloudAppsTypeName -TypeName $TypeName
+            }
+            return $cachedResult
         }
     }
 

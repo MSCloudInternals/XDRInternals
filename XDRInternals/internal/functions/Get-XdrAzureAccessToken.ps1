@@ -437,9 +437,12 @@ function Invoke-XdrAzAccessTokenRequest {
 
         $azToken = Get-AzAccessToken @azParams -ErrorAction Stop
         $tokenValue = if ($azToken.Token -is [System.Security.SecureString]) {
-            [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR(
-                [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($azToken.Token)
-            )
+            $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($azToken.Token)
+            try {
+                [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($buffer)
+            } finally {
+                [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($buffer)
+            }
         }
         else {
             $azToken.Token

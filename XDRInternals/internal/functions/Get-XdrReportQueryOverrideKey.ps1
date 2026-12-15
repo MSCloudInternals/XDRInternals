@@ -1,0 +1,30 @@
+﻿function Get-XdrReportQueryOverrideKey {
+    <#
+    .SYNOPSIS
+        Lists the caller-adjustable query fields in a Defender report definition.
+
+    .DESCRIPTION
+        Keeps fixed operation discriminators and the authenticated tenant bound to the definition.
+
+    .PARAMETER Definition
+        The selected report definition.
+
+    .EXAMPLE
+        Get-XdrReportQueryOverrideKey -Definition (Get-XdrReportDefinition -Name 'DeviceHealth.healthStatus')
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)]
+        [pscustomobject]$Definition
+    )
+
+    foreach ($key in $Definition.Query.Keys) {
+        $value = $Definition.Query[$key]
+        if (($null -eq $value -and $key -cin @('id', 'parentCategory', 'activityType', 'actionMode', 'deviceClassName', 'deviceId', 'policies')) -or
+            $value -cmatch '\A\{(?:FromDate|ToDate|LookbackInDays|Top)\}\z' -or
+            ($Definition.Family -eq 'Identity' -and $key -ceq 'isV2')) {
+            [string]$key
+        }
+    }
+}

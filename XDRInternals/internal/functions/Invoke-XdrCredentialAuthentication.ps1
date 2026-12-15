@@ -167,21 +167,55 @@ function Get-XdrProcessAuthRequestBody {
     } | ConvertTo-Json
 }
 
-function Get-XdrAuthStateFromResponse {
-    param($Response)
+function Get-XdrEntraConfigurationJson {
+    param([string]$Content)
 
-    if ($null -eq $Response -or [string]::IsNullOrWhiteSpace($Response.Content)) {
-        return $null
+    $start=-1
+    $config=[regex]::Match($content,'\$Config\s*=\s*\{')
+    if ($config.Success) { $start=$config.Index+$config.Length-1 }
+    elseif (-not $content.TrimStart().StartsWith('{')) { throw 'Entra login returned an invalid configuration.' }
+    $json = $content
+    if ($start -ge 0) {
+        $depth=0;$inString=$false;$escaped=$false;$end=-1
+        for ($index=$start;$index -lt $content.Length;$index++) {
+            $character=$content[$index]
+            if ($inString) {
+                if ($escaped) { $escaped=$false }
+                elseif ($character -eq '\') { $escaped=$true }
+                elseif ($character -eq '"') { $inString=$false }
+            } elseif ($character -eq '"') { $inString=$true }
+            elseif ($character -eq '{') { $depth++ }
+            elseif ($character -eq '}') {
+                $depth--
+                if ($depth -eq 0) { $end=$index;break }
+            }
+        }
+        if ($end -lt 0) { throw 'Entra login returned malformed configuration JSON.' }
+        $json = $content.Substring($start, $end - $start + 1)
     }
+    return $json
+}
 
-    if ($Response.Content -match '{(.*)}') {
-        try {
-            return $Matches[0] | ConvertFrom-Json
-        } catch {
-            return $null
+function Get-XdrAuthStateFromResponse {
+    param($Response, [switch]$RejectMalformedConfiguration)
+
+    $content = $Response.Content
+    if ($content -isnot [string] -or [string]::IsNullOrWhiteSpace($content)) { return $null }
+
+    $hasConfiguration = $content.TrimStart().StartsWith('{') -or $content -cmatch '\$Config\s*=\s*\{'
+    try {
+        if ($hasConfiguration) {
+            return (Get-XdrEntraConfigurationJson -Content $content | ConvertFrom-Json -ErrorAction Stop)
+        }
+        if ($content -match '{(.*)}') {
+            return ($Matches[0] | ConvertFrom-Json -ErrorAction Stop)
+        }
+    } catch {
+        $Error.Remove($_)
+        if ($hasConfiguration -and $RejectMalformedConfiguration) {
+            throw 'Entra returned a malformed authentication response.'
         }
     }
-
     return $null
 }
 
@@ -343,72 +377,160 @@ function Invoke-XdrRedirectCapturingWebRequest {
     throw "Web request to '$Uri' did not return a usable response."
 }
 
-function Test-XdrSecurityPortalFormPostResponse {
+function Get-XdrSecurityPortalFormBody {
     param($Response)
 
-    if ($null -eq $Response -or $null -eq $Response.InputFields) {
-        return $false
-    }
-
     $requiredFields = @('code', 'id_token', 'state', 'session_state', 'correlation_id')
-    $inputNames = @($Response.InputFields | Where-Object { $_.name } | Select-Object -ExpandProperty name)
+    $fields = @($Response.InputFields | Where-Object { $_.name -in $requiredFields })
+    if ($fields.Count -eq 0) { return $null }
 
+    $body = @{}
     foreach ($field in $requiredFields) {
-        if ($inputNames -notcontains $field) {
-            return $false
+        $matchesForField = @($fields | Where-Object { $_.name -eq $field })
+        if ($matchesForField.Count -ne 1 -or $matchesForField[0].type -isnot [string] -or
+            $matchesForField[0].type -ine 'hidden' -or $matchesForField[0].value -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($matchesForField[0].value)) {
+            throw "Defender portal returned an invalid '$field' form field."
         }
+        $body[$field] = $matchesForField[0].value
     }
+    return $body
+}
 
-    return $true
+function Get-XdrAllowedAuthStateFromResponse {
+    param($Response, [switch]$RejectErrors)
+
+    $authState = Get-XdrAuthStateFromResponse -Response $Response -RejectMalformedConfiguration:$RejectErrors
+    if ($authState.pgid -in @('ConvergedConsent', 'TenantRestrictions', 'ConvergedError')) {
+        throw 'Entra requires consent or blocked sign-in. Complete any required action in the browser.'
+    }
+    if ($RejectErrors) { Assert-XdrAuthenticationStateHasNoError -AuthState $authState }
+    return $authState
+}
+
+function Assert-XdrAuthenticationStateHasNoError {
+    param($AuthState)
+
+    foreach ($field in 'sErrorCode', 'iErrorCode', 'errorCode', 'error', 'sErrTxt', 'strServiceExceptionMessage') {
+        $value = $AuthState.$field
+        if ($null -eq $value -or ($value -is [string] -and $value.Length -eq 0)) { continue }
+        if ($field -in @('sErrorCode', 'iErrorCode', 'errorCode', 'error') -and
+            ($value -is [string] -or $value -is [int] -or $value -is [long]) -and [string]$value -ceq '0') { continue }
+        throw 'Entra reported an unsuccessful authentication response.'
+    }
 }
 
 function Complete-XdrSecurityPortalFormPost {
     param(
-        $Response,
-        [Parameter(Mandatory)]
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Body,
+        [Parameter(Mandatory)][Microsoft.PowerShell.Commands.WebRequestSession]$Session,
+        [uri]$PortalUri = 'https://security.microsoft.com/'
     )
 
-    $requiredFields = @('code', 'id_token', 'state', 'session_state', 'correlation_id')
-    $body = @{}
-    foreach ($field in $requiredFields) {
-        $body[$field] = $Response.InputFields | Where-Object name -EQ $field | Select-Object -ExpandProperty value
-    }
+    $method = 'Post'
+    for ($redirects = 0; $redirects -le 5; $redirects++) {
+        if ($PortalUri.Scheme -cne 'https' -or $PortalUri.Port -ne 443 -or
+            $PortalUri.Host -ne 'security.microsoft.com' -or $PortalUri.UserInfo) {
+            throw 'Defender portal returned an untrusted form or redirect destination.'
+        }
 
-    $postUri = if ($Response.BaseResponse -and $Response.BaseResponse.ResponseUri) {
-        $Response.BaseResponse.ResponseUri.GetLeftPart([System.UriPartial]::Path)
-    } else {
-        'https://security.microsoft.com/'
-    }
+        $request = @{
+            Uri = $PortalUri
+            Method = $method
+            WebSession = $Session
+            MaximumRedirection = 0
+            SkipHttpErrorCheck = $true
+            UseBasicParsing = $true
+            Verbose = $false
+            Debug = $false
+        }
+        if ($method -eq 'Post') { $request.Body = $Body }
 
-    Write-Verbose "Completing security.microsoft.com form POST at $postUri"
-    return Invoke-WebRequest -UseBasicParsing -Method Post -Uri $postUri -Body $body -WebSession $Session -MaximumRedirection 10 -SkipHttpErrorCheck -Verbose:$false
+        $transportErrors = @()
+        try {
+            $responses = @(Invoke-WebRequest @request -ErrorAction SilentlyContinue -ErrorVariable transportErrors)
+            if ($responses.Count -ne 1 -or $null -eq $responses[0]) { throw 'Missing or ambiguous response.' }
+            $response = $responses[0]
+            $status = [int]$response.StatusCode
+            foreach ($record in $transportErrors) {
+                if ($record.FullyQualifiedErrorId -cne 'MaximumRedirectExceeded,Microsoft.PowerShell.Commands.InvokeWebRequestCommand' -or
+                    $status -notin @(301, 302, 303, 307, 308)) { throw 'Unexpected transport error.' }
+            }
+        } catch {
+            $Error.Remove($_)
+            throw 'Defender portal bootstrap request failed.'
+        } finally {
+            foreach ($record in $transportErrors) { $Error.Remove($record) }
+        }
+
+        if ($status -ge 200 -and $status -lt 300) {
+            $null = Get-XdrAllowedAuthStateFromResponse -Response $response -RejectErrors
+            return $response
+        }
+        if ($status -notin @(301, 302, 303)) { throw 'Defender portal returned an unexpected bootstrap status.' }
+        if ($redirects -eq 5) { throw 'Defender portal bootstrap exceeded the redirect limit.' }
+
+        $locations = @($response.Headers.Location)
+        if ($locations.Count -ne 1 -or ($locations[0] -isnot [string] -and $locations[0] -isnot [uri]) -or
+            [string]::IsNullOrWhiteSpace([string]$locations[0])) {
+            throw 'Defender portal returned an invalid redirect.'
+        }
+        $next = $null
+        if (-not [uri]::TryCreate($PortalUri, [string]$locations[0], [ref]$next)) {
+            throw 'Defender portal returned an invalid redirect.'
+        }
+        $PortalUri = $next
+        $method = 'Get'
+    }
 }
 
 function Resolve-XdrAuthenticationResponse {
     param(
         $Response,
         [Parameter(Mandatory)]
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session
+        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
+        [uri]$NativeCallback,
+        [switch]$ValidateConfirmation,
+        [switch]$RejectErrors
     )
 
     $currentResponse = $Response
+    $authState = $null
+    $formSubmitted = $false
+    $redirectCount = 0
 
-    for ($redirectCount = 0; $redirectCount -lt 5 -and $null -ne $currentResponse; $redirectCount++) {
-        $authState = Get-XdrAuthStateFromResponse -Response $currentResponse
-        if ($authState) {
-            return [pscustomobject]@{
-                AuthState = $authState
-                Response  = $currentResponse
+    while ($null -ne $currentResponse) {
+        $location = Get-XdrResponseLocation -Response $currentResponse
+        if ($ValidateConfirmation) {
+            $status = [int]$currentResponse.StatusCode
+            if ($status -in @(301, 302, 303)) {
+                if (@($currentResponse.Headers.Location).Count -ne 1 -or [string]::IsNullOrWhiteSpace($location)) {
+                    throw 'Entra application confirmation returned an invalid redirect.'
+                }
+            } elseif ($status -lt 200 -or $status -ge 300) {
+                throw 'Entra application confirmation returned an unsuccessful response.'
+            } else {
+                $location = $null
             }
         }
-
-        if (Test-XdrSecurityPortalFormPostResponse -Response $currentResponse) {
-            $currentResponse = Complete-XdrSecurityPortalFormPost -Response $currentResponse -Session $Session
+        if (-not $ValidateConfirmation -or -not $location) {
+            $authState = Get-XdrAllowedAuthStateFromResponse -Response $currentResponse -RejectErrors:($ValidateConfirmation -or $RejectErrors)
+            if ($authState -or $formSubmitted) { break }
+            $formBody = Get-XdrSecurityPortalFormBody -Response $currentResponse
+        } else {
+            $formBody = $null
+        }
+        if ($formBody) {
+            $portalUri = if ($currentResponse.BaseResponse.ResponseUri) {
+                $currentResponse.BaseResponse.ResponseUri.GetLeftPart([UriPartial]::Path)
+            } else {
+                'https://security.microsoft.com/'
+            }
+            $currentResponse = Complete-XdrSecurityPortalFormPost -Body $formBody -Session $Session -PortalUri $portalUri
+            $formSubmitted = $true
             continue
         }
 
-        $location = Get-XdrResponseLocation -Response $currentResponse
         if (-not $location) {
             break
         }
@@ -419,20 +541,79 @@ function Resolve-XdrAuthenticationResponse {
             [uri]'https://login.microsoftonline.com/'
         }
 
-        $nextUri = [uri]::new($baseUri, $location)
+        $nextUri = $null
+        if (-not [uri]::TryCreate([uri]$baseUri, $location, [ref]$nextUri)) {
+            throw 'Authentication returned an invalid redirect destination.'
+        }
         if ($nextUri.Scheme -notin @('http', 'https')) {
-            Write-Verbose "Authentication redirect reached native callback URI $nextUri; stopping redirect resolution."
+            if ($ValidateConfirmation) {
+                $query = [System.Web.HttpUtility]::ParseQueryString($nextUri.Query)
+                $codes = @($query.GetValues('code'))
+                if (-not $NativeCallback -or $nextUri.GetLeftPart([UriPartial]::Path) -cne $NativeCallback.AbsoluteUri -or
+                    $nextUri.UserInfo -or $nextUri.Fragment -or $codes.Count -ne 1 -or
+                    [string]::IsNullOrWhiteSpace($codes[0]) -or @($query.AllKeys | Where-Object { $_ -like 'error*' }).Count -gt 0) {
+                    throw 'Entra application confirmation returned an invalid completion callback.'
+                }
+            }
+            Write-Verbose 'Authentication redirect reached a native callback URI.'
             break
         }
 
-        Write-Verbose "Following authentication redirect to $nextUri"
-        $currentResponse = Invoke-WebRequest -UseBasicParsing -Method Get -Uri $nextUri -WebSession $Session -MaximumRedirection 10 -SkipHttpErrorCheck -Verbose:$false
+        if ($nextUri.Scheme -cne 'https' -or $nextUri.Port -ne 443 -or $nextUri.UserInfo -or
+            $nextUri.Host -notin @('login.microsoftonline.com', 'login.microsoft.com', 'login.windows.net', 'security.microsoft.com')) {
+            throw 'Authentication returned an untrusted redirect destination.'
+        }
+        if ($redirectCount -ge 5) { throw 'Authentication exceeded the redirect limit.' }
+        $currentResponse = Invoke-XdrRedirectCapturingWebRequest -Method Get -Uri $nextUri -Session $Session
+        $redirectCount++
     }
 
     return [pscustomobject]@{
-        AuthState = (Get-XdrAuthStateFromResponse -Response $currentResponse)
+        AuthState = $authState
         Response  = $currentResponse
     }
+}
+
+function Invoke-XdrEntraApplicationConfirmation {
+    param(
+        $AuthState,
+        [uri]$AuthorizationUri,
+        [guid]$ExpectedClientId,
+        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
+        [uri]$NativeCallback
+    )
+
+    $null = Assert-XdrPasskeyEntraUri $AuthorizationUri
+    $clientFields = @{}
+    foreach ($name in 'appId', 'clientId', 'client_id', 'applicationId', 'sClientId') {
+        $property = $AuthState.PSObject.Properties[$name]
+        if ($property) { $clientFields[$name] = $property.Value }
+    }
+    Assert-XdrPasskeyApplicationClient -Page $clientFields -AuthorizationUri $AuthorizationUri -ExpectedClientId $ExpectedClientId
+    foreach ($name in 'canary', 'sFT', 'correlationId', 'sCtx') {
+        if ($AuthState.$name -isnot [string] -or [string]::IsNullOrWhiteSpace($AuthState.$name)) {
+            throw 'Entra application confirmation state is missing or malformed.'
+        }
+    }
+    $body = @{
+        ContinueAuth    = 'true'
+        i19             = Get-Random -Minimum 1000 -Maximum 9999
+        canary          = $AuthState.canary
+        iscsrfspeedbump = 'false'
+        flowToken       = $AuthState.sFT
+        hpgrequestid    = $AuthState.correlationId
+        ctx             = $AuthState.sCtx
+    }
+    try {
+        $response = Invoke-XdrRedirectCapturingWebRequest -Uri 'https://login.microsoftonline.com/appverify' -Method Post -Body $body -Session $Session
+    } catch {
+        $Error.Remove($_)
+        throw 'Entra application confirmation request failed.'
+    }
+    if ([int]$response.StatusCode -in @(307, 308)) {
+        throw 'Entra application confirmation refused a POST-preserving redirect.'
+    }
+    Resolve-XdrAuthenticationResponse -Response $response -Session $Session -NativeCallback $NativeCallback -ValidateConfirmation
 }
 
 function Get-XdrSupportedMfaOption {
@@ -698,7 +879,6 @@ function Invoke-XdrCredentialAuthentication {
             'PhoneAppOTP' {
                 if ($TotpSecret) {
                     $verificationCode = Get-XdrTotpCode -Secret $TotpSecret
-                    Write-Verbose "Computed TOTP code: $verificationCode"
                 } else {
                     Write-Host "Enter the code from your authenticator app:"
                     $verificationCode = Read-Host "Code"
@@ -812,7 +992,7 @@ function Invoke-XdrCredentialAuthentication {
                 $skipResponseState = Get-XdrAuthStateFromResponse -Response $skipResponse
             }
 
-            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session
+            $skipOutcome = Resolve-XdrAuthenticationResponse -Response $skipResponse -Session $session -RejectErrors
             $authState = $skipOutcome.AuthState
         } else {
             throw "MFA registration is required for this account and cannot be skipped."
@@ -821,23 +1001,9 @@ function Invoke-XdrCredentialAuthentication {
     #endregion
 
     #region Handle interrupt pages (CmsiInterrupt, KmsiInterrupt, ConvergedSignIn)
-    # This section is identical to the passkey flow interrupt handling
     $debug = $authState
 
     $interruptHandlers = @{
-        "CmsiInterrupt"   = @{
-            Uri    = "https://login.microsoftonline.com/appverify"
-            Method = "Post"
-            Body   = { @{
-                    ContinueAuth    = "true"
-                    i19             = Get-Random -Minimum 1000 -Maximum 9999
-                    canary          = $debug.canary
-                    iscsrfspeedbump = "false"
-                    flowToken       = $debug.sFT
-                    hpgrequestid    = $debug.correlationId
-                    ctx             = $debug.sCtx
-                } }
-        }
         "KmsiInterrupt"   = @{
             Uri    = "https://login.microsoftonline.com/kmsi"
             Method = "Post"
@@ -860,33 +1026,42 @@ function Invoke-XdrCredentialAuthentication {
     $loopCount = 0
     $lastPageId = $null
     $authFailed = $false
+    $applicationConfirmed = $false
 
-    while ($debug -and $debug.pgid -in $interruptHandlers.Keys) {
+    while ($debug -and ($debug.pgid -eq 'CmsiInterrupt' -or $debug.pgid -in $interruptHandlers.Keys)) {
         $currentPageId = $debug.pgid
+        if ($currentPageId -eq 'CmsiInterrupt' -and $applicationConfirmed) {
+            throw 'Entra repeated the application confirmation prompt.'
+        }
         if ($currentPageId -eq $lastPageId -or ++$loopCount -gt 10) {
             $authFailed = $true
             Write-Verbose "Stuck in interrupt loop (lastPageId: $lastPageId, currentPageId: $currentPageId, loopCount: $loopCount)"
             break
         }
         $lastPageId = $currentPageId
-        $handler = $interruptHandlers[$currentPageId]
         Write-Verbose "Handling interrupt: $currentPageId"
-
-        $reqParams = @{
-            Uri                = if ($handler.Uri -is [scriptblock]) { & $handler.Uri } else { $handler.Uri }
-            Method             = $handler.Method
-            WebSession         = $session
-            UseBasicParsing    = $true
-            SkipHttpErrorCheck = $true
-            MaximumRedirection = 10
-            Verbose            = $false
+        if ($currentPageId -eq 'CmsiInterrupt') {
+            $applicationConfirmed = $true
+            $interruptOutcome = Invoke-XdrEntraApplicationConfirmation -AuthState $debug -AuthorizationUri $authUrl `
+                -ExpectedClientId '04b07795-8ddb-461a-bbee-02f9e1bf7b46' -Session $session `
+                -NativeCallback 'msauth.com.msauth.unsignedapp://auth'
+        } else {
+            $handler = $interruptHandlers[$currentPageId]
+            $reqParams = @{
+                Uri                = if ($handler.Uri -is [scriptblock]) { & $handler.Uri } else { $handler.Uri }
+                Method             = $handler.Method
+                WebSession         = $session
+                UseBasicParsing    = $true
+                SkipHttpErrorCheck = $true
+                MaximumRedirection = 10
+                Verbose            = $false
+            }
+            if ($handler.Body) { $reqParams.Body = & $handler.Body }
+            $respFinalize = Invoke-WebRequest @reqParams
+            $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session -RejectErrors
         }
-        if ($handler.Body) { $reqParams.Body = & $handler.Body }
-
-        $respFinalize = Invoke-WebRequest @reqParams
         Start-Sleep -Milliseconds 300
 
-        $interruptOutcome = Resolve-XdrAuthenticationResponse -Response $respFinalize -Session $session
         $debug = $interruptOutcome.AuthState
         if (-not $debug -or -not $debug.pgid) {
             break

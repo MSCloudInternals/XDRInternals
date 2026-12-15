@@ -22,9 +22,14 @@
 
     )
 
+    $TenantId = (Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue).Value
+    if (-not $TenantId -and $script:headers) {
+        $TenantId = $script:headers['x-tid']
+    }
+
     Write-Verbose "Checking cached XSRF token validity"
     # Check if cached XSRF token is still valid
-    $cachedXsrfToken = Get-XdrCache -CacheKey "XsrfToken" -ErrorAction SilentlyContinue
+    $cachedXsrfToken = Get-XdrCache -CacheKey "XsrfToken" -TenantId $TenantId -ErrorAction SilentlyContinue
     if ($cachedXsrfToken -and $cachedXsrfToken.NotValidAfter -gt (Get-Date)) {
         Write-Verbose "Cached XSRF token is still valid. Skipping session update."
         return
@@ -32,14 +37,6 @@
 
     Write-Verbose "Cached XSRF token expired or not found. Updating session cookies for XDR webpage requests"
 
-    $TenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-    # Normalize TenantId from cache: use .Value when present, otherwise keep existing string
-    if ($TenantId -and -not ($TenantId -is [string])) {
-        $valueProperty = $TenantId.PSObject.Properties['Value']
-        if ($valueProperty) {
-            $TenantId = $valueProperty.Value
-        }
-    }
     # Check if script variables exist
     if (Test-Path variable:script:session) {
         # Update session and headers in script scope
@@ -71,7 +68,7 @@
     }
     $script:headers["X-XSRF-TOKEN"] = $xsrfToken
     Write-Verbose "Caching validated XSRF token with 5 minute TTL"
-    Set-XdrCache -CacheKey "XsrfToken" -Value $xsrfToken -TTLMinutes 5
+    Set-XdrCache -CacheKey "XsrfToken" -Value $xsrfToken -TTLMinutes 5 -TenantId $TenantId
 
     if ($PreviousSccAuthValue -ne $script:session.cookies.GetCookies("https://security.microsoft.com")['sccauth'].Value) {
         Write-Verbose "sccauth cookie has been updated."

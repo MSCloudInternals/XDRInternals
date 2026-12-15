@@ -46,7 +46,7 @@
 
         try {
             Write-Verbose "Retrieving XDR Live Response configuration"
-            $result = Get-XdrEndpointFeatureSettings -Area LiveResponse
+            $result = Get-XdrEndpointFeatureConfiguration -Area LiveResponse
 
             Set-XdrCache -CacheKey "GetXdrEndpointConfigurationLiveResponse" -Value $result -TTLMinutes 30
             return $result

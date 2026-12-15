@@ -48,7 +48,7 @@
 
         Write-Verbose "Retrieving GetXdrEndpointConfigurationAdvancedFeatures data"
         try {
-            $result = Get-XdrEndpointFeatureSettings -Area AdvancedFeatures
+            $result = Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
             Set-XdrCache -CacheKey "GetXdrEndpointConfigurationAdvancedFeatures" -Value $result -TTLMinutes 30
             return $result
         } catch {

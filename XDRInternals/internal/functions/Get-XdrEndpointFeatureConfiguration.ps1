@@ -1,4 +1,4 @@
-﻿function Get-XdrEndpointFeatureSettings {
+﻿function Get-XdrEndpointFeatureConfiguration {
     <#
     .SYNOPSIS
         Reads current Endpoint feature settings directly from Defender.
@@ -10,7 +10,7 @@
         The group of Endpoint settings to retrieve.
 
     .EXAMPLE
-        Get-XdrEndpointFeatureSettings -Area AdvancedFeatures
+        Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
     #>
     [CmdletBinding()]
     param (

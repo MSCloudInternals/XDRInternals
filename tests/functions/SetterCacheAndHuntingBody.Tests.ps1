@@ -2,7 +2,10 @@
     InModuleScope XDRInternals {
         BeforeEach {
             $savedCache = $script:XdrCacheStore
+            $savedHeaders = $script:headers
             $script:XdrCacheStore = @{}
+            $script:headers = @{ 'x-tid' = 'fixture-tenant'; 'tenant-id' = 'fixture-tenant' }
+            Set-XdrCache -CacheKey XdrTenantId -Value 'fixture-tenant' -TTLMinutes 30
             $advancedKey = 'GetXdrEndpointConfigurationAdvancedFeatures'
             $responseKey = 'GetXdrEndpointConfigurationLiveResponse'
             Set-XdrCache -CacheKey $advancedKey -TTLMinutes 30 -Value (
@@ -24,7 +27,10 @@
             Mock Invoke-XdrPortalWriteRequest {}
         }
 
-        AfterEach { $script:XdrCacheStore = $savedCache }
+        AfterEach {
+            $script:XdrCacheStore = $savedCache
+            $script:headers = $savedHeaders
+        }
 
         It 'leaves both cached objects intact after WhatIf' {
             Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -LiveResponse:$true -WhatIf
@@ -77,20 +83,14 @@
         }
 
         It 'does not send the fresh payload after the preflight connection changes' {
-            $savedHeaders = $script:headers
-            $script:headers = @{ 'x-tid' = 'original'; 'tenant-id' = 'original' }
             Mock Invoke-RestMethod {
                 $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
                 [pscustomobject]@{ MagellanOptOut = $true }
             } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/GetAdvancedFeaturesSetting' }
-            try {
-                {
-                    Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -Confirm:$false -ErrorAction Stop
-                } | Should -Throw '*XDR connection changed*'
-                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
-            } finally {
-                $script:headers = $savedHeaders
-            }
+            {
+                Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*XDR connection changed*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
         }
     }
 }

@@ -284,7 +284,7 @@
 
             # Get current configuration
             & $checkSettingsConnection
-            $currentConfig = Get-XdrEndpointFeatureSettings -Area AdvancedFeatures
+            $currentConfig = Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
             if ($null -eq $currentConfig) {
                 throw 'Defender did not return Advanced Features settings.'
             }
@@ -394,7 +394,7 @@
 
             # Get current configuration
             & $checkSettingsConnection
-            $currentConfig = Get-XdrEndpointFeatureSettings -Area LiveResponse
+            $currentConfig = Get-XdrEndpointFeatureConfiguration -Area LiveResponse
             if ($null -eq $currentConfig) {
                 throw 'Defender did not return Live Response settings.'
             }

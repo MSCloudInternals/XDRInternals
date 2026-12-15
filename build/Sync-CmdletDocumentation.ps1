@@ -606,6 +606,17 @@ foreach ($file in $cmdletFiles) {
         }
     }
     
+    if ($cmdletName -eq 'Get-XdrIncidentCase') {
+        # Keep the captured list filter intact. The named replay maps only the detail GET
+        # because the list's arbitrary browser filter exceeds the cmdlet's typed selectors.
+        $detailMappings = @($apiMappings | Where-Object { $_.ApiUri -cmatch '/cases/incidents/\{CaseId\}$' })
+        $apiMappings.Clear()
+        foreach ($mapping in $detailMappings) {
+            $mapping.Method = 'GET'
+            [void]$apiMappings.Add($mapping)
+        }
+    }
+
     if ($cmdletName -eq 'Get-XdrReport' -and $reportCatalog.Count -gt 0) {
         $apiMappings.Clear()
         foreach ($definition in $reportCatalog) {

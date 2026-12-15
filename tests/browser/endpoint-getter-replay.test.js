@@ -230,3 +230,29 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         });
     }
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} incident case detail preserves the decimal string CaseId`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents';
+        const id = '9007199254740993';
+        const detail = `${root}/${id}`;
+        assert.equal(capture({ method: 'GET', url: detail }),
+            `# Get-XdrIncidentCase\nGet-XdrIncidentCase -CaseId "${id}"`);
+        assert.match(capture({ method: 'GET', url: `${detail}?q=1` }), /^Invoke-XdrRestMethod /);
+        assert.match(capture({ method: 'GET', url: `${root}/not-a-case-id` }), /^Invoke-XdrRestMethod /);
+        assert.match(capture({ method: 'POST', url: detail }), /^Invoke-XdrRestMethod /);
+    });
+
+    test(`${browser} incident case list replay retains its captured filter`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list';
+        const filter = 'lastModifiedDateTime ge 2025-04-30T02:45:00.125Z';
+        const code = capture({ method: 'POST', url }, {
+            method: 'POST',
+            requestBody: raw(JSON.stringify({ filter }))
+        });
+        assert.match(code, /^Invoke-XdrRestMethod /);
+        assert.ok(code.includes(filter));
+    });
+}

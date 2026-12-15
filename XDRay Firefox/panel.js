@@ -83,6 +83,20 @@ function processRequest(request) {
         const regex = new RegExp(regexStr, 'i');
         if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' && request.request.url !== map.ApiUri) continue;
 
+        if (map.Cmdlet === 'Get-XdrIncidentCase') {
+            const template = getDefenderRequestPath(new URL(map.ApiUri));
+            const placeholder = '{CaseId}';
+            if (!template?.endsWith(placeholder)) continue;
+            const prefix = template.slice(0, -placeholder.length);
+            if (url.search || getDefenderRequestPath(url) !== url.pathname || !url.pathname.startsWith(prefix)) continue;
+            const caseId = url.pathname.slice(prefix.length);
+            if (!/^[0-9]+$/.test(caseId)) continue;
+            matchedCmdlet = map.Cmdlet;
+            matchedParams = { CaseId: `fixed:${caseId}` };
+            matchedApiUri = map.ApiUri;
+            break;
+        }
+
         if (regex.test(url.pathname) || url.pathname.toLowerCase() === mappingPath.toLowerCase()) {
             matchedCmdlet = map.Cmdlet;
             matchedParams = map.Parameters;

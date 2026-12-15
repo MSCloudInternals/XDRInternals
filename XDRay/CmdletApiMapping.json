@@ -501,6 +501,11 @@
     }
   },
   {
+    "Cmdlet": "Get-XdrIncidentCase",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/{CaseId}",
+    "Method": "GET"
+  },
+  {
     "Cmdlet": "Get-XdrMtoTenantList",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtoapi/tenants/TenantPicker"
   },

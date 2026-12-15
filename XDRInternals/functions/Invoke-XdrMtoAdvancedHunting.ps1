@@ -12,8 +12,9 @@
         The KQL query to execute. This is a required parameter.
 
     .PARAMETER TenantIds
-        Array of tenant IDs (GUIDs) to query. If not provided, uses the tenant ID from the cache
-        (the currently selected tenant in MTO view).
+        Array of accessible tenant IDs (GUIDs) to query. If omitted, queries only the selected
+        tenant, or the current connection tenant if the picker has no selection. Conflicting
+        selections require explicit tenant IDs. All targets must be accessible in the tenant picker.
 
     .PARAMETER DaysAgo
         Number of days to look back from now for the query time range. Default is 7 days.
@@ -117,33 +118,37 @@
         [hashtable]$SelectedWorkspaces
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
     process {
-        # Determine TenantIds - if not provided, get from cache
-        if (-not $TenantIds) {
-            Write-Verbose "No TenantIds provided, attempting to retrieve from cache"
-            try {
-                $cachedTenantList = Get-XdrCache -CacheKey "XdrTenants" -ErrorAction Stop
-                if ($cachedTenantList.Value) {
-                    # Get the selected tenant from the cached list
-                    $TenantIds = $cachedTenantList.Value | Select-Object -Unique -ExpandProperty tenantId
-                    Write-Verbose "Using tenant from cache: $($TenantIds.name) ($($TenantIds.tenantId))"
-                } else {
-                    $XdrTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-                    $tenantId = $XdrTenantId.Value
-                    $TenantIds = @($tenantId)
-                    Write-Warning "No tenant list found in cache. Using cached TenantId: $tenantId"
-                }
-            } catch {
-                Write-Error "Failed to retrieve tenant information from cache. Please provide TenantIds explicitly or ensure you're connected to MTO."
-                return
+        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
+        [string[]]$targetIds = $TenantIds
+        if (-not $PSBoundParameters.ContainsKey('TenantIds')) {
+            $selected = @($tenants | Where-Object { $_.selected -eq $true })
+            $currentId = (Get-XdrCache -CacheKey XdrTenantId -ErrorAction SilentlyContinue).Value
+            if ($selected.Count -gt 1 -or ($selected.Count -eq 1 -and $currentId -and $selected[0].tenantId -ne $currentId)) {
+                throw 'Tenant selection is ambiguous. Supply the intended TenantIds explicitly.'
             }
-        } else {
-            Write-Verbose "Using provided TenantIds: $($TenantIds -join ', ')"
+            $targetIds = if ($selected.Count -eq 1) { $selected[0].tenantId } else { $currentId }
         }
+        if (-not $targetIds) {
+            throw 'No hunting target tenant was specified or selected.'
+        }
+
+        foreach ($id in $targetIds) {
+            $guid = [guid]::Empty
+            if (-not [guid]::TryParseExact($id, 'D', [ref]$guid) -or $guid -eq [guid]::Empty) {
+                throw 'TenantIds must contain valid, nonempty tenant GUIDs.'
+            }
+            $matching = @($tenants | Where-Object { $_.tenantId -eq $id })
+            if ($matching.Count -ne 1 -or $matching[0].lostAccess -ne $false) {
+                throw "Cannot verify access to tenant '$id' in the MTO tenant picker."
+            }
+        }
+        foreach ($workspaceTenant in $SelectedWorkspaces.Keys) {
+            if ($workspaceTenant -notin $targetIds) {
+                throw 'SelectedWorkspaces contains a tenant outside the hunting target list.'
+            }
+        }
+        Write-Verbose "Using hunting tenant IDs: $($targetIds -join ', ')"
 
         # Calculate StartTime based on parameter set
         switch ($PSCmdlet.ParameterSetName) {
@@ -175,8 +180,8 @@
         $body.Add("StartTime"        , $startTimeString)
         $body.Add("EndTime"          , $endTimeString)
         $body.Add("MaxRecordCount"   , $null)
-        $body.Add("TenantIds"        , $TenantIds)
-        $body.Add("tenantIds"        , $TenantIds)
+        $body.Add("TenantIds"        , $targetIds)
+        $body.Add("tenantIds"        , $targetIds)
 
         Write-Debug "Request Body: $($body | ConvertTo-Json -Depth 10 -Compress)"
 
@@ -193,7 +198,7 @@
 
         # Create custom MTO context header
         $mtoContextHeader = @{
-            targetTenantIds = $TenantIds
+            targetTenantIds = $targetIds
             stoTimeoutInMs  = 600000
         } | ConvertTo-Json -Compress
         
@@ -205,7 +210,7 @@
 
         $Uri = "https://mto.security.microsoft.com/apiproxy/mtoapi/mtp/huntingService/queryExecutor?useFanOut=true"
         
-        Write-Verbose "Executing MTO Advanced Hunting query across $($TenantIds.Count) tenant(s)"
+        Write-Verbose "Executing MTO Advanced Hunting query across $($targetIds.Count) tenant(s)"
         
         try {
             Write-Debug "Request URI: $Uri"

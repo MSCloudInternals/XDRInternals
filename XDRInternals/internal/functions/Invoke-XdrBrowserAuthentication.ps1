@@ -1154,6 +1154,7 @@ function Invoke-XdrBrowserAuthentication {
             EstsAuthCookieValue = if ($selectedEstsCookie) { $selectedEstsCookie.value } else { $null }
             SccAuthCookieValue  = $selectedSccAuth
             XsrfToken           = $selectedXsrfToken
+            RetainedProfilePath = if (-not $profileConfiguration.CleanupProfileOnExit) { $profileDirectory }
         }
     } finally {
         if ($browserProcess) {

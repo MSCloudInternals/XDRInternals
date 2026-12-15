@@ -96,6 +96,7 @@
 
     begin {
         Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot
     }
 
     process {
@@ -132,7 +133,9 @@
             if ($PSCmdlet.ShouldProcess($Name, "Create Advanced Hunting function")) {
                 Write-Verbose "Creating Advanced Hunting function: $Name"
 
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                Assert-XdrPortalConnection -Connection $connection
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $connection.Session -Headers $connection.Headers
+                Clear-XdrCache -CacheKey 'XdrAdvancedHuntingFunction' -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                 Write-Verbose "Successfully created function with ID: $($result.Id)"
                 $result

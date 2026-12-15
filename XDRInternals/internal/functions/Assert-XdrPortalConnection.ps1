@@ -1,0 +1,14 @@
+﻿function Assert-XdrPortalConnection {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [pscustomobject]$Connection
+    )
+
+    $current = Get-XdrPortalConnectionSnapshot
+    if (-not [object]::ReferenceEquals($Connection.Session, $current.Session) -or
+        -not [object]::ReferenceEquals($Connection.Headers, $current.Headers) -or
+        $Connection.TenantId -ne $current.TenantId -or $Connection.TenantHeader -ne $current.TenantHeader) {
+        throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+    }
+}

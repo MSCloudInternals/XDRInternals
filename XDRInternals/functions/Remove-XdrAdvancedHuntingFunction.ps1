@@ -52,6 +52,7 @@
 
     begin {
         Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot
     }
 
     process {
@@ -66,8 +67,10 @@
             } else {
                 # Verify the function exists by forcing a fresh retrieval
                 Write-Verbose "Verifying function with ID $Id exists"
+                Assert-XdrPortalConnection -Connection $connection
                 $existingFunction = Get-XdrAdvancedHuntingFunction -Id $Id -Force
 
+                Assert-XdrPortalConnection -Connection $connection
                 if (-not $existingFunction) {
                     throw "No Advanced Hunting function found with ID '$Id'. Cannot remove a non-existent function."
                 }
@@ -80,10 +83,11 @@
             if ($PSCmdlet.ShouldProcess("$functionName (ID: $Id)", "Remove Advanced Hunting function")) {
                 Write-Verbose "Removing Advanced Hunting function: $functionName (ID: $Id)"
 
-                $null = Invoke-RestMethod -Uri $Uri -Method Delete -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                Assert-XdrPortalConnection -Connection $connection
+                $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Delete -WebSession $connection.Session -Headers $connection.Headers
 
                 # Clear the cache for the Get cmdlet
-                Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -ErrorAction SilentlyContinue
+                Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                 Write-Verbose "Successfully removed function with ID: $Id"
             }

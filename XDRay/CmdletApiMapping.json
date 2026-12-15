@@ -32,10 +32,6 @@
   },
   {
     "Cmdlet": "Get-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/{Id}"
-  },
-  {
-    "Cmdlet": "Get-XdrAdvancedHuntingFunction",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/functions/defender/savedfunctions/{Id}"
   },
   {
@@ -3136,17 +3132,6 @@
   },
   {
     "Cmdlet": "New-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions",
-    "Parameters": {
-      "Description": "body.Description",
-      "FolderPath": "body.Path",
-      "IsShared": "body.IsShared",
-      "KQLQuery": "body.Body",
-      "Name": "body.Name"
-    }
-  },
-  {
-    "Cmdlet": "New-XdrAdvancedHuntingFunction",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions",
     "Method": "POST",
     "Parameters": {
@@ -3190,10 +3175,6 @@
   },
   {
     "Cmdlet": "Remove-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/{Id}"
-  },
-  {
-    "Cmdlet": "Remove-XdrAdvancedHuntingFunction",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/huntingService/savedFunctions/{Id}"
   },
   {
@@ -3212,18 +3193,6 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/aatp/odata/EntityRemediatorCredentials/delete",
     "Parameters": {
       "Id": "body.id"
-    }
-  },
-  {
-    "Cmdlet": "Set-XdrAdvancedHuntingFunction",
-    "ApiUri": "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/{Id}",
-    "Parameters": {
-      "Description": "body.Description",
-      "FolderPath": "body.Path",
-      "Id": "body.Id",
-      "IsShared": "body.IsShared",
-      "KQLQuery": "body.Body",
-      "Name": "body.Name"
     }
   },
   {

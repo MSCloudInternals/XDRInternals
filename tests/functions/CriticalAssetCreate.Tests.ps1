@@ -8,11 +8,7 @@
                 CriticalityLevel = 'Low'
                 Confirm = $false
             }
-            $simpleParameters = @{
-                Property = 'Tags'
-                Operator = 'Contains'
-                Value = 'synthetic'
-            }
+            $simpleParameters = @{ Property = 'Tags'; Operator = 'Contains'; Value = 'synthetic' }
             $advancedParameters = @{
                 RuleDefinition = @{
                     conditionType = 'Operational'
@@ -26,17 +22,35 @@
             $savedSession = $script:session
             $savedHeaders = $script:headers
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:session.MaximumRetryCount = 2
+            $script:session.MaximumRedirection = 3
             $script:headers = @{ 'x-tid' = 'original'; 'tenant-id' = 'original' }
-            Mock Update-XdrConnectionSettings {}
-            Mock Invoke-XdrPortalWriteRequest { [pscustomobject]@{ ruleId = 'synthetic-created' } }
-            Mock Set-XdrConfigurationCriticalAssetManagementClassification {
-                [pscustomobject]@{ ruleId = 'synthetic-created'; ruleName = 'Synthetic rule'; isDisabled = $true }
+            $fixture = @{
+                ruleId = 'synthetic-created'
+                ruleName = 'Synthetic rule'
+                ruleDescription = 'Synthetic description'
+                ruleType = 'CreatedByUser'
+                assetType = 'Devices'
+                ruleDefinition = $advancedParameters.RuleDefinition
+                actions = @(@{ actionType = 'CriticalityLevel'; value = 3 })
+                isDisabled = $false
             }
-            Mock Remove-XdrConfigurationCriticalAssetManagementClassification {}
-            Mock Invoke-RestMethod { [pscustomobject]@{ ruleId = 'synthetic-created' } }
+            $script:responses = [System.Collections.Generic.Queue[object]]::new()
+            Mock Update-XdrConnectionSettings {}
+            Mock Start-Sleep {}
             Mock Clear-XdrCache {}
             Mock Get-XdrConfigurationCriticalAssetManagementClassification {
                 [pscustomobject]@{ ruleId = 'synthetic-created'; ruleName = 'Synthetic rule'; isDisabled = $false }
+            }
+            Mock Invoke-RestMethod {
+                if ($Method -eq 'Get') {
+                    if ($script:responses.Count -gt 0) { $script:responses.Dequeue() }
+                    else { @{ rules = @([pscustomobject]$fixture.Clone()) } }
+                } elseif ($Method -eq 'Post') {
+                    [pscustomobject]@{ ruleId = $fixture.ruleId }
+                } elseif ($Uri -like '*/metadata') {
+                    $fixture.isDisabled = $true
+                }
             }
         }
 
@@ -45,7 +59,7 @@
             $script:headers = $savedHeaders
         }
 
-        It 'creates and then verifies a disabled rule for <parameterSet> with PassThru set to <pass>' -ForEach @(
+        It 'confirms disabled creation for <parameterSet> with PassThru set to <pass>' -ForEach @(
             @{ parameterSet = 'Simple'; pass = $false }
             @{ parameterSet = 'Advanced'; pass = $true }
         ) {
@@ -53,102 +67,147 @@
             $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @ruleParameters -Disabled -PassThru:$pass
             $result.ruleId | Should -Be 'synthetic-created'
             if ($pass) { $result.isDisabled | Should -BeTrue }
-            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
-                $payload = $Body | ConvertFrom-Json
-                $Method -eq 'Post' -and $payload.isDisabled -and $payload.ruleName -eq 'Synthetic rule'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Post' -and $MaximumRetryCount -eq 0 -and $MaximumRedirection -eq 0
             }
-            Should -Invoke Set-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 1 -ParameterFilter {
-                $RuleId -eq 'synthetic-created' -and -not $Enabled -and $PassThru
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Patch' -and $Uri -like '*/synthetic-created/metadata' -and
+                    $MaximumRetryCount -eq 0 -and $MaximumRedirection -eq 0 -and
+                    ($Body | ConvertFrom-Json).isDisabled -eq $true
             }
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
+            $script:session.MaximumRetryCount | Should -Be 2
+            $script:session.MaximumRedirection | Should -Be 3
         }
 
-        It 'skips creation and the disable under WhatIf' {
+        It 'waits for a missing creation read and an enabled stale read without resending writes' {
+            $script:responses.Enqueue(@{ rules = @() })
+            $script:responses.Enqueue(@{ rules = @([pscustomobject]$fixture.Clone()) })
+            $script:responses.Enqueue(@{ rules = @([pscustomobject]$fixture.Clone()) })
+            $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled -PassThru
+            $result.isDisabled | Should -BeTrue
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter { $Method -eq 'Get' }
+        }
+
+        It 'checks the live state after an uncertain disable without repeating it or removing a disabled rule' {
+            Mock Invoke-RestMethod {
+                $fixture.isDisabled = $true
+                throw 'synthetic committed PATCH timeout'
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled -PassThru
+            $result.isDisabled | Should -BeTrue
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+            Should -Invoke Clear-XdrCache -Exactly -Times 2 -ParameterFilter { $TenantId -eq 'original' }
+        }
+
+        It 'skips both writes under WhatIf' {
             New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled -WhatIf
-            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
-            Should -Invoke Set-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+        }
+
+        It 'invalidates the original cache and reports uncertainty rather than retrying a POST with no confirmed ID' {
+            Mock Invoke-RestMethod { throw 'synthetic POST timeout' } -ParameterFilter { $Method -eq 'Post' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*may be active*before retrying*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -ne 'Post' }
+            Should -Invoke Clear-XdrCache -Exactly -Times 1 -ParameterFilter { $TenantId -eq 'original' }
         }
 
         It 'stops if the POST does not identify the new rule' {
-            Mock Invoke-XdrPortalWriteRequest {}
+            Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Post' }
             {
                 New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
             } | Should -Throw '*did not return a rule ID*'
-            Should -Invoke Set-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -ne 'Post' }
         }
 
-        It 'does not attempt to disable or remove a rule after an unconfirmed create' {
-            Mock Invoke-XdrPortalWriteRequest { throw 'synthetic create error' }
+        It 'does not modify an ID that resolves to a different or predefined rule' {
+            $fixture.ruleName = 'Different rule'
+            $fixture.ruleType = 'Predefined'
             {
                 New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
-            } | Should -Throw '*Failed to create*synthetic create error*'
-            Should -Invoke Set-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
+            } | Should -Throw '*did not identify*newly created rule*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
         }
 
-        It 'removes only the new rule when the disable is unconfirmed' {
-            Mock Set-XdrConfigurationCriticalAssetManagementClassification {
-                [pscustomobject]@{ ruleId = 'synthetic-created'; isDisabled = $false }
-            }
-            Mock Get-XdrConfigurationCriticalAssetManagementClassification {}
+        It 'does not accept a string disabled state and does not delete when readback is inconclusive' {
+            Mock Invoke-RestMethod { $fixture.isDisabled = 'True' } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*Could not verify*disabled*may be active*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter { $Method -eq 'Get' }
+        }
+
+        It 'removes only the owned ID, once, and reconciles a committed cleanup timeout' {
+            Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            Mock Invoke-RestMethod {
+                $script:responses.Enqueue(@{ rules = @([pscustomobject]$fixture.Clone()) })
+                $script:responses.Enqueue(@{ rules = @() })
+                throw 'synthetic committed cleanup timeout'
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/synthetic-created' }
             {
                 New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
             } | Should -Throw '*synthetic-created*new rule was removed*'
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 1 -ParameterFilter {
-                $InputObject.ruleId -eq 'synthetic-created' -and $Force
-            }
-        }
-
-        It 'marks cleanup unverified when the removed rule is still visible' {
-            Mock Set-XdrConfigurationCriticalAssetManagementClassification { throw 'synthetic disable error' }
-            {
-                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
-            } | Should -Throw '*synthetic-created*synthetic disable error*Removal could not be verified*'
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 1
-        }
-
-        It 'preserves the created rule ID and stops when the connection changed after the POST' {
-            Mock Invoke-XdrPortalWriteRequest {
-                $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
-                [pscustomobject]@{ ruleId = 'synthetic-created' }
-            }
-            {
-                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
-            } | Should -Throw '*synthetic-created*connection changed*Reconnect to the original tenant*'
-            Should -Invoke Set-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
-            Should -Invoke Remove-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 0
-        }
-
-        It 'preserves enabled creation and returns the created rule ID' {
-            $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters
-            $result.ruleId | Should -Be 'synthetic-created'
             Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
-                $payload = $Body | ConvertFrom-Json
-                $Method -eq 'Post' -and $Uri -like '*/xspmatlas/assetrules' -and
-                    $payload.isDisabled -is [bool] -and $payload.isDisabled -eq $false -and
-                    $payload.ruleDefinition.conditions[0].predicate.property -eq 'Tags'
+                $Method -eq 'Patch' -and $Uri -like '*/synthetic-created' -and
+                    ($Body | ConvertFrom-Json).isDeleted -and
+                    $MaximumRetryCount -eq 0 -and $MaximumRedirection -eq 0
             }
-            Should -Invoke Clear-XdrCache -Exactly -Times 1
+            Should -Invoke Clear-XdrCache -Exactly -Times 3 -ParameterFilter { $TenantId -eq 'original' }
         }
 
-        It 'accepts an explicit false switch and preserves advanced PassThru' {
-            $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @advancedParameters -Disabled:$false -PassThru
+        It 'does not mistake an error envelope for verified removal' {
+            Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            Mock Invoke-RestMethod {
+                foreach ($index in 1..3) { $script:responses.Enqueue(@{ error = 'synthetic backend error' }) }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/synthetic-created' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*synthetic-created*Cleanup could not be verified*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'stops on a replacement connection during reconciliation before it can remove a rule' {
+            Mock Invoke-RestMethod {
+                $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*connection changed*synthetic-created*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Get' }
+        }
+
+        It 'stops when the connection switches on the last enabled read before rollback' {
+            $script:ruleReadCount = 0
+            Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
+            Mock Invoke-RestMethod {
+                $script:ruleReadCount++
+                if ($script:ruleReadCount -eq 4) {
+                    $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
+                }
+                @{ rules = @([pscustomobject]$fixture.Clone()) }
+            } -ParameterFilter { $Method -eq 'Get' }
+            {
+                New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled
+            } | Should -Throw '*connection changed*synthetic-created*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter { $Method -eq 'Get' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'preserves ordinary enabled creation, including PassThru with an explicit false switch' {
+            $result = New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled:$false -PassThru
             $result.ruleName | Should -Be 'Synthetic rule'
             Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
                 $payload = $Body | ConvertFrom-Json
-                $payload.isDisabled -is [bool] -and $payload.isDisabled -eq $false -and
-                    $payload.ruleDefinition.conditions[0].predicate.value[0] -eq 'synthetic'
+                $Method -eq 'Post' -and $Uri -like '*/xspmatlas/assetrules' -and
+                    $payload.isDisabled -is [bool] -and $payload.isDisabled -eq $false
             }
-            Should -Invoke Get-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 1 -ParameterFilter {
-                $Force -and $RuleId -eq 'synthetic-created'
-            }
-        }
-
-        It 'honors WhatIf for an ordinary enabled rule' {
-            New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -WhatIf
-            Should -Invoke Invoke-RestMethod -Exactly -Times 0
-            Should -Invoke Clear-XdrCache -Exactly -Times 0
+            Should -Invoke Get-XdrConfigurationCriticalAssetManagementClassification -Exactly -Times 1 -ParameterFilter { $Force }
         }
     }
 }

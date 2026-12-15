@@ -68,8 +68,9 @@
     .PARAMETER Disabled
         Creates the rule and confirms it is disabled before returning. Defender
         initially creates the rule enabled, so it can affect matching assets until
-        the separate disable request succeeds. If disabling fails, the cmdlet
-        attempts to remove the newly created rule on the original connection.
+        the separate disable request succeeds. If fresh reads still show the
+        newly created rule enabled, the cmdlet attempts to remove it using the
+        original connection.
 
     .PARAMETER PassThru
         When specified, returns the full rule object after creation.
@@ -230,8 +231,9 @@
         if ($Disabled) {
             $originalSession = $script:session
             $originalHeaders = $script:headers
-            if ($null -eq $originalSession -or $null -eq $originalHeaders) {
-                throw 'No active XDR connection is available. Connect to XDR before creating a rule.'
+            if ($null -eq $originalSession -or $null -eq $originalHeaders -or
+                [string]::IsNullOrWhiteSpace($originalHeaders['x-tid'])) {
+                throw 'An active XDR tenant connection is required to create and disable a rule.'
             }
             $originalTenantId = $originalHeaders['x-tid']
             $originalTenantHeader = $originalHeaders['tenant-id']
@@ -310,17 +312,9 @@
             return
         }
 
-        try {
-            $requestBody = $body | ConvertTo-Json -Depth 10
-            if ($Disabled) {
-                if (& $connectionChanged) {
-                    throw 'The XDR connection changed before creation. Start a new invocation on the intended connection.'
-                }
-                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $requestBody -WebSession $originalSession -Headers $originalHeaders
-                if ($originalTenantId -or -not (& $connectionChanged)) {
-                    Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -TenantId $originalTenantId -ErrorAction SilentlyContinue
-                }
-            } else {
+        $requestBody = $body | ConvertTo-Json -Depth 10
+        if (-not $Disabled) {
+            try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $requestBody -WebSession $script:session -Headers $script:headers
                 Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
                 Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
@@ -328,46 +322,148 @@
                     return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $result.ruleId -Force
                 }
                 return $result
+            } catch {
+                $errorMessage = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+                throw "Failed to create Critical Asset Management rule: $errorMessage"
             }
+        }
+
+        if (& $connectionChanged) {
+            throw 'The XDR connection changed before creation. Start a new invocation on the intended connection.'
+        }
+
+        $writeRequest = @{
+            WebSession = $originalSession
+            Headers = $originalHeaders
+        }
+        $cache = @{
+            CacheKey = 'XdrConfigurationCriticalAssetManagementClassification'
+            TenantId = $originalTenantId
+            ErrorAction = 'SilentlyContinue'
+        }
+        try {
+            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $requestBody @writeRequest
         } catch {
-            $errorMessage = $_.Exception.Message
-            if ($_.ErrorDetails.Message) {
-                $errorMessage = $_.ErrorDetails.Message
-            }
-            throw "Failed to create Critical Asset Management rule: $errorMessage"
+            throw "Could not confirm creation of '$RuleName'. It may be active in the original tenant. Check there before retrying. $($_.Exception.Message)"
+        } finally {
+            Clear-XdrCache @cache
         }
 
         $ruleId = $result.ruleId
-        if ([string]::IsNullOrWhiteSpace($ruleId)) {
-            throw "Defender did not return a rule ID for '$RuleName'. Check that rule on the original connection before retrying."
-        }
-        try {
-            if (& $connectionChanged) {
-                throw 'The XDR connection changed after the rule was created.'
-            }
-            $disabledRule = Set-XdrConfigurationCriticalAssetManagementClassification -RuleId $ruleId -Enabled $false -PassThru -Confirm:$false -ErrorAction Stop
-            if ($disabledRule.ruleId -ne $ruleId -or $disabledRule.isDisabled -ne $true) {
-                throw 'Defender did not confirm the rule was disabled.'
-            }
-        } catch {
-            $disableError = $_.Exception.Message
-            try {
-                if (& $connectionChanged) {
-                    throw 'The XDR connection changed. Reconnect to the original tenant to check the rule.'
-                }
-                $createdRule = [pscustomobject]@{ ruleId = $ruleId; ruleName = $RuleName; ruleType = 'CreatedByUser' }
-                Remove-XdrConfigurationCriticalAssetManagementClassification -InputObject $createdRule -Force -Confirm:$false -ErrorAction Stop
-                if ((& $connectionChanged) -or (Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $ruleId -Force -ErrorAction Stop)) {
-                    throw 'Removal could not be verified.'
-                }
-            } catch {
-                throw "Could not disable '$RuleName' ($ruleId). Disable failed: $disableError Cleanup failed: $($_.Exception.Message)"
-            }
-            throw "Could not disable '$RuleName' ($ruleId). The new rule was removed. $disableError"
+        if ($ruleId -isnot [string] -or [string]::IsNullOrWhiteSpace($ruleId)) {
+            throw "Defender did not return a rule ID for '$RuleName'. It may be active in the original tenant. Check there before retrying."
         }
 
+        $getRule = {
+            param([ValidateSet('Owned', 'Disabled', 'Removed')][string]$Until)
+
+            $observation = @{ State = 'Unknown'; Rule = $null }
+            foreach ($delay in 0, 250, 750) {
+                if ($delay) { Start-Sleep -Milliseconds $delay }
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed after creating '$RuleName' ($ruleId). Reconnect to the original tenant to check it."
+                }
+
+                $observation.State = 'Unknown'
+                $observation.Rule = $null
+                $previousRetryLimit = $originalSession.MaximumRetryCount
+                $previousRedirectLimit = $originalSession.MaximumRedirection
+                try {
+                    $originalSession.MaximumRetryCount = 0
+                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType 'application/json' @writeRequest `
+                        -MaximumRetryCount 0 -MaximumRedirection 0 -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction Stop
+                } catch {
+                    continue
+                } finally {
+                    $originalSession.MaximumRetryCount = $previousRetryLimit
+                    $originalSession.MaximumRedirection = $previousRedirectLimit
+                }
+
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed after creating '$RuleName' ($ruleId). Reconnect to the original tenant to check it."
+                }
+                if ($response.rules -isnot [System.Collections.IList] -or
+                    $response.error -or $response.errors) { continue }
+                $invalidRows = @($response.rules | Where-Object {
+                    $_.ruleId -isnot [string] -or [string]::IsNullOrWhiteSpace($_.ruleId)
+                } | Select-Object -First 1)
+                if ($invalidRows.Count) { continue }
+
+                $matchingRules = @($response.rules | Where-Object ruleId -EQ $ruleId)
+                if ($matchingRules.Count -eq 0) {
+                    $observation.State = 'Missing'
+                    if ($Until -eq 'Removed') { break }
+                    continue
+                }
+                if ($matchingRules.Count -ne 1 -or $matchingRules[0].ruleName -cne $RuleName -or
+                    $matchingRules[0].ruleType -ne 'CreatedByUser' -or $matchingRules[0].assetType -ne $AssetType) {
+                    throw "Defender did not identify '$RuleName' ($ruleId) as the newly created rule. Check the original tenant."
+                }
+                $rule = $matchingRules[0]
+                if ($rule.isDisabled -isnot [bool]) { continue }
+                if ($Until -eq 'Owned' -and -not $rule.isDisabled -and
+                    ($rule.ruleDescription -isnot [string] -or -not $rule.ruleDefinition -or -not $rule.actions)) { continue }
+
+                $observation.Rule = $rule
+                $observation.State = if ($rule.isDisabled) { 'Disabled' } else { 'Enabled' }
+                if ($Until -eq 'Owned' -or ($Until -eq 'Disabled' -and $observation.State -eq 'Disabled')) { break }
+            }
+            $observation
+        }
+
+        $observed = & $getRule Owned
+        if ($observed.State -eq 'Enabled') {
+            # Use the server's current rule fields when changing its metadata.
+            $patch = @{
+                ruleId = $ruleId
+                ruleName = $observed.Rule.ruleName
+                ruleDescription = $observed.Rule.ruleDescription
+                ruleDefinition = $observed.Rule.ruleDefinition
+                isDisabled = $true
+                actions = $observed.Rule.actions
+                ruleType = $observed.Rule.ruleType
+                assetType = $observed.Rule.assetType
+            } | ConvertTo-Json -Depth 10 -Compress
+            $encodedRuleId = [uri]::EscapeDataString($ruleId)
+            if (& $connectionChanged) {
+                throw "The XDR connection changed before disabling '$RuleName' ($ruleId). Check the original tenant."
+            }
+            $disableError = 'Defender did not confirm the disabled state.'
+            try {
+                $null = Invoke-XdrPortalWriteRequest -Uri "$Uri/$encodedRuleId/metadata" -Method Patch -Body $patch @writeRequest
+            } catch {
+                $disableError = $_.Exception.Message
+            } finally {
+                Clear-XdrCache @cache
+            }
+
+            $observed = & $getRule Disabled
+            if ($observed.State -eq 'Enabled') {
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed before cleaning up '$RuleName' ($ruleId). Check the original tenant."
+                }
+                $deleteBody = @{ ruleId = $ruleId; isDeleted = $true } | ConvertTo-Json -Compress
+                $cleanupError = 'Defender did not confirm removal.'
+                try {
+                    $null = Invoke-XdrPortalWriteRequest -Uri "$Uri/$encodedRuleId" -Method Patch -Body $deleteBody @writeRequest
+                } catch {
+                    $cleanupError = $_.Exception.Message
+                } finally {
+                    Clear-XdrCache @cache
+                }
+                $observed = & $getRule Removed
+                if ($observed.State -eq 'Missing') {
+                    throw "Could not disable '$RuleName' ($ruleId). The new rule was removed. $disableError"
+                }
+                throw "Could not disable '$RuleName' ($ruleId). Cleanup could not be verified in the original tenant. $cleanupError"
+            }
+        }
+
+        if ($observed.State -ne 'Disabled') {
+            throw "Could not verify that '$RuleName' ($ruleId) is disabled. It may be active in the original tenant."
+        }
         Write-Verbose "Successfully created and disabled rule with ID: $ruleId"
-        if ($PassThru) { return $disabledRule }
+        if ($PassThru) { return $observed.Rule }
         return $result
     }
 

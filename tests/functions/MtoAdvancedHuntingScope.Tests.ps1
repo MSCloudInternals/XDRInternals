@@ -2,6 +2,8 @@
     InModuleScope XDRInternals {
         BeforeEach {
             $originalHeaders = $script:headers
+            $originalPicker = $script:picker
+            $originalSentRequests = $script:sentRequests
             $script:headers = @{ 'x-tid' = '11111111-1111-1111-1111-111111111111' }
             $current = '11111111-1111-1111-1111-111111111111'
             $other = '22222222-2222-2222-2222-222222222222'
@@ -30,7 +32,8 @@
 
         AfterEach {
             $script:headers = $originalHeaders
-            Remove-Variable -Name picker, sentRequests -Scope Script -ErrorAction SilentlyContinue
+            $script:picker = $originalPicker
+            $script:sentRequests = $originalSentRequests
         }
 
         It 'sends only the active tenant in both body fields and the routing header' {

@@ -66,7 +66,11 @@
         }
 
     .PARAMETER Disabled
-        If specified, creates the rule in a disabled state.
+        Creates the rule and confirms it is disabled before returning. Defender
+        initially creates the rule enabled, so it can affect matching assets until
+        the separate disable request succeeds. If fresh reads still show the
+        newly created rule enabled, the cmdlet attempts to remove it using the
+        original connection.
 
     .PARAMETER PassThru
         When specified, returns the full rule object after creation.
@@ -174,9 +178,6 @@
     .NOTES
         - Rule names must be unique within the tenant
         - Use Get-XdrConfigurationCriticalAssetManagementClassificationSchema to discover available properties
-        - Rules are always created in an enabled state (the -Disabled parameter is currently
-          ignored by the API). To disable a rule after creation, use
-          Set-XdrConfigurationCriticalAssetManagementClassification -Enabled $false
         - Predefined rules cannot be created; this cmdlet only creates user-defined rules
     #>
     [OutputType([PSCustomObject])]
@@ -227,6 +228,22 @@
 
     begin {
         Update-XdrConnectionSettings
+        if ($Disabled) {
+            $originalSession = $script:session
+            $originalHeaders = $script:headers
+            if ($null -eq $originalSession -or $null -eq $originalHeaders -or
+                [string]::IsNullOrWhiteSpace($originalHeaders['x-tid'])) {
+                throw 'An active XDR tenant connection is required to create and disable a rule.'
+            }
+            $originalTenantId = $originalHeaders['x-tid']
+            $originalTenantHeader = $originalHeaders['tenant-id']
+            $connectionChanged = {
+                -not [object]::ReferenceEquals($originalSession, $script:session) -or
+                -not [object]::ReferenceEquals($originalHeaders, $script:headers) -or
+                $originalTenantId -ne $script:headers['x-tid'] -or
+                $originalTenantHeader -ne $script:headers['tenant-id']
+            }
+        }
 
         # Transform CriticalityLevel if string alias was provided
         $criticalityMap = @{
@@ -286,30 +303,214 @@
         Write-Verbose "Creating new Critical Asset Management rule: $RuleName"
         Write-Verbose "Request body: $($body | ConvertTo-Json -Depth 10)"
 
-        if (-not $PSCmdlet.ShouldProcess($RuleName, "Create Critical Asset Management rule")) {
+        $action = if ($Disabled) {
+            'Create Critical Asset Management rule, then disable it'
+        } else {
+            'Create Critical Asset Management rule'
+        }
+        if (-not $PSCmdlet.ShouldProcess($RuleName, $action)) {
             return
         }
 
-        try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
-
-            # Clear the rules cache since we've added a new rule
-            Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
-
-            Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
-
-            if ($PassThru) {
-                # Return the full rule object with all properties
-                return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $result.ruleId -Force
+        $requestBody = $body | ConvertTo-Json -Depth 10
+        if (-not $Disabled) {
+            try {
+                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $requestBody -WebSession $script:session -Headers $script:headers
+                Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
+                Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
+                if ($PassThru) {
+                    return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $result.ruleId -Force
+                }
+                return $result
+            } catch {
+                $errorMessage = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+                throw "Failed to create Critical Asset Management rule: $errorMessage"
             }
-            return $result
-        } catch {
-            $errorMessage = $_.Exception.Message
-            if ($_.ErrorDetails.Message) {
-                $errorMessage = $_.ErrorDetails.Message
-            }
-            throw "Failed to create Critical Asset Management rule: $errorMessage"
         }
+
+        if (& $connectionChanged) {
+            throw 'The XDR connection changed before creation. Start a new invocation on the intended connection.'
+        }
+
+        $writeRequest = @{
+            WebSession = $originalSession
+            Headers = $originalHeaders
+        }
+        $cache = @{
+            CacheKey = 'XdrConfigurationCriticalAssetManagementClassification'
+            TenantId = $originalTenantId
+            ErrorAction = 'SilentlyContinue'
+        }
+        $isCompleteResponse = {
+            param($Envelope)
+
+            if ($null -eq $Envelope -or $Envelope -is [array] -or
+                ($Envelope -isnot [pscustomobject] -and $Envelope -isnot [System.Collections.IDictionary])) {
+                return $false
+            }
+            $hasSuccess = if ($Envelope -is [System.Collections.IDictionary]) {
+                $Envelope.Contains('success')
+            } else {
+                $null -ne $Envelope.PSObject.Properties['success']
+            }
+            if (($hasSuccess -and ($Envelope.success -isnot [bool] -or -not $Envelope.success)) -or
+                $null -ne $Envelope.error -or
+                ($null -ne $Envelope.errors -and
+                    ($Envelope.errors -isnot [System.Collections.IList] -or $Envelope.errors.Count -gt 0))) {
+                return $false
+            }
+            foreach ($field in 'nextLink', '@odata.nextLink', 'nextPageLink', 'continuation', 'continuationToken', 'skipToken') {
+                $cursor = $Envelope.$field
+                if ($null -ne $cursor -and ($cursor -isnot [string] -or -not [string]::IsNullOrWhiteSpace($cursor))) {
+                    return $false
+                }
+            }
+            foreach ($field in 'hasMore', 'isPartial') {
+                $flag = $Envelope.$field
+                if ($null -ne $flag -and ($flag -isnot [bool] -or $flag)) { return $false }
+            }
+            return $true
+        }
+        try {
+            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $requestBody @writeRequest
+        } catch {
+            throw "Could not confirm creation of '$RuleName'. It may be active in the original tenant. Check there before retrying. $($_.Exception.Message)"
+        } finally {
+            Clear-XdrCache @cache
+        }
+
+        if (-not (& $isCompleteResponse $result)) {
+            throw "Defender did not confirm creation of '$RuleName'. It may be active in the original tenant. Check there before retrying."
+        }
+        $ruleId = $result.ruleId
+        if ($ruleId -isnot [string] -or [string]::IsNullOrWhiteSpace($ruleId)) {
+            throw "Defender did not return a rule ID for '$RuleName'. It may be active in the original tenant. Check there before retrying."
+        }
+
+        $getRule = {
+            param([ValidateSet('Owned', 'Disabled', 'Removed')][string]$Until)
+
+            $observation = @{ State = 'Unknown'; Rule = $null }
+            foreach ($delay in 0, 250, 750) {
+                if ($delay) { Start-Sleep -Milliseconds $delay }
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed after creating '$RuleName' ($ruleId). Reconnect to the original tenant to check it."
+                }
+
+                $observation.State = 'Unknown'
+                $observation.Rule = $null
+                $previousRetryLimit = $originalSession.MaximumRetryCount
+                $previousRedirectLimit = $originalSession.MaximumRedirection
+                try {
+                    $originalSession.MaximumRetryCount = 0
+                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType 'application/json' @writeRequest `
+                        -MaximumRetryCount 0 -MaximumRedirection 0 -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction Stop
+                } catch {
+                    continue
+                } finally {
+                    $originalSession.MaximumRetryCount = $previousRetryLimit
+                    $originalSession.MaximumRedirection = $previousRedirectLimit
+                }
+
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed after creating '$RuleName' ($ruleId). Reconnect to the original tenant to check it."
+                }
+                if (-not (& $isCompleteResponse $response) -or
+                    $response.rules -isnot [System.Collections.IList]) { continue }
+                $rule = $null
+                $invalidList = $false
+                foreach ($row in $response.rules) {
+                    if ($null -eq $row -or $row -is [array] -or
+                        ($row -isnot [pscustomobject] -and $row -isnot [System.Collections.IDictionary]) -or
+                        $row.ruleId -isnot [string] -or [string]::IsNullOrWhiteSpace($row.ruleId) -or
+                        $row.ruleName -isnot [string] -or $row.ruleType -isnot [string] -or $row.assetType -isnot [string]) {
+                        $invalidList = $true
+                        break
+                    }
+                    if ([string]::Equals($row.ruleId, $ruleId, [StringComparison]::Ordinal)) {
+                        if ($null -ne $rule) {
+                            $invalidList = $true
+                            break
+                        }
+                        $rule = $row
+                    }
+                }
+                if ($invalidList) { continue }
+                if ($null -eq $rule) {
+                    $observation.State = 'Missing'
+                    if ($Until -eq 'Removed') { break }
+                    continue
+                }
+                if (-not [string]::Equals($rule.ruleName, $RuleName, [StringComparison]::Ordinal) -or
+                    -not [string]::Equals($rule.ruleType, 'CreatedByUser', [StringComparison]::Ordinal) -or
+                    -not [string]::Equals($rule.assetType, $AssetType, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Defender did not identify '$RuleName' ($ruleId) as the newly created rule. Check the original tenant."
+                }
+                if ($rule.isDisabled -isnot [bool]) { continue }
+                if ($Until -eq 'Owned' -and -not $rule.isDisabled -and
+                    ($rule.ruleDescription -isnot [string] -or -not $rule.ruleDefinition -or -not $rule.actions)) { continue }
+
+                $observation.Rule = $rule
+                $observation.State = if ($rule.isDisabled) { 'Disabled' } else { 'Enabled' }
+                if ($Until -eq 'Owned' -or ($Until -eq 'Disabled' -and $observation.State -eq 'Disabled')) { break }
+            }
+            $observation
+        }
+
+        $observed = & $getRule Owned
+        if ($observed.State -eq 'Enabled') {
+            # Use the server's current rule fields when changing its metadata.
+            $patch = @{
+                ruleId = $ruleId
+                ruleName = $observed.Rule.ruleName
+                ruleDescription = $observed.Rule.ruleDescription
+                ruleDefinition = $observed.Rule.ruleDefinition
+                isDisabled = $true
+                actions = $observed.Rule.actions
+                ruleType = $observed.Rule.ruleType
+                assetType = $observed.Rule.assetType
+            } | ConvertTo-Json -Depth 10 -Compress
+            $encodedRuleId = [uri]::EscapeDataString($ruleId)
+            if (& $connectionChanged) {
+                throw "The XDR connection changed before disabling '$RuleName' ($ruleId). Check the original tenant."
+            }
+            $disableError = 'Defender did not confirm the disabled state.'
+            try {
+                $null = Invoke-XdrPortalWriteRequest -Uri "$Uri/$encodedRuleId/metadata" -Method Patch -Body $patch @writeRequest
+            } catch {
+                $disableError = $_.Exception.Message
+            } finally {
+                Clear-XdrCache @cache
+            }
+
+            $observed = & $getRule Disabled
+            if ($observed.State -eq 'Enabled') {
+                if (& $connectionChanged) {
+                    throw "The XDR connection changed before cleaning up '$RuleName' ($ruleId). Check the original tenant."
+                }
+                $deleteBody = @{ ruleId = $ruleId; isDeleted = $true } | ConvertTo-Json -Compress
+                $cleanupError = 'Defender did not confirm removal.'
+                try {
+                    $null = Invoke-XdrPortalWriteRequest -Uri "$Uri/$encodedRuleId" -Method Patch -Body $deleteBody @writeRequest
+                } catch {
+                    $cleanupError = $_.Exception.Message
+                } finally {
+                    Clear-XdrCache @cache
+                }
+                $observed = & $getRule Removed
+                if ($observed.State -eq 'Missing') {
+                    throw "Could not disable '$RuleName' ($ruleId). The new rule was removed. $disableError"
+                }
+                throw "Could not disable '$RuleName' ($ruleId). Cleanup could not be verified in the original tenant. $cleanupError"
+            }
+        }
+
+        if ($observed.State -ne 'Disabled') {
+            throw "Could not verify that '$RuleName' ($ruleId) is disabled. It may be active in the original tenant."
+        }
+        Write-Verbose "Successfully created and disabled rule with ID: $ruleId"
+        if ($PassThru) { return $observed.Rule }
+        return $result
     }
 
     end {

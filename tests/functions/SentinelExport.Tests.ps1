@@ -3,7 +3,7 @@
         BeforeEach {
             Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -Confirm:$false
             $script:received = [System.Collections.Generic.List[string]]::new()
-            Mock Invoke-WebRequest {
+            Mock Invoke-XdrSentinelHttpPost {
                 $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
                 [pscustomobject]@{StatusCode = 200}
             }
@@ -17,13 +17,13 @@
             $script:received[1] | Should -Be '[{"id":3}]'
             $passed.Count | Should -Be 3
             [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 2 -Exactly -ParameterFilter {
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 2 -Exactly -ParameterFilter {
                 $Headers['time-generated-field'] -eq 'time' -and $Headers['Log-Type'] -eq 'Example'
             }
         }
 
         It 'signs the exact UTF-8 byte sequence it submits' {
-            Mock Invoke-WebRequest {
+            Mock Invoke-XdrSentinelHttpPost {
                 ($Body -is [byte[]]) | Should -BeTrue
                 $wire = [Text.Encoding]::UTF8.GetString($Body)
                 ($wire | ConvertFrom-Json)[0].label | Should -BeExactly 'é'
@@ -35,7 +35,7 @@
                 [pscustomobject]@{StatusCode = 200}
             }
             Export-XdrToSentinel -Data @{label='é'} -LogType Example
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'retains an unconfirmed batch and emits only previously accepted pipeline records' -ForEach @(
@@ -43,7 +43,7 @@
             @{failure='HTTP 500'}
         ) {
             $script:failureMode = $failure
-            Mock Invoke-WebRequest {
+            Mock Invoke-XdrSentinelHttpPost {
                 $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
                 if ($script:received.Count -eq 1) { return [pscustomobject]@{StatusCode = 200} }
                 if ($script:failureMode -eq 'exception') { throw 'simulated transport failure' }
@@ -63,7 +63,7 @@
             $caught.TargetObject[0].id | Should -Be 3
             $caught.TargetObject[1].id | Should -Be 4
             $passed.ToArray() -join ',' | Should -Be '1,2'
-            Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 2 -Exactly
         }
 
         It 'retains the valid buffered record and null after a confirmed batch for <inputMode> input' -ForEach @(
@@ -92,7 +92,7 @@
             $passed.Count | Should -Be 2
             [object]::ReferenceEquals($passed[0], $records[0]) | Should -BeTrue
             [object]::ReferenceEquals($passed[1], $records[1]) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'preserves one flush per input binding with legacy batch size <size>' -ForEach @(
@@ -149,7 +149,7 @@
             ($null -eq $passed[1]) | Should -BeTrue
             [object]::ReferenceEquals($passed[2], $records[2]) | Should -BeTrue
             $script:received[0] | Should -BeExactly $expected
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'preserves empty default collections and sends zero records with flattening' {
@@ -160,12 +160,12 @@
             @(Export-XdrToSentinel -Data $empty -LogType Example -PassThru).Count | Should -Be 0
             @(Export-XdrToSentinel -Data $empty -FlattenInput -LogType Example -PassThru).Count | Should -Be 0
             $script:received[0] | Should -BeExactly $expected
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'retains each original from an unconfirmed legacy collection without acknowledging it' {
             $records = @(@{id=1}, @{id=2})
-            Mock Invoke-WebRequest { throw 'simulated lost HTTP response' }
+            Mock Invoke-XdrSentinelHttpPost { throw 'simulated lost HTTP response' }
             $passed = [System.Collections.Generic.List[object]]::new()
             $caught = $null
             try {
@@ -179,7 +179,91 @@
             [object]::ReferenceEquals($caught.TargetObject[0], $records[0]) | Should -BeTrue
             [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
             $passed.Count | Should -Be 0
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
+        }
+
+        It 'keeps reused <kind> groups aligned with original records on HTTP <status>' -ForEach @(
+            @{kind='array';status=200}
+            @{kind='array';status=500}
+            @{kind='list';status=200}
+            @{kind='list';status=500}
+        ) {
+            $first = [pscustomobject]@{id=1}
+            $second = [pscustomobject]@{id=2}
+            if ($kind -eq 'array') { $collection = @($first) }
+            else {
+                $collection = [System.Collections.Generic.List[object]]::new()
+                $collection.Add($first)
+            }
+            $script:mockStatus = $status
+            Mock Invoke-XdrSentinelHttpPost {
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
+                [pscustomobject]@{StatusCode = $script:mockStatus}
+            }
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                & {
+                    ,$collection
+                    $collection[0] = $second
+                    ,$collection
+                } | Export-XdrToSentinel -LogType Example -PassThru |
+                    ForEach-Object { $passed.Add($_) }
+            }
+            catch { $caught = $_ }
+
+            $script:received.Count | Should -Be 1
+            $ids = [regex]::Matches($script:received[0], '"id":([0-9]+)')
+            @($ids | ForEach-Object { $_.Groups[1].Value }) -join ',' | Should -Be '1,2'
+            if ($status -eq 200) {
+                $caught | Should -BeNullOrEmpty
+                $result = $passed
+            }
+            else {
+                $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchUnconfirmed'
+                $passed.Count | Should -Be 0
+                $result = $caught.TargetObject
+            }
+            $result.Count | Should -Be 2
+            [object]::ReferenceEquals($result[0], $first) | Should -BeTrue
+            [object]::ReferenceEquals($result[1], $second) | Should -BeTrue
+        }
+
+        It 'returns buffered and already enumerated originals when <mode> enumeration fails' -ForEach @(
+            @{mode='legacy';flatten=$false}
+            @{mode='flattened';flatten=$true}
+        ) {
+            if (-not ('XdrSentinelThrowingEnumerable' -as [type])) {
+                Add-Type @'
+using System;
+using System.Collections;
+public sealed class XdrSentinelThrowingEnumerable : IEnumerable {
+    private readonly object item;
+    public XdrSentinelThrowingEnumerable(object item) { this.item = item; }
+    public IEnumerator GetEnumerator() {
+        yield return this.item;
+        throw new InvalidOperationException("synthetic enumeration failure");
+    }
+}
+'@
+            }
+
+            $first = [pscustomobject]@{id=1}
+            $second = [pscustomobject]@{id=2}
+            $failing = [XdrSentinelThrowingEnumerable]::new($second)
+            $passed = [System.Collections.Generic.List[object]]::new()
+            $caught = $null
+            try {
+                & { $first; ,$failing } | Export-XdrToSentinel -LogType Example -FlattenInput:$flatten -PassThru |
+                    ForEach-Object { $passed.Add($_) }
+            }
+            catch { $caught = $_ }
+            $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
+            $caught.TargetObject.Count | Should -Be 2
+            [object]::ReferenceEquals($caught.TargetObject[0], $first) | Should -BeTrue
+            [object]::ReferenceEquals($caught.TargetObject[1], $second) | Should -BeTrue
+            $passed.Count | Should -Be 0
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'retains the batch on <failure> before transport' -ForEach @(
@@ -205,7 +289,7 @@
             $caught.TargetObject.Count | Should -Be 2
             [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
             $passed.Count | Should -Be 0
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'preserves the existing ten-level depth for a singleton record inside the batch array' {
@@ -234,7 +318,7 @@
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
             $passed.Count | Should -Be 0
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'keeps the runtime representation of <kind> leaves at depth ten in a <batch> batch' -ForEach @(
@@ -264,7 +348,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'checks ETS members on dictionary records at the depth boundary' {
@@ -281,7 +365,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'validates attached list notes without changing the published grouping of valid values' {
@@ -302,7 +386,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'preserves ordinary shared subobjects in multiple independent paths' {
@@ -353,7 +437,7 @@
             $script:readCount | Should -Be 1
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'reads each original getter once in native order and preserves a computed depth-ten <kind>' -ForEach @(
@@ -386,13 +470,13 @@
                 catch { $caught = $_ }
                 $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
                 [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-                Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+                Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
             }
             else {
                 $passed = Export-XdrToSentinel -Data $record -LogType Example -PassThru
                 [object]::ReferenceEquals($passed, $record) | Should -BeTrue
                 $script:received[0] | Should -BeExactly $expected
-                Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+                Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
             }
             ($script:getterTrace -join ',') | Should -BeExactly 'before,detail,after'
             [object]::ReferenceEquals($getter, $leaf.PSObject.Properties['Detail'].GetterScript) | Should -BeTrue
@@ -422,7 +506,7 @@
             [object]::ReferenceEquals($passed, $map) | Should -BeTrue
             $script:received[0] | Should -BeExactly $expected
             $script:dictionaryReads | Should -Be $expectedReads
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'validates case-distinct ETS data on a case-insensitive dictionary below <parent> properties' -ForEach @(
@@ -442,7 +526,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $deep) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'matches native ETS exposure for <wrapping> <comparer> dictionaries below <parent> at depth <levels> with <collision> keys' -ForEach @(
@@ -488,13 +572,13 @@
                 catch { $caught = $_ }
                 $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
                 [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-                Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+                Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
             }
             else {
                 $passed = Export-XdrToSentinel -Data $record -LogType Example -PassThru
                 [object]::ReferenceEquals($passed, $record) | Should -BeTrue
                 $script:received[0] | Should -BeExactly $expected
-                Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+                Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
             }
             $script:mapReads | Should -Be $expectedReads
             if ($wrapping -eq 'base') { $script:mapReads | Should -Be 0 }
@@ -530,7 +614,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchPreparationFailed'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'checks field value bytes after JSON unescaping' {
@@ -554,7 +638,7 @@
             $result = Export-XdrToSentinel -Data $original -LogType Example -PassThru
             [object]::ReferenceEquals($result, $original) | Should -BeTrue
             $script:received[0] | Should -BeExactly (ConvertTo-Json -InputObject @($original) -Compress -Depth 12)
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'enforces the field limit on a property named __type even when an adjacent key exists' {
@@ -564,7 +648,7 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelFieldTooLarge'
             [object]::ReferenceEquals($caught.TargetObject[0], $record) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'rejects a nested field one UTF-8 byte over the limit and retains the complete batch' {
@@ -575,7 +659,7 @@
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelFieldTooLarge'
             $caught.TargetObject.Count | Should -Be 2
             [object]::ReferenceEquals($caught.TargetObject[1], $records[1]) | Should -BeTrue
-            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 0 -Exactly
         }
 
         It 'enforces the batch byte boundary with records whose individual fields fit' {
@@ -601,16 +685,89 @@
             catch { $caught = $_ }
             $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchTooLarge'
             $caught.TargetObject.Count | Should -Be $records.Count
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly
         }
 
         It 'warns about deprecated DCE routing and keeps the legacy workspace destination' {
             Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -DceEndpoint 'https://unused.invalid' -WarningVariable warnings -WarningAction SilentlyContinue -Confirm:$false
             "$warnings" | Should -Match 'deprecated and ignored'
             Export-XdrToSentinel -Data @{id=1} -LogType Example | Should -BeNullOrEmpty
-            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Invoke-XdrSentinelHttpPost -Times 1 -Exactly -ParameterFilter {
                 $Uri -eq 'https://synthetic.ods.opinsights.azure.com/api/logs?api-version=2016-04-01'
             }
+        }
+    }
+}
+
+Describe 'Sentinel HTTP transport isolation' {
+    It 'returns original HTTP <status> without exposing web request errors' -ForEach @(
+        @{status=302}
+        @{status=307}
+        @{status=500}
+    ) {
+        InModuleScope XDRInternals -Parameters @{Status=$status} {
+            param($Status)
+
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $server = [powershell]::Create()
+            try {
+                $listener.Start()
+                $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/api/logs"
+                $serve = {
+                    param($Listener, $Status, $Uri)
+                    $client = $Listener.AcceptTcpClient()
+                    try {
+                        # A redirected follow-up cannot reach this single-response server.
+                        $Listener.Stop()
+                        $stream = $client.GetStream()
+                        $stream.ReadTimeout = 5000
+                        $reader = [IO.StreamReader]::new($stream)
+                        $length = 0
+                        while ($line = $reader.ReadLine()) {
+                            if ($line -match '^Content-Length:\s*(\d+)$') { $length = [int]$Matches[1] }
+                        }
+                        if ($length -gt 0) {
+                            $buffer = [char[]]::new($length)
+                            $null = $reader.ReadBlock($buffer, 0, $length)
+                        }
+                        $message = "HTTP/1.1 $Status Synthetic`r`nLocation: $Uri`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                        $bytes = [Text.Encoding]::ASCII.GetBytes($message)
+                        $stream.Write($bytes, 0, $bytes.Length)
+                    }
+                    finally { $client.Dispose() }
+                }
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($Status).AddArgument($uri)
+                $pending = $server.BeginInvoke()
+
+                $captured = @()
+                $errorCount = $Error.Count
+                $result = Invoke-XdrSentinelHttpPost -Uri $uri -Headers @{Authorization='SharedKey synthetic:marker'} -Body ([byte[]](123,125)) -ContentType 'application/json' -ErrorVariable captured -ErrorAction Stop
+                $result.StatusCode | Should -Be $Status
+                $captured | Should -HaveCount 0
+                $Error.Count | Should -Be $errorCount
+                $null = $server.EndInvoke($pending)
+            }
+            finally {
+                $listener.Stop()
+                $server.Dispose()
+            }
+        }
+    }
+
+    It 'does not retain a web error in caller diagnostics when a connection is refused' {
+        InModuleScope XDRInternals {
+            $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+            try {
+                $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
+                $uri = "http://127.0.0.1:$($socket.LocalEndPoint.Port)/api/logs"
+                $captured = @()
+                $errorCount = $Error.Count
+                $result = Invoke-XdrSentinelHttpPost -Uri $uri -Headers @{Authorization='SharedKey synthetic:marker'} -Body ([byte[]](123,125)) -ContentType 'application/json' -ErrorVariable captured -ErrorAction Stop
+                $result | Should -BeNullOrEmpty
+                $captured | Should -HaveCount 0
+                $Error.Count | Should -Be $errorCount
+            }
+            finally { $socket.Dispose() }
         }
     }
 }

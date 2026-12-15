@@ -104,32 +104,62 @@
     }
 
     process {
-        # Collections with a custom enumerator may be consumable only once. Replay the
-        # captured items for the native serializer without consuming the input a second time.
+        # Bind the legacy group's membership to the same items used for acknowledgement.
+        # Enumerables can be consumed once or reused by the caller between pipeline inputs.
         $snapshot = $null
         if (-not $FlattenInput -and $Data -is [System.Collections.IEnumerable] -and
-            $Data -isnot [System.Collections.IList] -and $Data -isnot [System.Collections.IDictionary] -and $Data -isnot [string]) {
+            $Data -isnot [System.Collections.IDictionary] -and $Data -isnot [string]) {
             $snapshot = [System.Collections.Generic.List[object]]::new()
         }
-        if ($null -eq $Data) { $items = ,$null } else { $items = $Data }
-        foreach ($item in $items) {
-            $originals.Add($item)
-            if ($null -ne $snapshot) { $snapshot.Add($item) }
-            if ($FlattenInput) {
-                $collected.Add($item)
-                if ($BatchSize -gt 0 -and $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
-            }
-        }
-        if (-not $FlattenInput) {
-            if ($null -ne $snapshot) {
-                foreach ($property in $Data.PSObject.Properties) {
-                    if ($property.IsInstance -and $property.IsGettable -and $property.MemberType -ne 'Property') {
-                        $snapshot = Add-Member -InputObject $snapshot -NotePropertyName $property.Name -NotePropertyValue $property.Value -PassThru -Force
+        $flushing = $false
+        try {
+            if ($null -eq $Data) { $items = ,$null } else { $items = $Data }
+            foreach ($item in $items) {
+                $originals.Add($item)
+                if ($null -ne $snapshot) { $snapshot.Add($item) }
+                if ($FlattenInput) {
+                    $collected.Add($item)
+                    if ($BatchSize -gt 0 -and $collected.Count -ge $BatchSize) {
+                        $flushing = $true
+                        . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField
+                        $flushing = $false
                     }
                 }
-                $collected.Add($snapshot)
             }
-            else { $collected.Add($Data) }
+            if (-not $FlattenInput) {
+                if ($null -eq $snapshot) {
+                    $collected.Add($Data)
+                }
+                else {
+                    if ($Data -is [array]) { $snapshot = $snapshot.ToArray() }
+                    foreach ($property in $Data.PSObject.Properties) {
+                        if (-not $property.IsInstance -or -not $property.IsGettable -or $property.MemberType -eq 'Property') { continue }
+                        if ($Data -is [System.Collections.IList]) {
+                            if ($property.MemberType -eq 'NoteProperty') {
+                                $snapshot.PSObject.Properties.Add($property.Copy())
+                            }
+                            else {
+                                $originalMember = $property
+                                $getter = { return ,$originalMember.Value }.GetNewClosure()
+                                $snapshot.PSObject.Properties.Add([System.Management.Automation.PSScriptProperty]::new($property.Name, $getter))
+                            }
+                        }
+                        else {
+                            $snapshot = Add-Member -InputObject $snapshot -NotePropertyName $property.Name -NotePropertyValue $property.Value -PassThru -Force
+                        }
+                    }
+                    $collected.Add($snapshot)
+                }
+            }
+        }
+        catch {
+            if ($flushing) { throw }
+            $message = "Preparation failed before sending input to ${LogType}_CL. Reading the input collection failed: $($_.Exception.Message)"
+            $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+                [System.InvalidOperationException]::new($message, $_.Exception),
+                'XdrSentinelBatchPreparationFailed', 'InvalidData', $originals.ToArray()
+            )
+            $PSCmdlet.ThrowTerminatingError($errorRecord)
         }
         if ($BatchSize -le 0 -or $collected.Count -ge $BatchSize) { . $sendCollected -EmitOriginals:$PassThru -TimeField $TimestampField }
     }
@@ -171,6 +201,7 @@ function Send-XdrSentinelBatch {
 
     $errorId = 'XdrSentinelBatchPreparationFailed'
     $category = 'InvalidData'
+    $response = $null
     try {
         if ($Records.Contains($null)) {
             throw 'A batch contains a null record. Supply one object per record.'
@@ -284,10 +315,8 @@ function Send-XdrSentinelBatch {
 
         $errorId = 'XdrSentinelBatchUnconfirmed'
         $category = 'WriteError'
-        $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Headers $headers -Body $body -ContentType $contentType -Verbose:$false -ErrorAction Stop
-        if ($response.StatusCode -ne 200) {
-            throw "Sentinel returned HTTP $($response.StatusCode)."
-        }
+        $response = Invoke-XdrSentinelHttpPost -Uri $uri -Headers $headers -Body $body -ContentType $contentType
+        if ($response.StatusCode -ne 200) { throw 'The original POST did not return HTTP 200.' }
     }
     catch {
         $detail = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
@@ -296,15 +325,68 @@ function Send-XdrSentinelBatch {
         else {
             "Preparation failed before sending $($Originals.Count) input items to ${LogType}_CL."
         }
-        $errorRecord = [System.Management.Automation.ErrorRecord]::new(
-            [System.InvalidOperationException]::new("$detail $($_.Exception.Message)", $_.Exception),
-            $errorId, $category, $Originals.ToArray()
-        )
+        $exception = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
+            if ($response.StatusCode) { $detail += " The original POST returned HTTP $($response.StatusCode)." }
+            [System.InvalidOperationException]::new($detail)
+        }
+        else { [System.InvalidOperationException]::new("$detail $($_.Exception.Message)", $_.Exception) }
+        $errorRecord = [System.Management.Automation.ErrorRecord]::new($exception, $errorId, $category, $Originals.ToArray())
         $PSCmdlet.ThrowTerminatingError($errorRecord)
     }
 
     Write-Verbose "Sent $($Originals.Count) input items to ${LogType}_CL"
     return $Originals.Count
+}
+
+function Invoke-XdrSentinelHttpPost {
+    <#
+    .SYNOPSIS
+        Posts a Sentinel ingestion batch without exposing web request diagnostics.
+
+    .DESCRIPTION
+        Returns the original HTTP response status, if available, without following redirects.
+
+    .PARAMETER Uri
+        The Log Analytics ingestion endpoint.
+
+    .PARAMETER Headers
+        The signed headers for the specific request.
+
+    .PARAMETER Body
+        The exact UTF-8 bytes signed for submission.
+
+    .PARAMETER ContentType
+        The media type used when signing the request.
+
+    .EXAMPLE
+        Invoke-XdrSentinelHttpPost -Uri $uri -Headers $headers -Body $body -ContentType 'application/json'
+    #>
+    [CmdletBinding()]
+    param ([uri]$Uri, [System.Collections.IDictionary]$Headers, [byte[]]$Body, [string]$ContentType)
+
+    # PowerShell web errors retain the signed request headers. Keep all web
+    # error records in a private runspace and return only an HTTP status.
+    $requestScript = {
+        param($Uri, $Headers, $Body, $ContentType)
+        try {
+            $result = Invoke-WebRequest -UseBasicParsing -Uri $Uri -Method Post -Headers $Headers -Body $Body -ContentType $ContentType -MaximumRedirection 0 -Verbose:$false -Debug:$false -ErrorAction Stop
+            return [int]$result.StatusCode
+        }
+        catch {
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                return [int]$_.Exception.Response.StatusCode
+            }
+        }
+    }
+    $request = [System.Management.Automation.PowerShell]::Create()
+    try {
+        $null = $request.AddScript($requestScript.ToString(), $true).AddArgument($Uri).AddArgument($Headers).AddArgument($Body).AddArgument($ContentType)
+        $results = $request.Invoke()
+        if ($results.Count -eq 1 -and $results[0] -is [int]) {
+            return [pscustomobject]@{ StatusCode = [int]$results[0] }
+        }
+    }
+    finally { $request.Dispose() }
 }
 
 function Get-XdrSentinelPayloadError {

@@ -78,6 +78,7 @@
         The PATCH endpoint updates rule metadata including the enabled state.
         After modifying a rule, the local cache is cleared to ensure subsequent
         Get-XdrConfigurationCriticalAssetManagementClassification calls return fresh data.
+        If the connection changes before the update, start a new invocation.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'ShouldProcess is implemented')]
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium', DefaultParameterSetName = 'ByRuleId')]
@@ -100,9 +101,26 @@
 
     begin {
         Update-XdrConnectionSettings
+        $originalSession = $script:session
+        $originalHeaders = $script:headers
+        if ($null -eq $originalSession -or $null -eq $originalHeaders) {
+            throw 'No active XDR connection is available. Connect to XDR before updating a rule.'
+        }
+        $originalTenantId = $originalHeaders['x-tid']
+        $originalTenantHeader = $originalHeaders['tenant-id']
+        # Compare the connection objects and tenant routing without blocking in-place XSRF refresh.
+        $connectionChanged = {
+            -not [object]::ReferenceEquals($originalSession, $script:session) -or
+            -not [object]::ReferenceEquals($originalHeaders, $script:headers) -or
+            $originalTenantId -ne $script:headers['x-tid'] -or
+            $originalTenantHeader -ne $script:headers['tenant-id']
+        }
+        $connectionChangedMessage = 'The XDR connection changed before the rule update. Start a new invocation on the intended connection.'
     }
 
     process {
+        if (& $connectionChanged) { throw $connectionChangedMessage }
+
         # Get rule information from InputObject or fetch it
         if ($PSCmdlet.ParameterSetName -eq 'ByInputObject') {
             if (-not $InputObject.ruleId) {
@@ -123,6 +141,8 @@
         } else {
             $currentRule = Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $RuleId -Force
         }
+
+        if (& $connectionChanged) { throw $connectionChangedMessage }
 
         if (-not $currentRule) {
             Write-Error "Rule with ID '$RuleId' not found."
@@ -146,6 +166,8 @@
         $actionDescription = "Set critical asset rule '$ruleName' ($RuleId) from $currentState to $targetState"
 
         if ($PSCmdlet.ShouldProcess($actionDescription, "Update Critical Asset Management Rule")) {
+            if (& $connectionChanged) { throw $connectionChangedMessage }
+
             $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/$RuleId/metadata"
             Write-Verbose "Updating critical asset management rule: $ruleName ($RuleId)"
 
@@ -161,19 +183,27 @@
                 assetType       = $currentRule.assetType
             } | ConvertTo-Json -Depth 10 -Compress
 
+            if (& $connectionChanged) { throw $connectionChangedMessage }
+
             try {
-                $null = Invoke-RestMethod -Uri $Uri -Method Patch -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
-                Write-Verbose "Successfully updated rule '$ruleName' ($RuleId) to $targetState"
-
-                # Clear the cache to ensure fresh data on next Get
-                Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification"
-
-                if ($PassThru) {
-                    # Return fresh rule data
-                    return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $RuleId -Force
-                }
+                $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Patch -Body $body -WebSession $originalSession -Headers $originalHeaders
             } catch {
                 Write-Error "Failed to update critical asset management rule '$ruleName' ($RuleId): $_"
+                return
+            }
+            Write-Verbose "Successfully updated rule '$ruleName' ($RuleId) to $targetState"
+
+            # Invalidate the cache for the tenant that received the PATCH.
+            if ($originalTenantId -or -not (& $connectionChanged)) {
+                Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -TenantId $originalTenantId
+            }
+
+            if ($PassThru) {
+                $readbackConnectionChanged = 'The rule was updated, but the XDR connection changed before readback completed. Use Get-XdrConfigurationCriticalAssetManagementClassification on the intended connection.'
+                if (& $connectionChanged) { throw $readbackConnectionChanged }
+                $updatedRule = Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $RuleId -Force
+                if (& $connectionChanged) { throw $readbackConnectionChanged }
+                return $updatedRule
             }
         }
     }

@@ -26,7 +26,14 @@
                     Body = ConvertFrom-Json -InputObject $Body -AsHashtable
                     Context = $Headers['mto-context'] | ConvertFrom-Json
                 })
-                [pscustomobject]@{ result = [pscustomobject]@{ Schema = @(); Results = @() } }
+                $responses = @{}
+                foreach ($id in $script:sentRequests[-1].Context.targetTenantIds) {
+                    $responses[$id] = @([pscustomobject]@{ status = 200; errorCode = 'OK' })
+                }
+                [pscustomobject]@{
+                    result = [pscustomobject]@{ Schema = @(); Results = @() }
+                    metadata = [pscustomobject]@{ responses = [pscustomobject]$responses }
+                }
             }
         }
 
@@ -231,6 +238,57 @@
             $script:sentRequests | Should -HaveCount 2
             $script:sentRequests[0].Context.targetTenantIds[0] | Should -BeExactly $other
             $script:sentRequests[1].Context.targetTenantIds[0] | Should -BeExactly $current
+        }
+
+        It 'keeps successful rows and warns about <Description>' -ForEach @(
+            @{ Description = 'a forbidden tenant'; IncludeOther = $true; Expected = 'Forbidden' }
+            @{ Description = 'a tenant with no reported outcome'; IncludeOther = $false; Expected = 'no outcome' }
+        ) {
+            $responses = @{ $current = @([pscustomobject]@{ errorCode = 'OK'; status = 200 }) }
+            if ($IncludeOther) {
+                $responses[$other] = @([pscustomobject]@{ errorCode = 'Forbidden'; status = 403 })
+            }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{
+                    metadata = [pscustomobject]@{ responses = [pscustomobject]$responses }
+                    result = [pscustomobject]@{
+                        Schema = @([pscustomobject]@{ Name = 'Fixture' })
+                        Results = @([pscustomobject]@{ Fixture = 1 })
+                    }
+                }
+            }
+            $rows = @(Invoke-XdrMtoAdvancedHunting -QueryText 'print Fixture=1' -All -WarningVariable warnings -WarningAction SilentlyContinue)
+            $rows | Should -HaveCount 1
+            $rows[0].Fixture | Should -Be 1
+            @($warnings) | Should -HaveCount 1
+            $warnings[0].Message | Should -BeLike "*$other*$Expected*"
+        }
+
+        It 'reports an error when every requested tenant fails' {
+            $responses = @{
+                $current = @([pscustomobject]@{ errorCode = 'Forbidden'; status = 403 })
+                $other = @([pscustomobject]@{ errorCode = 'TooManyRequests'; status = 429 })
+            }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ metadata = [pscustomobject]@{ responses = [pscustomobject]$responses } }
+            }
+            {
+                Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All -WarningAction SilentlyContinue -ErrorAction Stop
+            } | Should -Throw '*failed for all 2 requested tenant*'
+        }
+
+        It 'reports an error when the service returns neither rows nor any tenant outcome' {
+            Mock Invoke-RestMethod { [pscustomobject]@{ result = [pscustomobject]@{ Results = @() } } }
+            {
+                Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All -WarningAction SilentlyContinue -ErrorAction Stop
+            } | Should -Throw '*did not confirm success*'
+        }
+
+        It 'reports a failed transport request and resets portal session headers' {
+            Mock Invoke-RestMethod { throw 'Synthetic HTTP failure' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All -ErrorAction Stop } |
+                Should -Throw '*Synthetic HTTP failure*'
+            Should -Invoke Set-XdrConnectionSettings -Times 1 -Exactly -ParameterFilter { $ResetWebSession }
         }
 
         It 'rejects workspace selections outside the requested tenants' {

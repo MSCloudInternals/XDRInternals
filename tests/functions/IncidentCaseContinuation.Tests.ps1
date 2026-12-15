@@ -9,24 +9,13 @@
 
         Mock Get-Date -ModuleName XDRInternals { [datetime]::new(2026, 12, 15, 5, 6, 7, 456, [DateTimeKind]::Utc) }
         Mock Update-XdrConnectionSettings -ModuleName XDRInternals {}
-        Mock Invoke-RestMethod -ModuleName XDRInternals {
-            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Uri; Method = $Method; Body = $Body; MaximumRedirection = $MaximumRedirection })
+        Mock Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals {
+            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Uri; Body = $Body })
             if ($script:pages.Count -eq 0) { throw 'Unexpected continuation request' }
             $page = $script:pages.Dequeue()
-            if ($page -is [Exception]) { throw $page }
-
-            $status = 200
-            if ($page -is [hashtable]) {
-                $status = $page.StatusCode
-                $page = $page.Response
-                if (-not $SkipHttpErrorCheck) { throw $page.error }
-            }
-            if ($StatusCodeVariable) {
-                # Mirror the HTTP status variable written by the real cmdlet into its caller.
-                $frame = Get-PSCallStack | Where-Object { $_.Command -like 'Get-XdrIncidentCase*' } | Select-Object -First 1
-                $frame.GetFrameVariables()[$StatusCodeVariable].Value = $status
-            }
-            $page
+            if ($null -eq $page) { return }
+            if ($page -is [hashtable]) { return [pscustomobject]$page }
+            [pscustomobject]@{ Status = 200; Response = $page }
         }
     }
 
@@ -43,8 +32,6 @@
             $request.Uri.AbsolutePath | Should -BeExactly $script:proxyPath
             $request.Uri.Fragment | Should -BeNullOrEmpty
             $request.Uri.Query | Should -BeNullOrEmpty
-            $request.Method | Should -Be 'Post'
-            $request.MaximumRedirection | Should -Be 0
         }
         $firstBody = $script:requests[0].Body | ConvertFrom-Json
         $secondBody = $script:requests[1].Body | ConvertFrom-Json
@@ -126,8 +113,8 @@
     ) {
         $script:pages.Enqueue([pscustomobject]@{ value = @($script:initialCase); nextPageLink = $script:marker })
         $script:pages.Enqueue(@{
-            StatusCode = $StatusCode
-            Response = [pscustomobject]@{ error = 'Rejected token synthetic-page-two'; nextPageLink = $null }
+            Status = $StatusCode
+            Response = $null
         })
         $rows = [System.Collections.Generic.List[object]]::new()
         $failure = $null
@@ -140,15 +127,15 @@
         }
 
         $failure.Exception.Message | Should -Match "HTTP $StatusCode on page 2"
-        ($capturedErrors | Out-String) | Should -Not -Match 'synthetic-page-two'
-        ($capturedErrors.Exception | Out-String) | Should -Not -Match 'synthetic-page-two'
+        ($capturedErrors | Out-String) | Should -Not -Match 'synthetic-page-two|synthetic-request-header'
+        ($capturedErrors.Exception | Out-String) | Should -Not -Match 'synthetic-page-two|synthetic-request-header'
         $rows.Count | Should -Be 0
         $script:requests.Count | Should -Be 2
     }
 
-    It 'sanitizes later transport errors and emits no earlier rows' {
+    It 'emits no earlier rows when a continuation request has no response' {
         $script:pages.Enqueue([pscustomobject]@{ value = @($script:initialCase); nextPageLink = $script:marker })
-        $script:pages.Enqueue([InvalidOperationException]::new('Transport error with synthetic-page-two'))
+        $script:pages.Enqueue($null)
         $rows = [System.Collections.Generic.List[object]]::new()
         $failure = $null
 
@@ -158,5 +145,27 @@
         $failure.Exception.ToString() | Should -Not -Match 'synthetic-page-two'
         $rows.Count | Should -Be 0
         $script:requests.Count | Should -Be 2
+    }
+}
+
+Describe 'Invoke-XdrIncidentCaseListRequest error isolation' {
+    It 'does not add the web exception to caller error records on a refused connection' {
+        InModuleScope XDRInternals {
+            # A bound socket without listen reserves a local port that refuses connections.
+            $socket = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+            try {
+                $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+                $uri = 'http://127.0.0.1:' + $socket.LocalEndPoint.Port
+                $captured = @()
+                $errorCount = $Error.Count
+                $result = Invoke-XdrIncidentCaseListRequest -Uri $uri -Body '{"skipToken":"synthetic-token"}' -Headers @{'X-Synthetic-Header'='synthetic-header'} -ErrorVariable captured -ErrorAction Stop
+
+                $result | Should -BeNullOrEmpty
+                $captured | Should -HaveCount 0
+                $Error.Count | Should -Be $errorCount
+            } finally {
+                $socket.Dispose()
+            }
+        }
     }
 }

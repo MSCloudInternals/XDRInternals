@@ -94,8 +94,8 @@
                     $pageNumber++
                     $Uri = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list'
                     $body = ConvertTo-Json -InputObject $requestBody -Compress
-                    $httpStatus = $null
-                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -SkipHttpErrorCheck -StatusCodeVariable httpStatus -Verbose:$false -Debug:$false -ErrorAction Stop
+                    $pageResponse = Invoke-XdrIncidentCaseListRequest -Uri $Uri -Body $body -WebSession $script:session -Headers $script:headers
+                    $result = $pageResponse.Response
                 }
             } catch {
                 if ($byId) {
@@ -107,11 +107,11 @@
             }
 
             if (-not $byId) {
-                if ($httpStatus -isnot [int]) {
+                if ($null -eq $pageResponse) {
                     throw "The incident case list returned no valid HTTP status on page $pageNumber."
                 }
-                if ($httpStatus -lt 200 -or $httpStatus -ge 300) {
-                    throw "The incident case list returned HTTP $httpStatus on page $pageNumber."
+                if ($pageResponse.Status -lt 200 -or $pageResponse.Status -ge 300) {
+                    throw "The incident case list returned HTTP $($pageResponse.Status) on page $pageNumber."
                 }
             }
 

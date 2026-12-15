@@ -15,8 +15,8 @@
     }
 
     It 'requests only the selected numeric page with its normal filters' -ForEach @(
-        @{ Arguments = @{}; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '30'; ExpectedOrder = 'desc' }
-        @{ Arguments = @{ DaysAgo = 7 }; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '7'; ExpectedOrder = 'desc' }
+        @{ Arguments = @{}; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '7'; ExpectedOrder = 'desc' }
+        @{ Arguments = @{ DaysAgo = 30 }; ExpectedNumber = 1; ExpectedSize = 60; ExpectedDays = '30'; ExpectedOrder = 'desc' }
         @{ Arguments = @{ PageNumber = 4; PageSize = 2; DaysAgo = 3; Order = 'asc'; Status = @('New'); Severity = @('High', 'Low') }
            ExpectedNumber = 4; ExpectedSize = 2; ExpectedDays = '3'; ExpectedOrder = 'asc' }
     ) {
@@ -46,8 +46,8 @@
     }
 
     It 'sends the <Days> day range on every automatic page' -ForEach @(
-        @{ Arguments = @{}; Days = '30' }
-        @{ Arguments = @{ DaysAgo = 7; Status = @('New', 'InProgress') }; Days = '7' }
+        @{ Arguments = @{}; Days = '7' }
+        @{ Arguments = @{ DaysAgo = 30; Status = @('New', 'InProgress') }; Days = '30' }
     ) {
         $script:pages[1] = [pscustomobject]@{ entities = @(); nextPageParameters = 'more' }
         $script:pages[2] = [pscustomobject]@{ entities = @() }

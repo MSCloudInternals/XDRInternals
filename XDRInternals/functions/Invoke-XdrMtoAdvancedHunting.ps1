@@ -167,8 +167,15 @@
             $targetTenantIds = $accessibleTenantIds
         } elseif ($TenantGroup) {
             $tenantGroupUri = 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups'
-            $groups = Invoke-RestMethod -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
-                -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
+            $groupHeaders = $script:headers.Clone()
+            $groupHeaders['mtoproxyurl'] = 'MTO'
+            try {
+                $groups = Invoke-RestMethod -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
+                    -WebSession $script:session -Headers $groupHeaders -MaximumRedirection 0 -ErrorAction Stop
+            } finally {
+                # PowerShell retains request headers on the web session.
+                Set-XdrConnectionSettings -ResetWebSession
+            }
             $matchingGroups = @($groups | Where-Object {
                 $_.name -is [string] -and [string]::Equals($_.name, $TenantGroup, [StringComparison]::OrdinalIgnoreCase)
             })

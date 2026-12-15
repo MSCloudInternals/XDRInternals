@@ -111,7 +111,7 @@
                 )
             } -ParameterFilter {
                 $Method -eq 'Get' -and $Uri -ceq 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups' -and
-                    $MaximumRedirection -eq 0
+                    $MaximumRedirection -eq 0 -and $Headers['mtoproxyurl'] -ceq 'MTO'
             }
 
             $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup 'sml'
@@ -122,6 +122,7 @@
                 $list[0] | Should -BeExactly $other
             }
             Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Method -eq 'Get' }
+            $script:headers.ContainsKey('mtoproxyurl') | Should -BeFalse
         }
 
         It 'rejects a tenant group with <Count> matching names' -ForEach @(

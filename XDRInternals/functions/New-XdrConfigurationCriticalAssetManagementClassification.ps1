@@ -66,8 +66,10 @@
         }
 
     .PARAMETER Disabled
-        Defender creates rules in an enabled state. Specifying this switch stops
-        the invocation before contacting Defender. Omit it to create an enabled rule.
+        Creates the rule and confirms it is disabled before returning. Defender
+        initially creates the rule enabled, so it can affect matching assets until
+        the separate disable request succeeds. If disabling fails, the cmdlet
+        attempts to remove the newly created rule on the original connection.
 
     .PARAMETER PassThru
         When specified, returns the full rule object after creation.
@@ -224,11 +226,22 @@
     )
 
     begin {
-        if ($Disabled) {
-            throw 'Defender creates rules in an enabled state. No rule was created because -Disabled was specified.'
-        }
-
         Update-XdrConnectionSettings
+        if ($Disabled) {
+            $originalSession = $script:session
+            $originalHeaders = $script:headers
+            if ($null -eq $originalSession -or $null -eq $originalHeaders) {
+                throw 'No active XDR connection is available. Connect to XDR before creating a rule.'
+            }
+            $originalTenantId = $originalHeaders['x-tid']
+            $originalTenantHeader = $originalHeaders['tenant-id']
+            $connectionChanged = {
+                -not [object]::ReferenceEquals($originalSession, $script:session) -or
+                -not [object]::ReferenceEquals($originalHeaders, $script:headers) -or
+                $originalTenantId -ne $script:headers['x-tid'] -or
+                $originalTenantHeader -ne $script:headers['tenant-id']
+            }
+        }
 
         # Transform CriticalityLevel if string alias was provided
         $criticalityMap = @{
@@ -288,23 +301,34 @@
         Write-Verbose "Creating new Critical Asset Management rule: $RuleName"
         Write-Verbose "Request body: $($body | ConvertTo-Json -Depth 10)"
 
-        if (-not $PSCmdlet.ShouldProcess($RuleName, "Create Critical Asset Management rule")) {
+        $action = if ($Disabled) {
+            'Create Critical Asset Management rule, then disable it'
+        } else {
+            'Create Critical Asset Management rule'
+        }
+        if (-not $PSCmdlet.ShouldProcess($RuleName, $action)) {
             return
         }
 
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
-
-            # Clear the rules cache since we've added a new rule
-            Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
-
-            Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
-
-            if ($PassThru) {
-                # Return the full rule object with all properties
-                return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $result.ruleId -Force
+            $requestBody = $body | ConvertTo-Json -Depth 10
+            if ($Disabled) {
+                if (& $connectionChanged) {
+                    throw 'The XDR connection changed before creation. Start a new invocation on the intended connection.'
+                }
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $requestBody -WebSession $originalSession -Headers $originalHeaders
+                if ($originalTenantId -or -not (& $connectionChanged)) {
+                    Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -TenantId $originalTenantId -ErrorAction SilentlyContinue
+                }
+            } else {
+                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $requestBody -WebSession $script:session -Headers $script:headers
+                Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
+                Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
+                if ($PassThru) {
+                    return Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $result.ruleId -Force
+                }
+                return $result
             }
-            return $result
         } catch {
             $errorMessage = $_.Exception.Message
             if ($_.ErrorDetails.Message) {
@@ -312,6 +336,39 @@
             }
             throw "Failed to create Critical Asset Management rule: $errorMessage"
         }
+
+        $ruleId = $result.ruleId
+        if ([string]::IsNullOrWhiteSpace($ruleId)) {
+            throw "Defender did not return a rule ID for '$RuleName'. Check that rule on the original connection before retrying."
+        }
+        try {
+            if (& $connectionChanged) {
+                throw 'The XDR connection changed after the rule was created.'
+            }
+            $disabledRule = Set-XdrConfigurationCriticalAssetManagementClassification -RuleId $ruleId -Enabled $false -PassThru -Confirm:$false -ErrorAction Stop
+            if ($disabledRule.ruleId -ne $ruleId -or $disabledRule.isDisabled -ne $true) {
+                throw 'Defender did not confirm the rule was disabled.'
+            }
+        } catch {
+            $disableError = $_.Exception.Message
+            try {
+                if (& $connectionChanged) {
+                    throw 'The XDR connection changed. Reconnect to the original tenant to check the rule.'
+                }
+                $createdRule = [pscustomobject]@{ ruleId = $ruleId; ruleName = $RuleName; ruleType = 'CreatedByUser' }
+                Remove-XdrConfigurationCriticalAssetManagementClassification -InputObject $createdRule -Force -Confirm:$false -ErrorAction Stop
+                if ((& $connectionChanged) -or (Get-XdrConfigurationCriticalAssetManagementClassification -RuleId $ruleId -Force -ErrorAction Stop)) {
+                    throw 'Removal could not be verified.'
+                }
+            } catch {
+                throw "Could not disable '$RuleName' ($ruleId). Disable failed: $disableError Cleanup failed: $($_.Exception.Message)"
+            }
+            throw "Could not disable '$RuleName' ($ruleId). The new rule was removed. $disableError"
+        }
+
+        Write-Verbose "Successfully created and disabled rule with ID: $ruleId"
+        if ($PassThru) { return $disabledRule }
+        return $result
     }
 
     end {

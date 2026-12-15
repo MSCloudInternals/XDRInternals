@@ -260,7 +260,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Submitting $Scan scan for device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -291,7 +291,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Submitting $Isolate isolation for device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -321,7 +321,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Releasing device $DeviceId from isolation"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -352,7 +352,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Restricting app execution on device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -383,7 +383,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Removing app restriction on device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -412,7 +412,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Collecting investigation package from device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -441,7 +441,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Collecting support logs from device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -477,7 +477,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Starting troubleshoot mode on device $DeviceId for $TroubleshootDurationHours hours"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {
@@ -510,7 +510,7 @@
                     try {
                         $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Stopping troubleshoot mode on device $DeviceId"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrConfirmedPortalMutation -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
                         return $result
                     } catch {

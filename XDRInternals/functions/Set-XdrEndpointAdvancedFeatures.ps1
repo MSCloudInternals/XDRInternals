@@ -359,7 +359,7 @@
             }
             if ($PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update")) {
                 try {
-                    $null = Invoke-RestMethod -Uri $uri -Method $method -Body $body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
                     Write-Host "Advanced Features configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Advanced Features configuration: $_"
@@ -399,7 +399,7 @@
             }
             if ($PSCmdlet.ShouldProcess("Live Response Configuration", "Update")) {
                 try {
-                    $null = Invoke-RestMethod -Uri $uri -Method $method -Body $body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
                     Write-Host "Live Response configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Live Response configuration: $_"
@@ -424,7 +424,7 @@
             }
             if ($PSCmdlet.ShouldProcess("Preview Features Configuration", "Update")) {
                 try {
-                    $null = Invoke-RestMethod -Uri $uri -Method $method -Body $body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
                     Write-Host "Preview Features configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Preview Features configuration: $_"
@@ -449,7 +449,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-RestMethod -Uri $uri -Method $method -Body $body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
                         Write-Host "Purview Sharing configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Purview Sharing configuration: $_"
@@ -481,7 +481,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-RestMethod -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
                         Write-Host "Microsoft Intune Connection configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Microsoft Intune Connection configuration: $_"
@@ -508,7 +508,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-RestMethod -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $null = Invoke-XdrConfirmedPortalMutation -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
                         Write-Host "Authenticated Telemetry configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Authenticated Telemetry configuration: $_"

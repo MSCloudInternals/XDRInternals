@@ -2,8 +2,8 @@
     InModuleScope XDRInternals {
         BeforeEach {
             Mock Update-XdrConnectionSettings {}
-            Mock Get-XdrEndpointConfigurationAdvancedFeatures { [pscustomobject]@{ MagellanOptOut = $true } }
-            Mock Get-XdrEndpointConfigurationLiveResponse { [pscustomobject]@{ AutomatedIrLiveResponse = $false } }
+            Mock Get-XdrEndpointFeatureConfiguration { [pscustomobject]@{ MagellanOptOut = $true } } -ParameterFilter { $Area -eq 'AdvancedFeatures' }
+            Mock Get-XdrEndpointFeatureConfiguration { [pscustomobject]@{ AutomatedIrLiveResponse = $false } } -ParameterFilter { $Area -eq 'LiveResponse' }
             Mock Get-XdrEndpointDevice {
                 [pscustomobject]@{ ComputerDnsName = 'synthetic.example.invalid'; OsPlatform = 'Windows'; SenseClientVersion = 'fixture' }
             }

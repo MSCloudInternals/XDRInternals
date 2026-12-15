@@ -45,9 +45,8 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true"
             Write-Verbose "Retrieving XDR Live Response configuration"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Get-XdrEndpointFeatureConfiguration -Area LiveResponse
 
             Set-XdrCache -CacheKey "GetXdrEndpointConfigurationLiveResponse" -Value $result -TTLMinutes 30
             return $result

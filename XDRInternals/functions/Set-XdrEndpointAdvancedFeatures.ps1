@@ -235,6 +235,19 @@
 
     begin {
         Update-XdrConnectionSettings
+        $settingsSession = $script:session
+        $settingsHeaders = $script:headers
+        $settingsTenant = if ($settingsHeaders) { $settingsHeaders['x-tid'] }
+        $settingsTenantHeader = if ($settingsHeaders) { $settingsHeaders['tenant-id'] }
+        $checkSettingsConnection = {
+            $currentTenant = if ($script:headers) { $script:headers['x-tid'] }
+            $currentTenantHeader = if ($script:headers) { $script:headers['tenant-id'] }
+            if (-not [object]::ReferenceEquals($settingsSession, $script:session) -or
+                -not [object]::ReferenceEquals($settingsHeaders, $script:headers) -or
+                $settingsTenant -ne $currentTenant -or $settingsTenantHeader -ne $currentTenantHeader) {
+                throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+            }
+        }
     }
 
     process {
@@ -266,11 +279,15 @@
         $hasAuthenticatedTelemetry = $authenticatedTelemetryParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
 
         # Update Advanced Features
-        if ($hasAdvancedFeatures) {
+        if ($hasAdvancedFeatures -and ($WhatIfPreference -or $PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update"))) {
             Write-Verbose "Updating Advanced Features configuration"
 
             # Get current configuration
-            $currentConfig = Get-XdrEndpointConfigurationAdvancedFeatures
+            & $checkSettingsConnection
+            $currentConfig = Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
+            if ($null -eq $currentConfig) {
+                throw 'Defender did not return Advanced Features settings.'
+            }
 
             # Update only the properties that were specified
             if ($PSBoundParameters.ContainsKey('EnableEDRInBlockMode')) {
@@ -357,9 +374,13 @@
                 Write-Host "Body:" -ForegroundColor Yellow
                 Write-Host $body -ForegroundColor Gray
             }
-            if ($PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update")) {
+            if ($WhatIfPreference) {
+                $null = $PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update")
+            } else {
                 try {
-                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                    & $checkSettingsConnection
+                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
+                    Clear-XdrCache -CacheKey 'GetXdrEndpointConfigurationAdvancedFeatures' -TenantId $settingsTenant
                     Write-Host "Advanced Features configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Advanced Features configuration: $_"
@@ -368,11 +389,15 @@
         }
 
         # Update Live Response
-        if ($hasLiveResponse) {
+        if ($hasLiveResponse -and ($WhatIfPreference -or $PSCmdlet.ShouldProcess("Live Response Configuration", "Update"))) {
             Write-Verbose "Updating Live Response configuration"
 
             # Get current configuration
-            $currentConfig = Get-XdrEndpointConfigurationLiveResponse
+            & $checkSettingsConnection
+            $currentConfig = Get-XdrEndpointFeatureConfiguration -Area LiveResponse
+            if ($null -eq $currentConfig) {
+                throw 'Defender did not return Live Response settings.'
+            }
 
             # Update only the properties that were specified
             if ($PSBoundParameters.ContainsKey('LiveResponse')) {
@@ -397,9 +422,13 @@
                 Write-Host "Body:" -ForegroundColor Yellow
                 Write-Host $body -ForegroundColor Gray
             }
-            if ($PSCmdlet.ShouldProcess("Live Response Configuration", "Update")) {
+            if ($WhatIfPreference) {
+                $null = $PSCmdlet.ShouldProcess("Live Response Configuration", "Update")
+            } else {
                 try {
-                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                    & $checkSettingsConnection
+                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
+                    Clear-XdrCache -CacheKey 'GetXdrEndpointConfigurationLiveResponse' -TenantId $settingsTenant
                     Write-Host "Live Response configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Live Response configuration: $_"
@@ -424,7 +453,8 @@
             }
             if ($PSCmdlet.ShouldProcess("Preview Features Configuration", "Update")) {
                 try {
-                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                    & $checkSettingsConnection
+                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                     Write-Host "Preview Features configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Preview Features configuration: $_"
@@ -449,7 +479,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Purview Sharing configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Purview Sharing configuration: $_"
@@ -481,7 +512,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Microsoft Intune Connection configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Microsoft Intune Connection configuration: $_"
@@ -508,7 +540,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Authenticated Telemetry configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Authenticated Telemetry configuration: $_"

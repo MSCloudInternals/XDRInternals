@@ -14,7 +14,7 @@
         The HTTP method for the confirmed mutation.
 
     .PARAMETER Body
-        The request body prepared by the caller.
+        The request body prepared by the caller, when applicable.
 
     .PARAMETER WebSession
         The current authenticated portal session.
@@ -31,10 +31,9 @@
         [uri]$Uri,
 
         [Parameter(Mandatory)]
-        [ValidateSet('Post', 'Patch')]
+        [ValidateSet('Post', 'Patch', 'Delete')]
         [string]$Method,
 
-        [Parameter(Mandatory)]
         [string]$Body,
 
         [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
@@ -50,7 +49,9 @@
         if ($null -ne $WebSession) {
             $WebSession.MaximumRetryCount = 0
         }
-        Invoke-RestMethod -Uri $Uri -Method $Method -Body $Body -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
+        $bodyArguments = @{}
+        if ($PSBoundParameters.ContainsKey('Body')) { $bodyArguments.Body = $Body }
+        Invoke-RestMethod -Uri $Uri -Method $Method @bodyArguments -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
     }
     catch {
         $status = [int]$_.Exception.Response.StatusCode

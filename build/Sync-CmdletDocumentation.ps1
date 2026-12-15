@@ -606,6 +606,18 @@ foreach ($file in $cmdletFiles) {
         }
     }
     
+    if ($cmdletName -match '^(Get|New|Set|Remove)-XdrAdvancedHuntingFunction$') {
+        # The collection GET has an exact named replay. Keep other captures of
+        # the active resource generic so their verbs, IDs, and bodies survive.
+        $rawReplayMappings = @($apiMappings | Where-Object {
+            $_.ApiUri -match '/apiproxy/hunting/huntingService/savedFunctions(?:/|$)' -and
+                ($cmdletName -ne 'Get-XdrAdvancedHuntingFunction' -or $_.ApiUri.EndsWith('/{Id}'))
+        })
+        foreach ($mapping in $rawReplayMappings) {
+            $apiMappings.Remove($mapping)
+        }
+    }
+
     if ($cmdletName -eq 'Get-XdrIncidentCase') {
         # Keep the captured list filter intact. The named replay maps only the detail GET
         # because the list's arbitrary browser filter exceeds the cmdlet's typed selectors.

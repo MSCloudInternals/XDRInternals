@@ -76,6 +76,9 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.equal(render('GET', restored), `# ${getter}\n${getter}`);
         for (const [method, url] of [
             ['POST', restored],
+            ['GET', `${restored}/42`],
+            ['PATCH', `${restored}/42`],
+            ['DELETE', `${restored}/42`],
             ['GET', `${restored}?pageIndex=2&filter=a%2Bb`],
             ['GET', legacy]
         ]) {

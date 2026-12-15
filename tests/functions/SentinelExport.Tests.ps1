@@ -229,6 +229,21 @@
             [object]::ReferenceEquals($result[1], $second) | Should -BeTrue
         }
 
+        It 'keeps ETS metadata scoped to each empty legacy array' {
+            $plain = [object[]]::new(0)
+            $decorated = [object[]]::new(0)
+            $decorated = Add-Member -InputObject $decorated -NotePropertyName EarlierGroup -NotePropertyValue 'only-in-decorated' -PassThru
+
+            Export-XdrToSentinel -Data $plain -LogType Example
+            Export-XdrToSentinel -Data $decorated -LogType Example
+            Export-XdrToSentinel -Data $plain -LogType Example
+
+            $script:received.Count | Should -Be 3
+            $script:received[0] | Should -Not -Match 'EarlierGroup'
+            $script:received[1] | Should -Match '"EarlierGroup":"only-in-decorated"'
+            $script:received[2] | Should -BeExactly $script:received[0]
+        }
+
         It 'returns buffered and already enumerated originals when <mode> enumeration fails' -ForEach @(
             @{mode='legacy';flatten=$false}
             @{mode='flattened';flatten=$true}

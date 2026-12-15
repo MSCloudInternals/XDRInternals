@@ -131,7 +131,13 @@
                     $collected.Add($Data)
                 }
                 else {
-                    if ($Data -is [array]) { $snapshot = $snapshot.ToArray() }
+                    if ($Data -is [array]) {
+                        # List.ToArray() can share a singleton empty array. Each
+                        # snapshot needs its own instance to carry its ETS members.
+                        $arraySnapshot = [object[]]::new($snapshot.Count)
+                        $snapshot.CopyTo($arraySnapshot)
+                        $snapshot = $arraySnapshot
+                    }
                     foreach ($property in $Data.PSObject.Properties) {
                         if (-not $property.IsInstance -or -not $property.IsGettable -or $property.MemberType -eq 'Property') { continue }
                         if ($Data -is [System.Collections.IList]) {

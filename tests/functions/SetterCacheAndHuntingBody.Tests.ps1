@@ -82,6 +82,17 @@
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
         }
 
+        It 'stops before sending a later settings write when the original connection changes' {
+            Mock Invoke-XdrPortalWriteRequest {
+                $script:headers['tenant-id'] = 'replacement'
+            } -ParameterFilter { $Uri -like '*/SaveAdvancedFeaturesSetting' }
+            {
+                Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -PreviewFeatures:$true -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*XDR connection changed*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter { $Uri -like '*/SaveAdvancedFeaturesSetting' }
+        }
+
         It 'does not send the fresh payload after the preflight connection changes' {
             Mock Invoke-RestMethod {
                 $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
@@ -99,7 +110,10 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
     InModuleScope XDRInternals {
         BeforeEach {
             $savedCache = $script:XdrCacheStore
+            $savedHeaders = $script:headers
+            $script:headers = @{ 'x-tid' = 'fixture-tenant'; 'tenant-id' = 'fixture-tenant' }
             $script:XdrCacheStore = @{}
+            Set-XdrCache -CacheKey XdrTenantId -Value 'fixture-tenant' -TTLMinutes 30
             $script:updatedPayload = $null
             $stored = [pscustomobject]@{
                 Id = 42
@@ -122,7 +136,10 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/huntingService/savedFunctions/42' }
         }
 
-        AfterEach { $script:XdrCacheStore = $savedCache }
+        AfterEach {
+            $script:XdrCacheStore = $savedCache
+            $script:headers = $savedHeaders
+        }
 
         It 'preserves KQL and omitted metadata from the detail response on real list-to-set entry points' {
             Get-XdrAdvancedHuntingFunction -WarningAction SilentlyContinue |
@@ -136,7 +153,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
         }
 
         It 'accepts dictionary input, a new body, and explicit empty metadata' {
-            @{ Id = 42; Body = 'print replacement=1'; Description = ''; Path = ''; IsShared = $false; InputParameters = @() } |
+            [ordered]@{ Id = 42; Keys = 'unrelated'; Body = 'print replacement=1'; Description = ''; Path = ''; IsShared = $false; InputParameters = @() } |
                 Set-XdrAdvancedHuntingFunction -Confirm:$false
             $script:updatedPayload.Body | Should -BeExactly 'print replacement=1'
             $script:updatedPayload.Name | Should -BeExactly 'SyntheticFunction'
@@ -160,6 +177,31 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                     Set-XdrAdvancedHuntingFunction -Confirm:$false -ErrorAction Stop
             } | Should -Throw '*No KQL body*'
             Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'withholds saved KQL when the tenant changes during preflight' {
+            Mock Invoke-RestMethod {
+                $script:headers['tenant-id'] = 'replacement'
+                $stored
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/functions/defender/savedfunctions/42' }
+            {
+                Set-XdrAdvancedHuntingFunction -Id 42 -Description 'new description' -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*XDR connection changed*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'invalidates the original tenant list when the connection changes during the write' {
+            Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'original list' -TTLMinutes 30
+            Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'replacement list' -TTLMinutes 30 -TenantId 'replacement'
+            Mock Invoke-RestMethod {
+                $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
+                Set-XdrCache -CacheKey XdrTenantId -Value 'replacement' -TTLMinutes 30
+                [pscustomobject]@{ Id = 42 }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Headers['x-tid'] -eq 'fixture-tenant' }
+            $null = Set-XdrAdvancedHuntingFunction -Id 42 -Description 'new description' -Confirm:$false
+            Get-XdrCache -CacheKey XdrAdvancedHuntingFunction -TenantId 'fixture-tenant' -ErrorAction SilentlyContinue |
+                Should -BeNullOrEmpty
+            (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'replacement list'
         }
 
         It 'preserves explicit named-parameter updates' {

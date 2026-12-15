@@ -94,6 +94,19 @@
 
     begin {
         Update-XdrConnectionSettings
+        $huntingSession = $script:session
+        $huntingHeaders = $script:headers
+        $huntingTenant = if ($huntingHeaders) { $huntingHeaders['x-tid'] }
+        $huntingTenantHeader = if ($huntingHeaders) { $huntingHeaders['tenant-id'] }
+        $checkHuntingConnection = {
+            $currentTenant = if ($script:headers) { $script:headers['x-tid'] }
+            $currentTenantHeader = if ($script:headers) { $script:headers['tenant-id'] }
+            if (-not [object]::ReferenceEquals($huntingSession, $script:session) -or
+                -not [object]::ReferenceEquals($huntingHeaders, $script:headers) -or
+                $huntingTenant -ne $currentTenant -or $huntingTenantHeader -ne $currentTenantHeader) {
+                throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+            }
+        }
     }
 
     process {
@@ -108,8 +121,10 @@
 
             # Verify the function exists by forcing a fresh retrieval
             Write-Verbose "Verifying function with ID $Id exists"
+            & $checkHuntingConnection
             $existingFunction = Get-XdrAdvancedHuntingFunction -Id $Id -Force
 
+            & $checkHuntingConnection
             if (-not $existingFunction) {
                 throw "No Advanced Hunting function found with ID '$Id'. Use New-XdrAdvancedHuntingFunction to create a new function."
             }
@@ -126,7 +141,7 @@
 
             if ($PSCmdlet.ParameterSetName -eq 'InputObject') {
                 $inputFields = if ($InputObject -is [System.Collections.IDictionary]) {
-                    $InputObject.Keys
+                    $InputObject.psbase.Keys
                 } else {
                     $InputObject.PSObject.Properties.Name
                 }
@@ -193,10 +208,11 @@
             if ($PSCmdlet.ShouldProcess("$functionName (ID: $Id)", "Update Advanced Hunting function")) {
                 Write-Verbose "Updating Advanced Hunting function: $functionName (ID: $Id)"
 
-                $result = Invoke-RestMethod -Uri $Uri -Method PATCH -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                & $checkHuntingConnection
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method PATCH -Body $body -WebSession $huntingSession -Headers $huntingHeaders
 
                 # Clear the cache for the Get cmdlet
-                Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -ErrorAction SilentlyContinue
+                Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -TenantId $huntingTenant -ErrorAction SilentlyContinue
 
                 Write-Verbose "Successfully updated function with ID: $($result.Id)"
                 $result

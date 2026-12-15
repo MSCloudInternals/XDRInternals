@@ -453,7 +453,8 @@
             }
             if ($PSCmdlet.ShouldProcess("Preview Features Configuration", "Update")) {
                 try {
-                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                    & $checkSettingsConnection
+                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                     Write-Host "Preview Features configuration updated successfully"
                 } catch {
                     Write-Error "Failed to update Preview Features configuration: $_"
@@ -478,7 +479,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Purview Sharing configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Purview Sharing configuration: $_"
@@ -510,7 +512,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Microsoft Intune Connection configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Microsoft Intune Connection configuration: $_"
@@ -537,7 +540,8 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
+                        & $checkSettingsConnection
+                        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Authenticated Telemetry configuration updated successfully"
                     } catch {
                         Write-Error "Failed to update Authenticated Telemetry configuration: $_"

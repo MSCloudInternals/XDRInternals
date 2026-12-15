@@ -199,6 +199,70 @@
             Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
         }
 
+        It 'rejects a singleton <route> array decoded by the actual HTTP client' -ForEach @(
+            @{ route = 'POST'; post = '[{"ruleId":"synthetic-created"}]'; failure = '*did not confirm creation*' }
+            @{ route = 'GET'; post = '{"ruleId":"synthetic-created"}'; failure = '*Could not verify*disabled*' }
+        ) {
+            $realRestMethod = Get-Command Microsoft.PowerShell.Utility\Invoke-RestMethod -CommandType Cmdlet
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $server = [powershell]::Create()
+            $stop = [Threading.ManualResetEventSlim]::new($false)
+            try {
+                $listener.Start()
+                $origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
+                $get = '[{"rules":[{"ruleId":"synthetic-created","ruleName":"Synthetic rule","ruleType":"CreatedByUser","assetType":"Devices","isDisabled":true},{"ruleId":"unrelated","ruleName":"Unrelated","ruleType":"CreatedByUser","assetType":"Devices","isDisabled":true}]}]'
+                $serve = {
+                    param($Listener, $Stop, $Post, $Get)
+                    while (-not $Stop.IsSet) {
+                        if (-not $Listener.Pending()) {
+                            Start-Sleep -Milliseconds 15
+                            continue
+                        }
+                        $client = $Listener.AcceptTcpClient()
+                        try {
+                            $stream = $client.GetStream()
+                            $stream.ReadTimeout = 5000
+                            $reader = [IO.StreamReader]::new($stream)
+                            $request = $reader.ReadLine()
+                            $length = 0
+                            while ($line = $reader.ReadLine()) {
+                                if ($line -match '^Content-Length:\s*(\d+)$') { $length = [int]$Matches[1] }
+                            }
+                            if ($length) {
+                                $buffer = [char[]]::new($length)
+                                $null = $reader.ReadBlock($buffer, 0, $length)
+                            }
+                            $body = if ($request -like 'POST *') { $Post } else { $Get }
+                            $reply = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+                            $bytes = [Text.Encoding]::ASCII.GetBytes($reply)
+                            $stream.Write($bytes, 0, $bytes.Length)
+                        } finally {
+                            $client.Dispose()
+                        }
+                    }
+                }
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($stop).AddArgument($post).AddArgument($get)
+                $pending = $server.BeginInvoke()
+                Mock Invoke-RestMethod {
+                    $request = @{ Uri = "$origin/rules"; Method = $Method; TimeoutSec = 5; ErrorAction = 'Stop' }
+                    if ($Body) { $request.Body = $Body; $request.ContentType = 'application/json' }
+                    & $realRestMethod @request
+                }
+                {
+                    New-XdrConfigurationCriticalAssetManagementClassification @createParameters @simpleParameters -Disabled -PassThru
+                } | Should -Throw $failure
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Method -eq 'Post' }
+                Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+                $stop.Set()
+                $null = $server.EndInvoke($pending)
+            } finally {
+                $stop.Set()
+                $listener.Stop()
+                $server.Dispose()
+                $stop.Dispose()
+            }
+        }
+
         It 'removes only the owned ID, once, and reconciles a committed cleanup timeout' {
             Mock Invoke-RestMethod {} -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/metadata' }
             Mock Invoke-RestMethod {

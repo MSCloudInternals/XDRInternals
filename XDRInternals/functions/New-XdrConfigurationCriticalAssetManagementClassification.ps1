@@ -344,7 +344,7 @@
         $isCompleteResponse = {
             param($Envelope)
 
-            if ($null -eq $Envelope -or
+            if ($null -eq $Envelope -or $Envelope -is [array] -or
                 ($Envelope -isnot [pscustomobject] -and $Envelope -isnot [System.Collections.IDictionary])) {
                 return $false
             }
@@ -420,7 +420,7 @@
                 $rule = $null
                 $invalidList = $false
                 foreach ($row in $response.rules) {
-                    if ($null -eq $row -or
+                    if ($null -eq $row -or $row -is [array] -or
                         ($row -isnot [pscustomobject] -and $row -isnot [System.Collections.IDictionary]) -or
                         $row.ruleId -isnot [string] -or [string]::IsNullOrWhiteSpace($row.ruleId) -or
                         $row.ruleName -isnot [string] -or $row.ruleType -isnot [string] -or $row.assetType -isnot [string]) {

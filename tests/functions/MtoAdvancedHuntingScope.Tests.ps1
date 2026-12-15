@@ -1,0 +1,138 @@
+﻿Describe 'MTO Advanced Hunting tenant scope' {
+    InModuleScope XDRInternals {
+        BeforeEach {
+            $originalHeaders = $script:headers
+            $script:headers = @{ 'x-tid' = '11111111-1111-1111-1111-111111111111' }
+            $current = '11111111-1111-1111-1111-111111111111'
+            $other = '22222222-2222-2222-2222-222222222222'
+            $inaccessible = '33333333-3333-3333-3333-333333333333'
+            $script:picker = @(
+                [pscustomobject]@{ tenantId = $current; selected = $true; lostAccess = $false }
+                [pscustomobject]@{ tenantId = $other; selected = $false; lostAccess = $false }
+                [pscustomobject]@{ tenantId = $inaccessible; selected = $false; lostAccess = $true }
+            )
+            $script:sentRequests = [System.Collections.Generic.List[object]]::new()
+            Mock Update-XdrConnectionSettings {}
+            Mock Set-XdrConnectionSettings {}
+            Mock Get-XdrCache {}
+            Mock Get-XdrCache {
+                [pscustomobject]@{ Value = $script:picker; NotValidAfter = (Get-Date).AddMinutes(1) }
+            } -ParameterFilter { $CacheKey -eq 'XdrTenants' }
+            Mock Get-XdrMtoTenantList { $script:picker }
+            Mock Invoke-RestMethod {
+                $script:sentRequests.Add([pscustomobject]@{
+                    Body = ConvertFrom-Json -InputObject $Body -AsHashtable
+                    Context = $Headers['mto-context'] | ConvertFrom-Json
+                })
+                [pscustomobject]@{ result = [pscustomobject]@{ Schema = @(); Results = @() } }
+            }
+        }
+
+        AfterEach {
+            $script:headers = $originalHeaders
+            Remove-Variable -Name picker, sentRequests -Scope Script -ErrorAction SilentlyContinue
+        }
+
+        It 'sends only the active tenant in both body fields and the routing header' {
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1'
+            $script:sentRequests | Should -HaveCount 1
+            $request = $script:sentRequests[0]
+            foreach ($list in @($request.Body['TenantIds'], $request.Body['tenantIds'], $request.Context.targetTenantIds)) {
+                $list | Should -HaveCount 1
+                $list[0] | Should -BeExactly $current
+            }
+        }
+
+        It 'keeps an explicitly selected connection as the default when the picker has a different selection' {
+            $script:picker[0].selected = $false
+            $script:picker[1].selected = $true
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1'
+            $script:sentRequests[0].Context.targetTenantIds | Should -HaveCount 1
+            $script:sentRequests[0].Context.targetTenantIds[0] | Should -BeExactly $current
+        }
+
+        It 'keeps explicit scope when two accessible tenants are supplied' {
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantIds $other, $current
+            $request = $script:sentRequests[0]
+            foreach ($list in @($request.Body['TenantIds'], $request.Body['tenantIds'], $request.Context.targetTenantIds)) {
+                $list | Should -HaveCount 2
+                ($list -join ',') | Should -BeExactly "$other,$current"
+            }
+        }
+
+        It 'fails before dispatch when an explicit tenant has lost access' {
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantIds $current, $inaccessible -ErrorAction Stop } |
+                Should -Throw '*accessible*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'rejects an empty explicit array instead of substituting a default' {
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantIds @() -ErrorAction Stop } |
+                Should -Throw
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'does not dispatch when the connection and picker cannot identify a default tenant' {
+            $script:headers = @{}
+            $script:picker[0].selected = $false
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -ErrorAction Stop } |
+                Should -Throw '*selected tenant*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'uses only the picker selection when the connection has no tenant ID' {
+            $script:headers = @{}
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1'
+            $script:sentRequests[0].Context.targetTenantIds | Should -HaveCount 1
+            $script:sentRequests[0].Context.targetTenantIds[0] | Should -BeExactly $current
+        }
+
+        It 'rejects a valid GUID from outside the picker' {
+            {
+                Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantIds '44444444-4444-4444-4444-444444444444' -ErrorAction Stop
+            } | Should -Throw '*accessible*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'rejects an inaccessible active tenant even when another tenant is selected' {
+            $script:headers['x-tid'] = $inaccessible
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -ErrorAction Stop } | Should -Throw '*accessible*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'retains a workspace selection for the target tenant' {
+            $workspaces = @{ $current = @('workspace') }
+            $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -SelectedWorkspaces $workspaces
+            $script:sentRequests[0].Body.selectedWorkspaces[$current][0] | Should -BeExactly 'workspace'
+        }
+
+        It 'stops without posting when the tenant picker cannot be retrieved' {
+            Mock Get-XdrMtoTenantList { throw 'Tenant picker unavailable' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -ErrorAction Stop } |
+                Should -Throw '*Tenant picker unavailable*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'validates the actual workspace keys even when one entry is named Keys' {
+            $workspaces = @{ Keys = @($current); $other = @('workspace') }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -SelectedWorkspaces $workspaces -ErrorAction Stop } |
+                Should -Throw '*workspace*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+
+        It 'evaluates pipeline tenant IDs separately for each record' {
+            @([pscustomobject]@{ TenantId = $other }, [pscustomobject]@{ TenantId = $current }) |
+                Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' | Out-Null
+            $script:sentRequests | Should -HaveCount 2
+            $script:sentRequests[0].Context.targetTenantIds[0] | Should -BeExactly $other
+            $script:sentRequests[1].Context.targetTenantIds[0] | Should -BeExactly $current
+        }
+
+        It 'rejects workspace selections outside the requested tenants' {
+            $workspaces = @{ $other = @('workspace') }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -SelectedWorkspaces $workspaces -ErrorAction Stop } |
+                Should -Throw '*workspace*'
+            $script:sentRequests | Should -HaveCount 0
+        }
+    }
+}

@@ -12,8 +12,9 @@
         The KQL query to execute. This is a required parameter.
 
     .PARAMETER TenantIds
-        Array of tenant IDs (GUIDs) to query. If not provided, uses the tenant ID from the cache
-        (the currently selected tenant in MTO view).
+        Array of accessible tenant IDs (GUIDs) to query. If omitted, queries only the
+        active connection's tenant or the sole selected tenant in the MTO picker.
+        Supply tenant IDs explicitly to query across tenants.
 
     .PARAMETER DaysAgo
         Number of days to look back from now for the query time range. Default is 7 days.
@@ -35,7 +36,7 @@
         Maximum number of records to return. If not specified, the API default is used.
 
     .PARAMETER SelectedWorkspaces
-        Hashtable mapping tenant IDs to arrays of workspace IDs for querying specific workspaces.
+        Hashtable mapping target tenant IDs to arrays of workspace IDs for querying specific workspaces.
         Example: @{ "tenantId1" = @("workspaceId1", "workspaceId2"); "tenantId2" = @("workspaceId3") }
 
     .EXAMPLE
@@ -69,7 +70,7 @@
         $workspaces = @{
             "e3686c4f-af27-4f22-b9de-062f05b93aac" = @("008e3d12-e648-46e1-83ec-f631d94bf434")
         }
-        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceEvents | limit 10" -SelectedWorkspaces $workspaces
+        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceEvents | limit 10" -TenantIds @($workspaces.Keys) -SelectedWorkspaces $workspaces
         Executes a query with specific workspace selection.
 
     .OUTPUTS
@@ -94,6 +95,8 @@
 
         [Alias("TenantId")]
         [Parameter(ValueFromPipelineByPropertyName)]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z')]
         [string[]]$TenantIds,
 
         [Parameter(ParameterSetName = 'DaysAgo')]
@@ -122,28 +125,41 @@
     }
 
     process {
-        # Determine TenantIds - if not provided, get from cache
-        if (-not $TenantIds) {
-            Write-Verbose "No TenantIds provided, attempting to retrieve from cache"
-            try {
-                $cachedTenantList = Get-XdrCache -CacheKey "XdrTenants" -ErrorAction Stop
-                if ($cachedTenantList.Value) {
-                    # Get the selected tenant from the cached list
-                    $TenantIds = $cachedTenantList.Value | Select-Object -Unique -ExpandProperty tenantId
-                    Write-Verbose "Using tenant from cache: $($TenantIds.name) ($($TenantIds.tenantId))"
-                } else {
-                    $XdrTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-                    $tenantId = $XdrTenantId.Value
-                    $TenantIds = @($tenantId)
-                    Write-Warning "No tenant list found in cache. Using cached TenantId: $tenantId"
-                }
-            } catch {
-                Write-Error "Failed to retrieve tenant information from cache. Please provide TenantIds explicitly or ensure you're connected to MTO."
-                return
-            }
+        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
+        $accessibleTenantIds = @($tenants | Where-Object { $_.lostAccess -eq $false } | ForEach-Object { $_.tenantId })
+
+        if ($PSBoundParameters.ContainsKey('TenantIds')) {
+            $targetTenantIds = @($TenantIds | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
         } else {
-            Write-Verbose "Using provided TenantIds: $($TenantIds -join ', ')"
+            $currentTenantId = $script:headers['x-tid']
+            if (-not $currentTenantId) {
+                $currentTenantId = (Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction SilentlyContinue).Value
+            }
+            if (-not $currentTenantId) {
+                $selectedTenants = @($tenants | Where-Object { $_.selected -eq $true })
+                if ($selectedTenants.Count -eq 1) {
+                    $currentTenantId = $selectedTenants[0].tenantId
+                }
+            }
+            if (-not $currentTenantId) {
+                throw 'No selected tenant could be determined. Specify -TenantIds explicitly or reconnect to the intended tenant.'
+            }
+            $targetTenantIds = @($currentTenantId)
         }
+
+        foreach ($targetTenantId in $targetTenantIds) {
+            if ($targetTenantId -notin $accessibleTenantIds) {
+                throw "Tenant '$targetTenantId' is not listed as accessible in the MTO tenant picker."
+            }
+        }
+
+        foreach ($workspaceTenantId in $SelectedWorkspaces.psbase.Keys) {
+            if ($workspaceTenantId -notin $targetTenantIds) {
+                throw "A workspace selection targets tenant '$workspaceTenantId', which is outside the selected query scope."
+            }
+        }
+
+        Write-Verbose "Querying MTO tenant IDs: $($targetTenantIds -join ', ')"
 
         # Calculate StartTime based on parameter set
         switch ($PSCmdlet.ParameterSetName) {
@@ -175,8 +191,8 @@
         $body.Add("StartTime"        , $startTimeString)
         $body.Add("EndTime"          , $endTimeString)
         $body.Add("MaxRecordCount"   , $null)
-        $body.Add("TenantIds"        , $TenantIds)
-        $body.Add("tenantIds"        , $TenantIds)
+        $body.Add("TenantIds"        , $targetTenantIds)
+        $body.Add("tenantIds"        , $targetTenantIds)
 
         Write-Debug "Request Body: $($body | ConvertTo-Json -Depth 10 -Compress)"
 
@@ -193,7 +209,7 @@
 
         # Create custom MTO context header
         $mtoContextHeader = @{
-            targetTenantIds = $TenantIds
+            targetTenantIds = $targetTenantIds
             stoTimeoutInMs  = 600000
         } | ConvertTo-Json -Compress
         
@@ -205,11 +221,10 @@
 
         $Uri = "https://mto.security.microsoft.com/apiproxy/mtoapi/mtp/huntingService/queryExecutor?useFanOut=true"
         
-        Write-Verbose "Executing MTO Advanced Hunting query across $($TenantIds.Count) tenant(s)"
+        Write-Verbose "Executing MTO Advanced Hunting query across $($targetTenantIds.Count) tenant(s)"
         
         try {
             Write-Debug "Request URI: $Uri"
-            Write-Debug "Request Headers: $($customHeaders | ConvertTo-Json -Compress)"
             Write-Debug "Request Body JSON: $($bodyJson | ConvertTo-Json -Compress)"
 
             $response = Invoke-RestMethod -ContentType "application/json" -Uri $Uri -Method Post -Body $bodyJson -Headers $customHeaders -WebSession $script:session

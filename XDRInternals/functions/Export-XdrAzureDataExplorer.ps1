@@ -41,7 +41,8 @@
     .PARAMETER TableName
         The target Azure Data Explorer table name. Mandatory when -Source is not specified.
         When -Source is specified, -TableName is optional and serves as a fallback table for
-        events that don't match any typed table profile.
+        events that don't match any typed table profile. IdentityTimeline defaults this fallback
+        to XDRIdentityTimelineOtherEvents and retains the full record in its Event column.
 
     .PARAMETER Source
         Enables typed table routing. Events are automatically routed to the appropriate typed
@@ -169,6 +170,9 @@
 
         $connection = Get-XdrAzureDataExplorerConnection
         $isSourceMode = $PSCmdlet.ParameterSetName -eq 'TypedSource'
+        if ($Source -eq 'IdentityTimeline' -and -not $TableName) {
+            $TableName = 'XDRIdentityTimelineOtherEvents'
+        }
 
         $token = Get-XdrAzureAccessToken -Resource 'https://api.kusto.windows.net' `
             -Scope ("$($connection.ClusterUri.AbsoluteUri.TrimEnd('/'))/.default") `
@@ -375,9 +379,7 @@
                     $targetMappingName = "${TableName}_EventMapping"
                 }
                 else {
-                    Write-Warning "No table profile matched for event and no -TableName fallback specified. Skipping event."
-                    if ($PassThru) { $Data }
-                    return
+                    throw "No table profile matched this '$Source' event. Specify -TableName to supply a fallback destination."
                 }
             }
             else {

@@ -14,7 +14,14 @@
     .PARAMETER TenantIds
         Array of accessible tenant IDs (GUIDs) to query. If omitted, queries only the
         active connection's tenant or the sole selected tenant in the MTO picker.
-        Supply tenant IDs explicitly to query across tenants.
+        Use only one of -TenantIds, -TenantGroup, and -AllTenants.
+
+    .PARAMETER TenantGroup
+        Name of a Defender multitenant management tenant group. Queries only the
+        group's members listed as accessible in the tenant picker.
+
+    .PARAMETER AllTenants
+        Queries every accessible tenant in the tenant picker. Alias: All.
 
     .PARAMETER DaysAgo
         Number of days to look back from now for the query time range. Default is 7 days.
@@ -57,6 +64,14 @@
         Executes a query across multiple specified tenants.
 
     .EXAMPLE
+        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceInfo | take 5" -TenantGroup 'Lab tenants'
+        Queries accessible members of the named Defender tenant group.
+
+    .EXAMPLE
+        Invoke-XdrMtoAdvancedHunting -QueryText "DeviceInfo | take 5" -AllTenants
+        Queries every accessible tenant in the tenant picker.
+
+    .EXAMPLE
         $query = @"
         DeviceProcessEvents
         | where Timestamp > ago(1h)
@@ -75,15 +90,13 @@
 
     .OUTPUTS
         PSCustomObject
-        Returns a custom object containing:
-        - Schema: Array of column definitions with Name, Type, and Entity properties
-        - Results: Array of result objects containing the query results
-        - Quota: Array of quota information per tenant
-        - ChartVisualization: Array of chart type information per tenant
+        Returns one object per result row using the columns in the response schema.
 
     .NOTES
         This cmdlet requires an active MTO session established via Connect-Xdr.
-        Warnings are generated for any tenant that returns an error.
+        Partial responses return available rows and warn for each failed or
+        unreported tenant. The cmdlet reports an error if all requested tenants
+        fail, or if the service returns no rows and confirms no successful tenant.
         Verbose output includes per-tenant latency information.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseLiteralInitializerForHashtable', '', Justification = 'PSUseLiteralInitializerForHashtable')]
@@ -98,6 +111,15 @@
         [ValidateNotNullOrEmpty()]
         [ValidatePattern('^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z')]
         [string[]]$TenantIds,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('\S')]
+        [string]$TenantGroup,
+
+        [Alias('All')]
+        [Parameter()]
+        [switch]$AllTenants,
 
         [Parameter(ParameterSetName = 'DaysAgo')]
         [ValidateRange(1, [int]::MaxValue)]
@@ -125,10 +147,46 @@
     }
 
     process {
-        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
-        $accessibleTenantIds = @($tenants | Where-Object { $_.lostAccess -eq $false } | ForEach-Object { $_.tenantId })
+        $hasTenantIds = $PSBoundParameters.ContainsKey('TenantIds')
+        if (($hasTenantIds -and ($TenantGroup -or $AllTenants)) -or ($TenantGroup -and $AllTenants)) {
+            throw 'Specify only one of -TenantIds, -TenantGroup, and -AllTenants.'
+        }
 
-        if ($PSBoundParameters.ContainsKey('TenantIds')) {
+        $tenants = @(Get-XdrMtoTenantList -ErrorAction Stop)
+        $accessibleTenantIds = @($tenants | Where-Object {
+            $_.lostAccess -eq $false -and $_.tenantId -is [string] -and
+                $_.tenantId -match '^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z'
+        } | ForEach-Object { $_.tenantId.ToLowerInvariant() } | Select-Object -Unique)
+
+        if ($AllTenants) {
+            if (-not $accessibleTenantIds.Count) {
+                throw 'The MTO tenant picker returned no accessible tenants.'
+            }
+            $targetTenantIds = $accessibleTenantIds
+        } elseif ($TenantGroup) {
+            $tenantGroupUri = 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups'
+            $groupHeaders = $script:headers.Clone()
+            $groupHeaders['mtoproxyurl'] = 'MTO'
+            try {
+                $groups = Invoke-RestMethod -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
+                    -WebSession $script:session -Headers $groupHeaders -MaximumRedirection 0 -ErrorAction Stop
+            } finally {
+                # PowerShell retains request headers on the web session.
+                Set-XdrConnectionSettings -ResetWebSession
+            }
+            $matchingGroups = @($groups | Where-Object {
+                $_.name -is [string] -and [string]::Equals($_.name, $TenantGroup, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($matchingGroups.Count -ne 1) {
+                throw "Expected exactly one MTO tenant group named '$TenantGroup'. Found $($matchingGroups.Count)."
+            }
+            $memberIds = @($matchingGroups[0].exposedTargetTenantsInfo | Where-Object { $_.tenantId -is [string] } |
+                ForEach-Object { $_.tenantId })
+            $targetTenantIds = @($accessibleTenantIds | Where-Object { $_ -in $memberIds })
+            if (-not $targetTenantIds.Count) {
+                throw "MTO tenant group '$TenantGroup' has no accessible tenants in the picker."
+            }
+        } elseif ($hasTenantIds) {
             $targetTenantIds = @($TenantIds | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
         } else {
             $currentTenantId = $script:headers['x-tid']
@@ -223,63 +281,63 @@
         
         Write-Verbose "Executing MTO Advanced Hunting query across $($targetTenantIds.Count) tenant(s)"
         
+        Write-Debug "Request URI: $Uri"
+        Write-Debug "Request Body JSON: $bodyJson"
+
         try {
-            Write-Debug "Request URI: $Uri"
-            Write-Debug "Request Body JSON: $($bodyJson | ConvertTo-Json -Compress)"
-
-            $response = Invoke-RestMethod -ContentType "application/json" -Uri $Uri -Method Post -Body $bodyJson -Headers $customHeaders -WebSession $script:session
-            # Reset web session to avoid issues with custom headers in subsequent calls
-            Set-XdrConnectionSettings -ResetWebSession
-
-            # Check for errors in metadata.responses
-            if ($response.metadata -and $response.metadata.responses) {
-                foreach ($tenantId in $response.metadata.responses.PSObject.Properties.Name) {
-                    $tenantResponses = $response.metadata.responses.$tenantId
-                    foreach ($tenantResponse in $tenantResponses) {
-                        if ($tenantResponse.errorCode -ne "OK") {
-                            Write-Warning "Tenant $tenantId returned error: $($tenantResponse.errorCode) (Status: $($tenantResponse.status))"
-                        }
-                        
-                        # Verbose output for latency
-                        Write-Verbose "Tenant $tenantId - Latency: $($tenantResponse.latencyInMs)ms, Status: $($tenantResponse.status), Retries: $($tenantResponse.retryCount)"
-                    }
-                }
-            }
-
-            # Return the result object with Schema and Results
-            if ($response.result) {
-                Write-Verbose "Query returned $($response.result.Results.Count) result(s)"
-                
-                # Create PSCustomObjects based on the schema
-                if ($response.result.Results -and $response.result.Results.Count -gt 0) {
-                    $typedResults = foreach ($resultRow in $response.result.Results) {
-                        $orderedProperties = [ordered]@{}
-                        
-                        # Build properties based on schema order
-                        foreach ($schemaColumn in $response.result.Schema) {
-                            $columnName = $schemaColumn.Name
-                            $columnValue = $resultRow.$columnName
-                            
-                            # Add property to ordered hashtable
-                            $orderedProperties[$columnName] = $columnValue
-                        }
-                        
-                        # Create PSCustomObject with ordered properties
-                        [PSCustomObject]$orderedProperties
-                    }
-                    
-                    Write-Verbose "Converted $($typedResults.Count) result(s) to PSCustomObjects"
-                    return $typedResults
-                } else {
-                    Write-Verbose "No results in response"
-                    return $null
-                }
-            } else {
-                Write-Verbose "No results returned"
-                return $null
-            }
+            $response = Invoke-RestMethod -ContentType 'application/json' -Uri $Uri -Method Post -Body $bodyJson `
+                -Headers $customHeaders -WebSession $script:session -ErrorAction Stop
         } catch {
             Write-Error "Failed to execute MTO Advanced Hunting query: $_"
+            return
+        } finally {
+            Set-XdrConnectionSettings -ResetWebSession
+        }
+
+        $failedTenantCount = 0
+        $successfulTenantCount = 0
+        foreach ($targetTenantId in $targetTenantIds) {
+            $tenantResponses = if ($response.metadata.responses) {
+                $response.metadata.responses.PSObject.Properties[$targetTenantId].Value
+            }
+            if (-not $tenantResponses) {
+                Write-Warning "Tenant $targetTenantId had no outcome reported by MTO Advanced Hunting."
+                continue
+            }
+
+            $tenantSucceeded = $false
+            foreach ($tenantResponse in $tenantResponses) {
+                if ($tenantResponse.errorCode -eq 'OK') {
+                    $tenantSucceeded = $true
+                } else {
+                    Write-Warning "Tenant $targetTenantId returned error: $($tenantResponse.errorCode) (Status: $($tenantResponse.status))"
+                }
+                Write-Verbose "Tenant $targetTenantId - Latency: $($tenantResponse.latencyInMs)ms, Status: $($tenantResponse.status), Retries: $($tenantResponse.retryCount)"
+            }
+
+            if ($tenantSucceeded) {
+                $successfulTenantCount++
+            } else {
+                $failedTenantCount++
+            }
+        }
+
+        if ($failedTenantCount -eq $targetTenantIds.Count) {
+            throw "MTO Advanced Hunting failed for all $failedTenantCount requested tenant(s)."
+        }
+
+        $rows = $response.result.Results
+        if (-not $rows -and -not $successfulTenantCount) {
+            throw 'MTO Advanced Hunting did not confirm success for any requested tenant and returned no results.'
+        }
+
+        Write-Verbose "Query returned $($rows.Count) result(s)"
+        foreach ($row in $rows) {
+            $properties = [ordered]@{}
+            foreach ($column in $response.result.Schema) {
+                $properties[$column.Name] = $row.($column.Name)
+            }
+            [pscustomobject]$properties
         }
     }
 

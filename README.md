@@ -135,6 +135,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrIdentityUserTimeline                                     | Retrieves the timeline of events for a specific user from Microsoft Defender for Identity. |
 | Get-XdrIncident                                                 | Retrieves incidents from Microsoft Defender XDR. |
 | Get-XdrIncidentAssociatedAlert                                  | Retrieves alerts associated with a specific incident from Microsoft Defender XDR. |
+| Get-XdrIncidentCase                                             | Retrieves incident cases from Case Management in Microsoft Defender. |
 | Get-XdrMtoTenantList                                            | Retrieves the list of accessible tenants from Microsoft Defender XDR. |
 | Get-XdrReport                                                   | Retrieves Microsoft Defender portal report data. |
 | Get-XdrReportDefinition                                         | Lists Microsoft Defender portal report definitions and their availability. |

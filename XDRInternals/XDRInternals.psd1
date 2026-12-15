@@ -149,6 +149,7 @@
         "Get-XdrIdentityUserTimeline",
         "Get-XdrIncident",
         "Get-XdrIncidentAssociatedAlert",
+        "Get-XdrIncidentCase",
         "Get-XdrMtoTenantList",
         "Get-XdrReport",
         "Get-XdrReportDefinition",

@@ -46,10 +46,9 @@
             Write-Verbose "GetXdrEndpointConfigurationAdvancedFeatures cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/settings/GetAdvancedFeaturesSetting"
         Write-Verbose "Retrieving GetXdrEndpointConfigurationAdvancedFeatures data"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Get-XdrEndpointFeatureSettings -Area AdvancedFeatures
             Set-XdrCache -CacheKey "GetXdrEndpointConfigurationAdvancedFeatures" -Value $result -TTLMinutes 30
             return $result
         } catch {

@@ -32,6 +32,8 @@
     .PARAMETER InputObject
         PSObject containing the function to update. The object must include an Id property.
         Typically obtained from Get-XdrAdvancedHuntingFunction.
+        Omitted properties use their current saved values. A null Body also uses
+        the current saved KQL so a list result can update metadata safely.
 
     .PARAMETER WhatIf
         Shows what would happen if the cmdlet runs. The function is not created.
@@ -112,21 +114,44 @@
                 throw "No Advanced Hunting function found with ID '$Id'. Use New-XdrAdvancedHuntingFunction to create a new function."
             }
 
-            # Build the update body based on parameter set
+            $functionName = $existingFunction.Name
+            $functionBody = $existingFunction.Body
+            $functionDescription = if ($existingFunction.Description) { $existingFunction.Description } else { "" }
+            $functionIsShared = $existingFunction.IsShared
+            $functionPath = if ($existingFunction.Path) { $existingFunction.Path } else { "" }
+            $functionInputParameters = @()
+            if ($null -ne $existingFunction.InputParameters) {
+                $functionInputParameters = @($existingFunction.InputParameters)
+            }
+
             if ($PSCmdlet.ParameterSetName -eq 'InputObject') {
-                # Use values from InputObject
-                $functionName = $InputObject.Name
-                $functionBody = $InputObject.Body
-                $functionDescription = if ($InputObject.Description) { $InputObject.Description } else { "" }
-                $functionIsShared = $InputObject.IsShared
-                $functionPath = if ($InputObject.Path) { $InputObject.Path } else { "" }
-                $functionInputParameters = if ($InputObject.InputParameters) { $InputObject.InputParameters } else { @() }
+                $inputFields = if ($InputObject -is [System.Collections.IDictionary]) {
+                    $InputObject.Keys
+                } else {
+                    $InputObject.PSObject.Properties.Name
+                }
+
+                if ($inputFields -contains 'Name') { $functionName = $InputObject.Name }
+                if ($inputFields -contains 'Body' -and $null -ne $InputObject.Body) { $functionBody = $InputObject.Body }
+                if ($inputFields -contains 'Description') {
+                    $functionDescription = if ($InputObject.Description) { $InputObject.Description } else { "" }
+                }
+                if ($inputFields -contains 'IsShared') { $functionIsShared = $InputObject.IsShared }
+                if ($inputFields -contains 'Path') {
+                    $functionPath = if ($InputObject.Path) { $InputObject.Path } else { "" }
+                }
+                if ($inputFields -contains 'InputParameters') {
+                    if ($null -eq $InputObject.InputParameters) {
+                        $functionInputParameters = @()
+                    } else {
+                        $functionInputParameters = @($InputObject.InputParameters)
+                    }
+                }
             } else {
-                # Use provided parameters or existing values
-                $functionName = if ($PSBoundParameters.ContainsKey('Name')) { $Name } else { $existingFunction.Name }
-                $functionBody = if ($PSBoundParameters.ContainsKey('KQLQuery')) { $KQLQuery } else { $existingFunction.Body }
-                $functionDescription = if ($PSBoundParameters.ContainsKey('Description')) { $Description } else { if ($existingFunction.Description) { $existingFunction.Description } else { "" } }
-                $functionIsShared = if ($PSBoundParameters.ContainsKey('IsShared')) { $IsShared.IsPresent } else { $existingFunction.IsShared }
+                if ($PSBoundParameters.ContainsKey('Name')) { $functionName = $Name }
+                if ($PSBoundParameters.ContainsKey('KQLQuery')) { $functionBody = $KQLQuery }
+                if ($PSBoundParameters.ContainsKey('Description')) { $functionDescription = $Description }
+                if ($PSBoundParameters.ContainsKey('IsShared')) { $functionIsShared = $IsShared.IsPresent }
 
                 # Handle folder path
                 if ($PSBoundParameters.ContainsKey('FolderPath')) {
@@ -138,11 +163,11 @@
                     } else {
                         $functionPath = ""
                     }
-                } else {
-                    $functionPath = if ($existingFunction.Path) { $existingFunction.Path } else { "" }
                 }
+            }
 
-                $functionInputParameters = if ($existingFunction.InputParameters) { $existingFunction.InputParameters } else { @() }
+            if ($null -eq $functionBody) {
+                throw "No KQL body was available for function ID '$Id'. Supply the KQL query before updating the function."
             }
 
             # Build API request body

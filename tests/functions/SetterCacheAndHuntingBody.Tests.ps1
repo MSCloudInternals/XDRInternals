@@ -1,0 +1,173 @@
+﻿Describe 'Endpoint setting updates and their read caches' {
+    InModuleScope XDRInternals {
+        BeforeEach {
+            $savedCache = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            $advancedKey = 'GetXdrEndpointConfigurationAdvancedFeatures'
+            $responseKey = 'GetXdrEndpointConfigurationLiveResponse'
+            Set-XdrCache -CacheKey $advancedKey -TTLMinutes 30 -Value (
+                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; Unrelated = 'cached' }
+            )
+            Set-XdrCache -CacheKey $responseKey -TTLMinutes 30 -Value (
+                [pscustomobject]@{ AutomatedIrLiveResponse = $false; LiveResponseForServers = $false; Unrelated = 'cached' }
+            )
+            Mock Update-XdrConnectionSettings {}
+            Mock Invoke-RestMethod {
+                throw "Unexpected request to $Uri"
+            }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; Unrelated = 'live' }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/GetAdvancedFeaturesSetting' }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ AutomatedIrLiveResponse = $false; LiveResponseForServers = $false; Unrelated = 'live' }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/liveResponseApi/get_properties?*' }
+            Mock Invoke-XdrPortalWriteRequest {}
+        }
+
+        AfterEach { $script:XdrCacheStore = $savedCache }
+
+        It 'leaves both cached objects intact after WhatIf' {
+            Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -LiveResponse:$true -WhatIf
+            (Get-XdrEndpointConfigurationAdvancedFeatures).MagellanOptOut | Should -BeTrue
+            (Get-XdrEndpointConfigurationLiveResponse).AutomatedIrLiveResponse | Should -BeFalse
+            (Get-XdrEndpointConfigurationAdvancedFeatures).Unrelated | Should -Be 'cached'
+            (Get-XdrEndpointConfigurationLiveResponse).Unrelated | Should -Be 'cached'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'preserves both caches after failed writes' {
+            Mock Invoke-XdrPortalWriteRequest { throw 'Synthetic write failure' }
+            Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -LiveResponse:$true -Confirm:$false -ErrorAction SilentlyContinue
+            (Get-XdrEndpointConfigurationAdvancedFeatures).MagellanOptOut | Should -BeTrue
+            (Get-XdrEndpointConfigurationLiveResponse).AutomatedIrLiveResponse | Should -BeFalse
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 2
+        }
+
+        It 'submits fresh unrelated values and invalidates only the cache of a successful write' {
+            Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -WhatIf
+            Set-XdrEndpointAdvancedFeatures -ShowUserDetails:$true -Confirm:$false
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.MagellanOptOut -eq $true -and
+                    $payload.ShowUserAadProfile -eq $true -and $payload.Unrelated -eq 'live'
+            }
+            (Get-XdrCache -CacheKey $advancedKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+            (Get-XdrEndpointConfigurationLiveResponse).Unrelated | Should -Be 'cached'
+        }
+
+        It 'uses a fresh Live Response payload and invalidates its cache after success' {
+            Set-XdrEndpointAdvancedFeatures -LiveResponse:$true -WhatIf
+            Set-XdrEndpointAdvancedFeatures -LiveResponseForServers:$true -Confirm:$false
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = ($Body | ConvertFrom-Json).properties
+                $Uri -like '*/update_properties?*' -and $payload.AutomatedIrLiveResponse -eq $false -and
+                    $payload.LiveResponseForServers -eq $true -and $payload.Unrelated -eq 'live'
+            }
+            (Get-XdrCache -CacheKey $responseKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+            (Get-XdrEndpointConfigurationAdvancedFeatures).Unrelated | Should -Be 'cached'
+        }
+
+        It 'preserves the warm cache and sends no write when the fresh read fails' {
+            Mock Invoke-RestMethod { throw 'Synthetic read failure' } -ParameterFilter { $Method -eq 'Get' }
+            {
+                Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*Synthetic read failure*'
+            (Get-XdrEndpointConfigurationAdvancedFeatures).MagellanOptOut | Should -BeTrue
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'does not send the fresh payload after the preflight connection changes' {
+            $savedHeaders = $script:headers
+            $script:headers = @{ 'x-tid' = 'original'; 'tenant-id' = 'original' }
+            Mock Invoke-RestMethod {
+                $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
+                [pscustomobject]@{ MagellanOptOut = $true }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/GetAdvancedFeaturesSetting' }
+            try {
+                {
+                    Set-XdrEndpointAdvancedFeatures -DeviceDiscovery:$true -Confirm:$false -ErrorAction Stop
+                } | Should -Throw '*XDR connection changed*'
+                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+            } finally {
+                $script:headers = $savedHeaders
+            }
+        }
+    }
+}
+
+Describe 'Saved Advanced Hunting function pipeline updates' {
+    InModuleScope XDRInternals {
+        BeforeEach {
+            $savedCache = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            $script:updatedPayload = $null
+            $stored = [pscustomobject]@{
+                Id = 42
+                Name = 'SyntheticFunction'
+                Description = 'Saved description'
+                Path = 'folder'
+                IsShared = $true
+                Body = 'datatable(value:string)["fixture"]'
+                InputParameters = @(@{ Name = 'arg'; Type = 'string' })
+            }
+            Mock Update-XdrConnectionSettings {}
+            Mock Invoke-RestMethod { throw "Unexpected request to $Uri" }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ Id = 42; Name = 'SyntheticFunction'; Description = 'New description'; IsShared = $false }
+            } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/huntingService/savedFunctions' }
+            Mock Invoke-RestMethod { $stored } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/functions/defender/savedfunctions/42' }
+            Mock Invoke-RestMethod {
+                $script:updatedPayload = $Body | ConvertFrom-Json -AsHashtable
+                [pscustomobject]@{ Id = 42 }
+            } -ParameterFilter { $Method -eq 'Patch' -and $Uri -like '*/huntingService/savedFunctions/42' }
+        }
+
+        AfterEach { $script:XdrCacheStore = $savedCache }
+
+        It 'preserves KQL and omitted metadata from the detail response on real list-to-set entry points' {
+            Get-XdrAdvancedHuntingFunction -WarningAction SilentlyContinue |
+                Set-XdrAdvancedHuntingFunction -Confirm:$false
+            $script:updatedPayload.Body | Should -BeExactly $stored.Body
+            $script:updatedPayload.Path | Should -BeExactly $stored.Path
+            $script:updatedPayload.IsShared | Should -BeFalse
+            $script:updatedPayload.Description | Should -BeExactly 'New description'
+            ($script:updatedPayload.InputParameters -is [array]) | Should -BeTrue
+            $script:updatedPayload.InputParameters[0].Name | Should -BeExactly 'arg'
+        }
+
+        It 'accepts dictionary input, a new body, and explicit empty metadata' {
+            @{ Id = 42; Body = 'print replacement=1'; Description = ''; Path = ''; IsShared = $false; InputParameters = @() } |
+                Set-XdrAdvancedHuntingFunction -Confirm:$false
+            $script:updatedPayload.Body | Should -BeExactly 'print replacement=1'
+            $script:updatedPayload.Name | Should -BeExactly 'SyntheticFunction'
+            $script:updatedPayload.Description | Should -BeExactly ''
+            $script:updatedPayload.Path | Should -BeExactly ''
+            $script:updatedPayload.IsShared | Should -BeFalse
+            ($script:updatedPayload.InputParameters -is [array]) | Should -BeTrue
+            $script:updatedPayload.InputParameters.Count | Should -Be 0
+        }
+
+        It 'preserves the saved body when the list represents a missing body as null' {
+            [pscustomobject]@{ Id = 42; Body = $null; Description = 'New description' } |
+                Set-XdrAdvancedHuntingFunction -Confirm:$false
+            $script:updatedPayload.Body | Should -BeExactly $stored.Body
+        }
+
+        It 'stops before updating if neither input nor details contain KQL' {
+            $stored.Body = $null
+            {
+                [pscustomobject]@{ Id = 42; Name = 'SyntheticFunction' } |
+                    Set-XdrAdvancedHuntingFunction -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*No KQL body*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { $Method -eq 'Patch' }
+        }
+
+        It 'preserves explicit named-parameter updates' {
+            Set-XdrAdvancedHuntingFunction -Id 42 -KQLQuery 'print replacement=1' -IsShared:$false -Confirm:$false
+            $script:updatedPayload.Body | Should -BeExactly 'print replacement=1'
+            $script:updatedPayload.Description | Should -BeExactly $stored.Description
+            $script:updatedPayload.IsShared | Should -BeFalse
+            ($script:updatedPayload.InputParameters -is [array]) | Should -BeTrue
+        }
+    }
+}

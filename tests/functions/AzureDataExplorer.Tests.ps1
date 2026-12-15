@@ -552,6 +552,10 @@
                 $result[0].DiscoveryStatus.Failures | Should -BeNullOrEmpty
             }
 
+            Should -Invoke Invoke-XdrAzureResourceManagerRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $Path -ceq '/subscriptions/sub-2?api-version=2022-12-01'
+            }
+
             Should -Invoke Get-XdrAzureResourceManagerCollection -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter {
                 $Path -eq '/subscriptions?api-version=2022-12-01'
             }
@@ -2224,6 +2228,45 @@
                     }
                 )
             } -ModuleName XDRInternals
+        }
+
+        It 'retains identity timeline records without dedicated table profiles' {
+            $records = @(
+                [pscustomobject]@{ SourceTable = 'MDI'; Detail = @{ Value = 1 } }
+                [pscustomobject]@{ SourceTable = 'SentinelAnomaly'; Detail = @{ Value = 2 } }
+                [pscustomobject]@{ SourceTable = 'OtherSource'; Detail = @{ Value = 3 } }
+            )
+            $null = $records | Export-XdrAzureDataExplorer -Source IdentityTimeline -TempPath $TestDrive -KeepTempFiles -DisableCompression
+            Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $TableName -eq 'XDRIdentityTimelineOtherEvents' -and $MappingName -eq 'XDRIdentityTimelineOtherEvents_EventMapping'
+            }
+            $lines = Get-ChildItem -Path $TestDrive -Recurse -Filter '*.json' | Get-Content
+            @($lines).Count | Should -Be 3
+            for ($i = 0; $i -lt $records.Count; $i++) {
+                $actual = $lines[$i] | ConvertFrom-Json
+                $actual.SourceTable | Should -Be $records[$i].SourceTable
+                $actual.Detail.Value | Should -Be $records[$i].Detail.Value
+            }
+        }
+
+        It 'keeps explicit fallback routing and existing typed identity profiles' {
+            $records = @(
+                [pscustomobject]@{ SourceTable = 'MDI' }
+                [pscustomobject]@{ SourceTable = 'Alerts' }
+            )
+            $null = $records | Export-XdrAzureDataExplorer -Source IdentityTimeline -TableName CallerFallback -TempPath $TestDrive
+            foreach ($expectedTable in 'CallerFallback', 'XDRIdentityTimelineAlerts') {
+                Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                    $TableName -eq $expectedTable
+                }
+            }
+        }
+
+        It 'stops when a source has neither a profile nor a fallback' {
+            Mock Resolve-XdrAzureDataExplorerTableProfile { $null } -ModuleName XDRInternals
+            { [pscustomobject]@{ Id = 'synthetic' } | Export-XdrAzureDataExplorer -Source Alert -PassThru -TempPath $TestDrive } |
+                Should -Throw '*No table profile*Alert*'
+            Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 0 -Exactly
         }
 
         It 'routes device timeline events to typed tables' {

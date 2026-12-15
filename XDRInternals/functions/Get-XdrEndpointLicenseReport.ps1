@@ -51,7 +51,11 @@
         try {
             $Uri = "https://security.microsoft.com/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
             Write-Verbose "Retrieving GetXdrEndpointLicenseReport data"
-            $result = (Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers).sums
+            $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            if ($null -eq $response -or $null -eq $response.PSObject.Properties['sums']) {
+                throw "The response is missing the sums field."
+            }
+            $result = $response.sums
 
             Set-XdrCache -CacheKey "GetXdrEndpointLicenseReport" -Value $result -TTLMinutes 30
             return $result

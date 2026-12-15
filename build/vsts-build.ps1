@@ -36,11 +36,11 @@ if (-not $WorkingDirectory) {
 if (-not $WorkingDirectory) { $WorkingDirectory = Split-Path $PSScriptRoot }
 #endregion Handle Working Directory Defaults
 
-# Prepare publish folder
-Write-Host "Creating and populating publishing directory $($publishDir.FullName)"
-$publishDir = New-Item -Path $WorkingDirectory -Name publish -ItemType Directory -Force
-Copy-Item -Path "$($WorkingDirectory)\XDRInternals" -Destination $publishDir.FullName -Recurse -Force
-#endregion Update the psm1 file & Cleanup
+# Stage this invocation under the existing publish root.
+$stagePath = Join-Path $WorkingDirectory ('publish/' + [guid]::NewGuid().ToString('N'))
+$publishDir = New-Item -Path $stagePath -ItemType Directory -ErrorAction Stop
+Write-Host "Populating publishing directory $($publishDir.FullName)"
+Copy-Item -LiteralPath (Join-Path $WorkingDirectory 'XDRInternals') -Destination $publishDir.FullName -Recurse -Force -ErrorAction Stop
 
 #region Updating the Module Version
 if ($AutoVersion -or $AutoMinorVersion -or $AutoMajorVersion) {

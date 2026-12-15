@@ -65,6 +65,77 @@
         }
     }
 
+    Describe 'Live Response mutation guards' {
+        BeforeEach {
+            Mock Update-XdrConnectionSettings { throw 'unexpected connection refresh' } -ModuleName XDRInternals
+            Mock Invoke-RestMethod { throw 'unexpected transport' } -ModuleName XDRInternals
+            Mock Get-XdrEndpointDevice { throw 'unexpected lookup' } -ModuleName XDRInternals
+            Mock Invoke-XdrRateLimitedBatch { throw 'unexpected batch' } -ModuleName XDRInternals
+        }
+
+        It 'previews a bound wrapper action without dispatching (LiveResponse=<Selector>)' -ForEach @(
+            @{ Selector = $true }
+            @{ Selector = $false }
+        ) {
+            Mock Connect-XdrEndpointDeviceLiveResponse {} -ModuleName XDRInternals
+            Invoke-XdrEndpointDeviceAction -LiveResponse:$Selector -DeviceId ('a' * 40) -WhatIf
+            Should -Invoke Connect-XdrEndpointDeviceLiveResponse -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        }
+
+        It 'dispatches a confirmed wrapper action once' {
+            Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+            Mock Connect-XdrEndpointDeviceLiveResponse {} -ModuleName XDRInternals
+            Invoke-XdrEndpointDeviceAction -LiveResponse -DeviceId ('a' * 40) -Confirm:$false
+            Should -Invoke Connect-XdrEndpointDeviceLiveResponse -ModuleName XDRInternals -Times 1 -Exactly
+        }
+
+        It 'previews pipeline sessions without service or worker calls (NonInteractive=<Batch>)' -ForEach @(
+            @{ Batch = $true }
+            @{ Batch = $false }
+        ) {
+            $devices = @('a', 'b') | ForEach-Object { [pscustomobject]@{ DeviceId = $_ * 40 } }
+            @($devices | Connect-XdrEndpointDeviceLiveResponse -NonInteractive:$Batch -WhatIf).Count | Should -Be 0
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Get-XdrEndpointDevice -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-XdrRateLimitedBatch -ModuleName XDRInternals -Times 0 -Exactly
+        }
+
+        It 'does not prompt again when Connect closes its own session' {
+            $command = Get-Command Connect-XdrEndpointDeviceLiveResponse
+            $disconnectCalls = $command.ScriptBlock.Ast.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -eq 'Disconnect-XdrEndpointDeviceLiveResponse'
+                }, $true)
+
+            $disconnectCalls.Count | Should -Be 3
+            foreach ($call in $disconnectCalls) {
+                $confirm = $call.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                    $_.ParameterName -eq 'Confirm'
+                }
+                $confirm.Argument.Extent.Text | Should -Be '$false'
+            }
+        }
+
+        It 'previews disconnect while retaining the active session' {
+            InModuleScope XDRInternals {
+                $original = $script:LiveResponseSession
+                try {
+                    $script:LiveResponseSession = @{ SessionId = 'CLR-fixture' }
+                    Disconnect-XdrEndpointDeviceLiveResponse -SessionId 'CLR-fixture' -WhatIf
+                    $script:LiveResponseSession.SessionId | Should -Be 'CLR-fixture'
+                } finally {
+                    $script:LiveResponseSession = $original
+                }
+            }
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+        }
+    }
+
     Describe 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' {
         BeforeEach {
             Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
@@ -73,8 +144,54 @@
                     BaseUrl     = 'https://security.microsoft.com'
                     CookieData  = @()
                     HeadersData = @{}
+                    UserAgent   = 'XDRInternals-Test-Browser/1.0'
                 }
             } -ModuleName XDRInternals
+        }
+
+        It 'restores the browser user-agent on requests made by connection workers' {
+            Mock Start-Sleep {} -ModuleName XDRInternals
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*create_session*') {
+                    return [PSCustomObject]@{ session_id = 'CLR-worker' }
+                }
+                if ($Uri -like '*/sessions/CLR-worker`?*') {
+                    return [PSCustomObject]@{ session_status = 1 }
+                }
+                if ($Uri -like '*/sessions/CLR-worker/commands/*') {
+                    return [PSCustomObject]@{ command_id = 'cmd-worker'; status = 1 }
+                }
+                if ($Uri -like '*get_command_definitions*') {
+                    return [PSCustomObject]@{ command_definition_id = 'processes' }
+                }
+                throw "Unexpected Uri: $Uri"
+            } -ModuleName XDRInternals
+            Mock Invoke-XdrRateLimitedBatch {
+                param($Items, $ItemScript, $SharedParameters)
+                foreach ($item in $Items) {
+                    [PSCustomObject]@{
+                        Success = $true
+                        Item    = $item
+                        Result  = & $ItemScript -Item $item -SharedParameters $SharedParameters
+                    }
+                }
+            } -ModuleName XDRInternals
+
+            $devices = 1..2 | ForEach-Object {
+                [PSCustomObject]@{
+                    SenseMachineId  = ('{0:x40}' -f $_)
+                    ComputerDnsName = "device$_"
+                    LastSeen        = '2026-03-25T12:34:56Z'
+                    OsPlatform      = 'Windows10'
+                }
+            }
+            $result = @($devices | Connect-XdrEndpointDeviceLiveResponse -NonInteractive -NoStatusTable)
+
+            $result.Count | Should -Be 2
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 8 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 8 -Exactly -ParameterFilter {
+                $WebSession.UserAgent -eq 'XDRInternals-Test-Browser/1.0'
+            }
         }
 
         It 'throws when more than 50 devices are piped to noninteractive connect' {
@@ -123,7 +240,8 @@
                 $Items.Count -eq 27 -and
                 $Items[0].DeviceName -eq 'device1' -and
                 $Items[0].LastSeen -eq '2026-03-25T12:34:56Z' -and
-                $Items[0].OsPlatform -eq 'Windows10'
+                $Items[0].OsPlatform -eq 'Windows10' -and
+                $SharedParameters.UserAgent -eq 'XDRInternals-Test-Browser/1.0'
             }
         }
 
@@ -247,8 +365,47 @@
                     BaseUrl     = 'https://security.microsoft.com'
                     CookieData  = @()
                     HeadersData = @{}
+                    UserAgent   = 'XDRInternals-Test-Browser/1.0'
                 }
             } -ModuleName XDRInternals
+        }
+
+        It 'restores the browser user-agent on requests made by command workers' {
+            Mock Start-Sleep {} -ModuleName XDRInternals
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*create_command*') {
+                    return [PSCustomObject]@{ command_id = 'cmd-worker' }
+                }
+                if ($Uri -like '*/commands/cmd-worker?*') {
+                    return [PSCustomObject]@{
+                        command_id   = 'cmd-worker'
+                        completed_on = '2026-03-26T06:30:00Z'
+                        status       = 1
+                    }
+                }
+                throw "Unexpected Uri: $Uri"
+            } -ModuleName XDRInternals
+            Mock Invoke-XdrRateLimitedBatch {
+                param($Items, $ItemScript, $SharedParameters)
+                foreach ($item in $Items) {
+                    [PSCustomObject]@{
+                        Success = $true
+                        Item    = $item
+                        Result  = & $ItemScript -Item $item -SharedParameters $SharedParameters
+                    }
+                }
+            } -ModuleName XDRInternals
+
+            $sessions = 1..2 | ForEach-Object {
+                [PSCustomObject]@{ SessionId = "CLR$_"; DeviceName = "device$_" }
+            }
+            $result = @($sessions | Invoke-XdrEndpointDeviceLiveResponseCommand -Command 'processes' -RawCommandResult)
+
+            $result.Count | Should -Be 2
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 4 -Exactly
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 4 -Exactly -ParameterFilter {
+                $WebSession.UserAgent -eq 'XDRInternals-Test-Browser/1.0'
+            }
         }
 
         It 'unwraps nested command definitions for alias and positional parsing' {
@@ -601,7 +758,8 @@
                 $Items.Count -eq 2 -and
                 (@($Items | Where-Object { @($_.CommandDefinitions).Count -ne 1 }).Count -eq 0) -and
                 (@($Items | Where-Object { $_.CommandDefinitions[0] -is [System.Array] }).Count -eq 0) -and
-                (@($Items | Where-Object { $_.CommandDefinitions[0].command_definition_id -ne 'processes' }).Count -eq 0)
+                (@($Items | Where-Object { $_.CommandDefinitions[0].command_definition_id -ne 'processes' }).Count -eq 0) -and
+                $SharedParameters.UserAgent -eq 'XDRInternals-Test-Browser/1.0'
             }
         }
 
@@ -1026,6 +1184,23 @@
                     session_id = $Body | ConvertFrom-Json | Select-Object -ExpandProperty session_id
                 }
             } -ModuleName XDRInternals
+        }
+
+        It 'clears the matching active session after a successful close' {
+            InModuleScope XDRInternals {
+                $original = $script:LiveResponseSession
+                try {
+                    $script:LiveResponseSession = @{ SessionId = 'CLR-fixture' }
+                    $result = Disconnect-XdrEndpointDeviceLiveResponse -SessionId 'CLR-fixture' -Confirm:$false
+                    $result.success | Should -BeTrue
+                    $script:LiveResponseSession | Should -BeNullOrEmpty
+                } finally {
+                    $script:LiveResponseSession = $original
+                }
+            }
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $Uri -like '*close_session*' -and ($Body | ConvertFrom-Json).session_id -eq 'CLR-fixture'
+            }
         }
 
         It 'accepts piped session objects by SessionId property' {

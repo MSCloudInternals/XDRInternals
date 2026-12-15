@@ -136,6 +136,8 @@
     begin {
         Update-XdrConnectionSettings
         $mdiHeaders = Get-XdrIdentityHeaders
+        # Keep the public Dsc spelling while using the API's SortDirectionType value.
+        $apiSortDirection = if ($SortDirection -eq 'Dsc') { 'Desc' } else { 'Asc' }
     }
 
     process {
@@ -221,7 +223,7 @@
                     Skip       = $currentSkip
                     SortBy     = @{
                         Field     = $SortByField
-                        Direction = $SortDirection
+                        Direction = $apiSortDirection
                     }
                     Filters    = $filters
                     SearchText = $SearchText
@@ -300,7 +302,7 @@
             Skip       = $Skip
             SortBy     = @{
                 Field     = $SortByField
-                Direction = $SortDirection
+                Direction = $apiSortDirection
             }
             Filters    = $filters
             SearchText = $SearchText
@@ -310,7 +312,14 @@
             $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities"
             Write-Verbose "Retrieving XDR identities (SortBy: $SortByField $SortDirection, PageSize: $PageSize, Skip: $Skip, SearchText: '$SearchText', IdentityProvider: '$identityProviderKey', IdentityEnvironment: '$primaryIdentityProviderKey')"
             $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $mdiHeaders
-            $result = $result | Select-Object -ExpandProperty data
+            # Validate the raw envelope before pipeline expansion loses null members.
+            if ($result -isnot [pscustomobject] -or $result.data -isnot [array] -or $result.data.Count -gt $PageSize) {
+                throw 'Invalid identity page. Expected a bounded data array.'
+            }
+            foreach ($identity in $result.data) {
+                if ($identity -isnot [pscustomobject]) { throw 'Invalid identity page member.' }
+            }
+            $result = $result.data
         } catch {
             Write-Error -Exception $_.Exception `
                 -ErrorId 'XdrIdentityIdentityRequestFailed' `
@@ -318,10 +327,6 @@
                 -TargetObject $body `
                 -Message "Failed to retrieve identities: $($_.Exception.Message)"
             return
-        }
-
-        if ($null -eq $result) {
-            $result = @()
         }
 
         # Add type name for custom formatting

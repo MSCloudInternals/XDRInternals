@@ -40,10 +40,16 @@ Get-XdrTenantContext
 Get-XdrTenantContext -Force
 ```
 
+See the [Defender portal reporting guide](docs/reporting.md) for report discovery, execution, and scope.
+
+See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer, the local Kusto emulator, and Microsoft Sentinel.
+
 ## Available Cmdlets
 
 | Cmdlet | Description |
 | --- | --- |
+| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IPv4 host exclusions. |
+| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IPv4 host exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
 | Connect-XdrByCredential                                         | Authenticates to Microsoft Defender XDR using username, password, and optional TOTP MFA. |
 | Connect-XdrByEstsCookie                                         | Establishes an authenticated session to the Microsoft Defender XDR portal. |
@@ -55,6 +61,9 @@ Get-XdrTenantContext -Force
 | ConvertTo-XdrEncodedAdvancedHuntingQuery                        | Encodes an Advanced Hunting query for use in Microsoft Defender XDR. |
 | Disconnect-XdrEndpointDeviceLiveResponse                        | Closes an active Live Response session in Microsoft Defender XDR. |
 | Export-XdrAzureDataExplorer                                     | Exports pipeline data to Azure Data Explorer using queued ingestion. |
+| Export-XdrCloudAppsActivityTimeline                             | Exports Microsoft Defender for Cloud Apps activity timeline data to NDJSON. |
+| Export-XdrIdentityUserTimeline                                  | Exports a Microsoft Defender for Identity user timeline to NDJSON. |
+| Export-XdrKustainer                                             | Exports pipeline data to a local Kusto emulator (Kustainer). |
 | Export-XdrToSentinel                                            | Exports XDR data to a Microsoft Sentinel (Log Analytics) custom table. |
 | Get-XdrActionsCenterHistory                                     | Retrieves historical actions from the Microsoft Defender XDR Action Center. |
 | Get-XdrActionsCenterPending                                     | Retrieves pending actions from the Microsoft Defender XDR Action Center. |
@@ -84,15 +93,19 @@ Get-XdrTenantContext -Force
 | Get-XdrDatalakeTableSchema                                      | Retrieves database entities schema from Microsoft Defender XDR datalake. |
 | Get-XdrEndpointAdvancedFeatures                                 | Retrieves comprehensive advanced features configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationAdvancedFeatures                    | Retrieves the advanced features configuration settings for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointConfigurationAttackDisruptionExclusion           | Retrieves device exclusions from automated attack disruption. |
 | Get-XdrEndpointConfigurationAuthenticatedTelemetry              | Retrieves the Authenticated Telemetry status for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointConfigurationCustomCollectionModel               | Retrieves the available custom data collection platforms and tables for Defender for Endpoint. |
 | Get-XdrEndpointConfigurationCustomCollectionRule                | Retrieves custom collection rules for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationIntuneConnection                    | Retrieves the Intune connection status for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointConfigurationIsolationAllowRule                  | Retrieves Defender for Endpoint device isolation allow rules. |
 | Get-XdrEndpointConfigurationLiveResponse                        | Retrieves the Live Response configuration settings for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPotentiallyUnwantedApplications     | Retrieves the potentially unwanted applications (PUA) configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPreviewFeature                      | Retrieves the preview features configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPurviewSharing                      | Retrieves the Purview alert sharing configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDevice                                           | Retrieves endpoint devices from Microsoft Defender XDR. |
 | Get-XdrEndpointDeviceActionResult                               | Gets device action results and download URIs from Microsoft Defender XDR. |
+| Get-XdrEndpointDeviceControlReport                              | Retrieves Microsoft Defender for Endpoint Device Control report data. |
 | Get-XdrEndpointDeviceLiveResponseLibrary                        | Retrieves the Live Response library files from Microsoft Defender XDR. |
 | Get-XdrEndpointDeviceLiveResponseLibraryFile                    | Downloads a script file from the Live Response library. |
 | Get-XdrEndpointDeviceModel                                      | Retrieves all device models from Microsoft Defender for Endpoint. |
@@ -105,11 +118,15 @@ Get-XdrTenantContext -Force
 | Get-XdrEndpointDeviceVendor                                     | Retrieves all device vendors from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceWindowsReleaseVersion                      | Retrieves all Windows release versions from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointLicenseReport                                    | Retrieves license usage report for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |
+| Get-XdrEndpointWebContentFilteringPolicy                        | Retrieves Defender for Endpoint web content filtering policies. |
 | Get-XdrExposureManagementRecommendations                        | Retrieves recommendations from Exposure Management. |
 | Get-XdrIdentityAlertThreshold                                   | Retrieves alert threshold configuration for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationDirectoryServiceAccount             | Retrieves directory service accounts for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationRemediationActionAccount            | Retrieves the remediation action account configuration for Microsoft Defender for Identity. |
+| Get-XdrIdentityDetectionExclusion                               | Retrieves Defender for Identity detections or their excluded entities. |
 | Get-XdrIdentityDomainControllerCoverage                         | Retrieves domain controller coverage from Microsoft Defender for Identity. |
+| Get-XdrIdentityGlobalExclusion                                  | Retrieves Defender for Identity global excluded entities. |
 | Get-XdrIdentityIdentity                                         | Retrieves identities from Microsoft Defender for Identity. |
 | Get-XdrIdentityOnboardingStatus                                 | Retrieves the onboarding status of Microsoft Defender for Identity. |
 | Get-XdrIdentityServiceAccount                                   | Retrieves service accounts from Microsoft Defender for Identity. |
@@ -118,7 +135,11 @@ Get-XdrTenantContext -Force
 | Get-XdrIdentityUserTimeline                                     | Retrieves the timeline of events for a specific user from Microsoft Defender for Identity. |
 | Get-XdrIncident                                                 | Retrieves incidents from Microsoft Defender XDR. |
 | Get-XdrIncidentAssociatedAlert                                  | Retrieves alerts associated with a specific incident from Microsoft Defender XDR. |
+| Get-XdrIncidentCase                                             | Retrieves incident cases from Case Management in Microsoft Defender. |
 | Get-XdrMtoTenantList                                            | Retrieves the list of accessible tenants from Microsoft Defender XDR. |
+| Get-XdrReport                                                   | Retrieves Microsoft Defender portal report data. |
+| Get-XdrReportDefinition                                         | Lists Microsoft Defender portal report definitions and their availability. |
+| Get-XdrSentinelConfigurationSetting                             | Retrieves a Microsoft Sentinel workspace service setting. |
 | Get-XdrStreamingApiConfiguration                                | Retrieves Streaming API configuration from Microsoft Defender XDR. |
 | Get-XdrSuppressionRule                                          | Retrieves alert suppression rules from Microsoft Defender XDR. |
 | Get-XdrTenantContext                                            | Retrieves the tenant context information from Microsoft Defender XDR. |
@@ -143,6 +164,7 @@ Get-XdrTenantContext -Force
 | Invoke-XdrEndpointDeviceLiveResponseCommand                     | Sends a command to an active Live Response session in Microsoft Defender XDR. |
 | Invoke-XdrEndpointDevicePolicySync                              | Forces a policy sync on an endpoint device in Microsoft Defender XDR. |
 | Invoke-XdrHuntingQueryValidation                                | Validates an Advanced Hunting query for custom detection rules in Microsoft Defender XDR. |
+| Invoke-XdrKustainerQuery                                        | Executes a KQL query or management command against Kustainer. |
 | Invoke-XdrMtoAdvancedHunting                                    | Executes an Advanced Hunting query across multiple tenants in MTO (Multi-Tenant Organization). |
 | Invoke-XdrRestMethod                                            | Invokes a REST API call to Microsoft Defender XDR with authenticated session. |
 | Invoke-XdrXspmHuntingQuery                                      | Executes a hunting query against the Microsoft Defender XDR XSPM attack surface API. |
@@ -158,6 +180,8 @@ Get-XdrTenantContext -Force
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
+| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IPv4 host exclusions. |
+| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IPv4 host exclusion. |
 | Set-XdrAdvancedHuntingFunction                                  | Updates an existing Advanced Hunting function in Microsoft Defender XDR. |
 | Set-XdrAzureDataExplorerConnection                              | Configures Azure Data Explorer connection settings for export cmdlets. |
 | Set-XdrCloudAppsDiscoveredApp                                   | Updates a discovered app note in Microsoft Defender for Cloud Apps. |
@@ -166,12 +190,14 @@ Get-XdrTenantContext -Force
 | Set-XdrConnectionSettings                                       | Creates XDR connection settings using authentication cookies. |
 | Set-XdrEndpointAdvancedFeatures                                 | Configures advanced features settings for Microsoft Defender for Endpoint. |
 | Set-XdrEndpointConfigurationCustomCollectionRule                | Updates an existing custom collection rule for Microsoft Defender for Endpoint. |
+| Set-XdrEndpointConfigurationIsolationAllowRule                  | Updates a Defender for Endpoint isolation allow rule. |
 | Set-XdrEndpointDeviceAssetValue                                 | Sets the asset value on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrEndpointDeviceCriticalityLevel                           | Sets the criticality level on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrEndpointDeviceExclusionState                             | Sets the exclusion state on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrEndpointDeviceRbacGroup                                  | Updates Defender for Endpoint device groups. |
 | Set-XdrEndpointDeviceTag                                        | Sets, adds, or removes user-defined tags on endpoint devices in Microsoft Defender XDR. |
 | Set-XdrIdentityConfigurationRemediationActionAccount            | Configures the remediation action account type for Microsoft Defender for Identity. |
+| Set-XdrKustainer                                                | Configures the local Kusto emulator connection used by Export-XdrKustainer. |
 | Set-XdrSentinelConnection                                       | Configures the Sentinel (Log Analytics) workspace connection for data export. |
 | Stop-XdrEndpointDeviceAction                                    | Cancels a pending device action in Microsoft Defender XDR. |
 | Update-XdrConnectionSettings                                    | Updates XDR connection session cookies and authentication tokens. |
@@ -199,6 +225,8 @@ Import-Module .\XDRInternals\XDRInternals.psd1
 ```
 
 ## Usage
+
+For a local, investigation-only MCP integration, see [the read-only MCP server](mcp/README.md). It is optional and does not expose Defender actions or accept credentials as tool inputs.
 
 ### Connect to Microsoft Defender XDR
 
@@ -314,6 +342,12 @@ Get-XdrCloudAppsActivityTimeline -LastNDays 1
 # Push harder for time-sensitive incident response while preserving completeness checks
 Get-XdrCloudAppsActivityTimeline -LastNDays 7 -Aggressive -ExportPath ".\cloud-apps-activity.ndjson" -ExportFormat Ndjson
 
+# Export a large, resumable activity timeline without retaining it in memory
+Export-XdrCloudAppsActivityTimeline `
+    -FromDate (Get-Date).ToUniversalTime().AddDays(-90) `
+    -ToDate (Get-Date).ToUniversalTime() `
+    -Path ".\cloud-apps-activity-90d.ndjson"
+
 # Explore grouped app and discovery surfaces
 Get-XdrCloudAppsApp -Type Discovered -Limit 50
 Get-XdrCloudAppsDiscovery -ListStreams
@@ -323,6 +357,26 @@ Get-XdrCloudAppsConfiguration -Type DiscoveryStream
 Get-XdrCloudAppsGovernance
 Get-XdrCloudAppsPolicy -Type OAuth -Metadata
 ```
+
+`Export-XdrCloudAppsActivityTimeline` writes six-hour recent or archived parts with up to
+eight concurrent workers. It uses timestamp-keyset pagination because the activity APIs
+cap pages at 250 records. Dense recent timestamps are further paginated by creation time;
+dense archived timestamps use bounded, stable-ID-validated offset sweeps because the
+archived API does not expose creation time as a filter. The exporter checks byte counts,
+line counts and SHA-256 hashes for each completed part and the merged output.
+It retries incomplete or missing windows. Preserve mismatched files and choose a new
+path. Publication uses an atomic rename. With `-Force`, an existing final export
+remains available until its replacement is complete. Reuse the exact UTC bounds and filters to resume.
+Choose a new path for older draft manifests or unrecognized sidecars. Keep the
+destination private to one export and one tenant throughout collection and resume.
+
+The Cloud Apps count API is used as a consistency signal, but it is not an exact snapshot
+of the activity list. A shortfall restarts the affected window once with a fresh request
+context. Persistent count differences are recorded in the result and manifest as
+`CountDelta`, while the exporter preserves the complete unique payload returned by the
+list API. Exact repeated payloads are suppressed at pagination boundaries. Normal keyset
+pagination retains records that reuse identifiers but differ in content; archived dense
+timestamp recovery requires stable activity IDs to verify convergence.
 
 #### Azure Data Explorer export
 

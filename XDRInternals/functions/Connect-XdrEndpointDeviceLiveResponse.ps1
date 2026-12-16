@@ -8,8 +8,9 @@
         provides an interactive command-line interface where you can type Live Response
         commands and see results.
 
-        When -NonInteractive is specified, the cmdlet establishes the session, loads
-        command definitions, and returns a session object without entering the prompt loop.
+        Both modes wait for the initial connect command to complete successfully before
+        loading command definitions. When -NonInteractive is specified, the cmdlet
+        returns the ready session without entering the prompt loop.
 
         Type 'disconnect' or 'exit' to close the session and return to PowerShell.
         Type 'help' to see available Live Response commands.
@@ -112,6 +113,87 @@
 
     begin {
         $connectionChecked = $false
+        # Batch workers run in isolated runspaces without the module's private functions.
+        $workerFunctions = @{
+            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
+            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
+            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
+        }
+        $waitForConnection = {
+            param($ApiRoot, $SessionId, $DeviceName, $WebSession, $Headers, $WorkerFunctions)
+
+            $maxWait = 180
+            $pollInterval = 1.5
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            $getState = [scriptblock]::Create($WorkerFunctions.CommandState)
+            $pollRequest = [scriptblock]::Create($WorkerFunctions.PollRequest)
+            $writeRequest = [scriptblock]::Create($WorkerFunctions.WriteRequest)
+            $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
+            $sessionUri = "$ApiRoot/sessions/${SessionId}?useV2Api=false&useV3Api=true"
+            $commandsListUri = "$ApiRoot/sessions/${SessionId}/commands/?session_id=${SessionId}&useV2Api=false&useV3Api=true"
+            $autoCommandId = $null
+            $commandResponse = $null
+
+            try {
+                while ($clock.Elapsed.TotalSeconds -lt $maxWait) {
+                    try {
+                        $session = & $pollRequest -Uri $sessionUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                    } catch {
+                        $session = $null
+                        Write-Verbose "Could not read Live Response session '$SessionId'."
+                    }
+                    $sessionStatus = $session.session_status
+                    if ($null -eq $sessionStatus) { $sessionStatus = $session.status }
+                    if ($sessionStatus -in $failedStatuses) {
+                        throw "Live Response session '$SessionId' failed while connecting (status: $sessionStatus)."
+                    }
+
+                    try {
+                        if ($autoCommandId) {
+                            $commandUri = "$ApiRoot/commands/${autoCommandId}?session_id=${SessionId}&useV2Api=false&useV3Api=true"
+                            $response = & $pollRequest -Uri $commandUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                        } else {
+                            $response = @(& $pollRequest -Uri $commandsListUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds))[0]
+                            $autoCommandId = $response.command_id
+                            if (-not $autoCommandId) { $autoCommandId = $response.id }
+                        }
+                    } catch {
+                        $response = $null
+                        Write-Verbose "Could not read the initial command for Live Response session '$SessionId'."
+                    }
+                    if ($null -ne $response) { $commandResponse = $response }
+                    if ($clock.Elapsed.TotalSeconds -ge $maxWait) { break }
+
+                    $state = & $getState $commandResponse
+                    if ($autoCommandId -and $state -eq 'Completed') { return }
+                    if ($state -in 'Failed', 'Finished') {
+                        $detail = @($commandResponse.errors | ForEach-Object {
+                            if ($_ -is [string]) { $_ } else { $_.message }
+                        }) -join ' '
+                        if (-not $detail) { $detail = $commandResponse.error_message }
+                        if ($detail -match '<portal-link>(\{[^<]+\})</portal-link>') {
+                            try { $activeSessionId = ($Matches[1] | ConvertFrom-Json).id } catch { $activeSessionId = $null }
+                            throw "Cannot connect: a Live Response session is already active on '$DeviceName'. Active session: $activeSessionId. Attempted session: $SessionId."
+                        }
+                        throw "Live Response session '$SessionId' failed to connect (command: '$autoCommandId', status: $($commandResponse.status)). $detail"
+                    }
+
+                    $remaining = $maxWait - $clock.Elapsed.TotalSeconds
+                    if ($remaining -gt 0) { Start-Sleep -Seconds ([Math]::Min($pollInterval, $remaining)) }
+                }
+                throw "Live Response session '$SessionId' timed out after $maxWait seconds (command: '$autoCommandId', last status: $($commandResponse.status))."
+            } catch {
+                $connectionError = $_
+                try {
+                    $closeBody = @{ session_id = $SessionId } | ConvertTo-Json -Compress
+                    $closeUri = "$ApiRoot/close_session?useV2Api=false&useV3Api=true"
+                    & $writeRequest -Uri $closeUri -Method Post -Body $closeBody -WebSession $WebSession -Headers $Headers -TimeoutSeconds 15 | Out-Null
+                } catch {
+                    throw "$($connectionError.Exception.Message) Cleanup of session '$SessionId' could not be confirmed."
+                }
+                throw $connectionError
+            }
+        }
 
         $knownCommands = @(
             'analyze', 'cd', 'cls', 'connect', 'connections', 'dir', 'drivers',
@@ -163,7 +245,7 @@
 
         try {
             $createUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
-            $sessionResponse = Invoke-RestMethod -Uri $createUri -Method Post -ContentType "application/json" -Body $createBody -WebSession $script:session -Headers $script:headers
+            $sessionResponse = Invoke-XdrPortalWriteRequest -Uri $createUri -Method Post -Body $createBody -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to create Live Response session: $_"
             return
@@ -176,158 +258,11 @@
         }
         Write-Host "  Session ID: $sessionId" -ForegroundColor Gray
 
-        # Step 3: Wait for session to connect by polling the auto-created command
-        # The portal determines "connected" when the initial auto-created command completes,
-        # NOT by checking session_status (which remains unchanged throughout the session lifecycle).
-        # Flow: create_session → poll session once → fetch commands list → discover auto-created
-        # command → poll that command until it completes → session is ready for user input.
         Write-Host "Waiting for session to connect..." -ForegroundColor Cyan
-        $maxWait = 180
-        $pollInterval = 1.5
-        $elapsed = 0
-        $connected = $false
-        $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
-
-        # Initial session poll to verify session was created
-        Start-Sleep -Seconds 1
-        $elapsed += 1
         try {
-            $sessionUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/sessions/${sessionId}?useV3Api=true"
-            $sessionStatus = Invoke-RestMethod -Uri $sessionUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            $status = $sessionStatus.session_status
-            if ($null -eq $status) { $status = $sessionStatus.status }
-            Write-Verbose "Initial session status: $status"
-
-            if ($status -in $failedStatuses) {
-                Write-Error "Session failed to create. Status: $status"
-                return
-            }
+            & $waitForConnection -ApiRoot 'https://security.microsoft.com/apiproxy/mtp/liveResponseApi' -SessionId $sessionId -DeviceName $deviceName -WebSession $script:session -Headers $script:headers -WorkerFunctions $workerFunctions
         } catch {
-            Write-Verbose "Initial session poll error: $_"
-        }
-
-        # Discover the auto-created command from the session's command list
-        # The server creates an initial "connect" command when the session starts.
-        # Polling this command until it completes is the signal that the session is connected.
-        $autoCommandId = $null
-        $commandsListUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/sessions/${sessionId}/commands/?session_id=${sessionId}&useV2Api=false&useV3Api=true"
-        $sessionPollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/sessions/${sessionId}?useV2Api=false&useV3Api=true"
-
-        # Command status codes: 0=Pending/Created, 1=Completed, 2+=Failed/Cancelled
-        # A command is "done" when status != 0 OR completed_on is non-null
-        while ($elapsed -lt $maxWait -and -not $connected) {
-            # Try to discover the auto-created command if we haven't yet
-            if (-not $autoCommandId) {
-                try {
-                    $commandsList = @(Invoke-RestMethod -Uri $commandsListUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers)
-                    if ($commandsList.Count -gt 0) {
-                        $autoCmd = $commandsList[0]
-                        $autoCommandId = $autoCmd.command_id
-                        if (-not $autoCommandId) { $autoCommandId = $autoCmd.id }
-                        Write-Verbose "Discovered auto-created command: $autoCommandId"
-
-                        # Check if the command already completed in the list response.
-                        # Status 1 = success; status 2+ = failed (e.g. existing session conflict).
-                        # For failures fall through to the polling section which extracts error details.
-                        if ($autoCmd.completed_on -or ($null -ne $autoCmd.status -and $autoCmd.status -ne 0)) {
-                            if ($autoCmd.status -eq 1) {
-                                $connected = $true
-                                Write-Verbose "Auto-created command already completed successfully"
-                                break
-                            } else {
-                                Write-Verbose "Auto-created command already failed (status: $($autoCmd.status)); fetching full result for details"
-                            }
-                        }
-                    }
-                } catch {
-                    Write-Verbose "Could not fetch command list (retrying): $_"
-                }
-            }
-
-            Start-Sleep -Seconds $pollInterval
-            $elapsed += $pollInterval
-
-            # Poll the auto-created command if discovered
-            if ($autoCommandId) {
-                try {
-                    $cmdPollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/commands/${autoCommandId}?session_id=${sessionId}&useV2Api=false&useV3Api=true"
-                    $cmdResult = Invoke-RestMethod -Uri $cmdPollUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                    $cmdStatus = $cmdResult.status
-                    Write-Verbose "Auto-command status: $cmdStatus (${elapsed}s)"
-
-                    # Status 0 = still pending.
-                    # Status 1 = Completed/Success — session is ready.
-                    # Status 2+ = Failed/Cancelled — auto-connect was rejected (e.g. existing session on device).
-                    if ($cmdResult.completed_on -or ($null -ne $cmdStatus -and $cmdStatus -ne 0)) {
-                        if ($cmdStatus -eq 1) {
-                            $connected = $true
-                            Write-Verbose "Auto-created command completed successfully"
-                            break
-                        }
-
-                        # Connection failed — collect error text from all possible fields
-                        $errText = ''
-                        if ($cmdResult.errors) {
-                            $errText = @($cmdResult.errors | ForEach-Object {
-                                    if ($_ -is [string]) { $_ } elseif ($null -ne $_.message) { $_.message } else { $_ | ConvertTo-Json -Compress }
-                                }) -join ' '
-                        }
-                        if (-not $errText -and $cmdResult.error_message) { $errText = "$($cmdResult.error_message)" }
-                        if (-not $errText) { $errText = ($cmdResult | ConvertTo-Json -Depth 5 -Compress) }
-
-                        # Check for "existing session" portal-link pattern
-                        if ($errText -match '<portal-link>(\{[^<]+\})</portal-link>') {
-                            $existingSessionId = $null
-                            try {
-                                $linkData = $Matches[1] | ConvertFrom-Json
-                                $existingSessionId = $linkData.id
-                            } catch {
-                                Write-Verbose "Failed to parse existing session portal link details: $_"
-                            }
-                            $deviceUser = if ($errText -match 'created by\s+(?:another user:\s*)?(\S+@\S+|\S+)') { $Matches[1] } else { 'another user' }
-
-                            Write-Host ''
-                            Write-Host "Cannot connect: a Live Response session is already active on '$deviceName'." -ForegroundColor Red
-                            if ($existingSessionId) {
-                                Write-Host "  Active session : $existingSessionId" -ForegroundColor Yellow
-                                Write-Host "  Created by     : $deviceUser" -ForegroundColor Yellow
-                                Write-Host ''
-                                Write-Host "To close the existing session and try again, run:" -ForegroundColor Gray
-                                Write-Host "  Disconnect-XdrEndpointDeviceLiveResponse -SessionId '$existingSessionId'" -ForegroundColor Cyan
-                            }
-                        } else {
-                            Write-Error "Session connect failed (status: $cmdStatus).$(if ($errText) { " $errText" })"
-                        }
-
-                        try {
-                            Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false -ErrorAction SilentlyContinue
-                        } catch {
-                            Write-Verbose "Failed to disconnect session $sessionId after connection failure: $_"
-                        }
-                        return
-                    }
-                } catch {
-                    Write-Verbose "Command polling error (retrying): $_"
-                }
-            }
-
-            # Also poll session to detect failures
-            try {
-                $sessionCheck = Invoke-RestMethod -Uri $sessionPollUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                $sessStatus = $sessionCheck.session_status
-                if ($null -eq $sessStatus) { $sessStatus = $sessionCheck.status }
-                if ($sessStatus -in $failedStatuses) {
-                    Write-Error "Session failed while waiting for connection. Status: $sessStatus"
-                    return
-                }
-            } catch {
-                Write-Verbose "Session polling error (retrying): $_"
-            }
-        }
-
-        if (-not $connected) {
-            Write-Error "Session connection timed out after $maxWait seconds"
-            try { Disconnect-XdrEndpointDeviceLiveResponse -SessionId $sessionId -Confirm:$false } catch { Write-Verbose "Cleanup disconnect failed: $_" }
+            Write-Error -ErrorRecord $_
             return
         }
 
@@ -335,7 +270,7 @@
         $commandDefinitions = @()
         try {
             $defUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
-            $commandDefinitions = Invoke-RestMethod -Uri $defUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $commandDefinitions = Invoke-XdrLiveResponsePollRequest -Uri $defUri -WebSession $script:session -Headers $script:headers -RemainingSeconds 15
             if ($commandDefinitions) {
                 $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id }) | Sort-Object -Unique
                 Write-Verbose "Loaded $($availableCommands.Count) command definitions from API"
@@ -558,7 +493,7 @@
 
                 # Send the command
                 try {
-                    $cmdResult = Invoke-XdrEndpointDeviceLiveResponseCommand -SessionId $sessionId -Command $trimmed -CurrentDirectory $currentDir -CommandDefinitions $commandDefinitions -RawCommandResult
+                    $cmdResult = Invoke-XdrEndpointDeviceLiveResponseCommand -SessionId $sessionId -Command $trimmed -CurrentDirectory $currentDir -CommandDefinitions $commandDefinitions -RawCommandResult -ErrorAction Stop
 
                     # Resolve the first token of the command for command-specific output handling.
                     # Needed before the output loop so analyze verdict can be color-coded.
@@ -680,6 +615,14 @@
                     }
                 } catch {
                     Write-Host "Error executing command: $_" -ForegroundColor Red
+                    if ($_.FullyQualifiedErrorId -like 'XdrLiveResponseCommandFailed,*') {
+                        $failedResponse = $_.TargetObject.LastResponse
+                        $details = @($failedResponse.errors | ForEach-Object {
+                            if ($_ -is [string]) { $_ } else { $_.message }
+                        }) -join ' '
+                        if (-not $details) { $details = $failedResponse.error_message }
+                        if ($details) { Write-Host $details -ForegroundColor Red }
+                    }
                 }
 
                 Write-Host ""
@@ -887,174 +830,28 @@
             } | ConvertTo-Json -Depth 10
 
             $createUri = "$baseUrl/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
-            $sessionResponse = Invoke-RestMethod -Uri $createUri -Method Post -ContentType 'application/json' -Body $createBody -WebSession $webSession -Headers $headers
+            $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
+            $sessionResponse = & $writeRequest -Uri $createUri -Method Post -Body $createBody -WebSession $webSession -Headers $headers
 
             $sessionId = $sessionResponse.session_id
             if (-not $sessionId) {
                 throw 'No session_id returned from create_session API'
             }
 
-            $maxWait = 180
-            $pollInterval = 1.5
-            $elapsed = 0
-            $connected = $false
-            $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
+            $waitForConnection = [scriptblock]::Create($SharedParameters.WaitForConnection)
+            & $waitForConnection -ApiRoot "$baseUrl/apiproxy/mtp/liveResponseApi" -SessionId $sessionId -DeviceName $deviceName -WebSession $webSession -Headers $headers -WorkerFunctions $SharedParameters.WorkerFunctions
+
             $commandDefinitions = @()
             $availableCommands = $knownCommands
-            $definitionsFetched = $false
-
-            Start-Sleep -Seconds 1
-            $elapsed += 1
             try {
-                $sessionUri = "$baseUrl/apiproxy/mtp/liveResponseApi/sessions/${sessionId}?useV3Api=true"
-                $sessionStatus = Invoke-RestMethod -Uri $sessionUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                $status = $sessionStatus.session_status
-                if ($null -eq $status) { $status = $sessionStatus.status }
-                if ($status -in $failedStatuses) {
-                    throw "Session failed to create. Status: $status"
+                $defUri = "$baseUrl/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
+                $pollRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+                $commandDefinitions = & $pollRequest -Uri $defUri -WebSession $webSession -Headers $headers -RemainingSeconds 15
+                if ($commandDefinitions) {
+                    $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id } | Sort-Object -Unique)
                 }
             } catch {
-                if ($_.Exception.Message -like 'Session failed to create*') {
-                    throw
-                }
-                Write-Verbose "Initial worker session poll error for device ${deviceId}: $_"
-            }
-
-            $autoCommandId = $null
-            $commandsListUri = "$baseUrl/apiproxy/mtp/liveResponseApi/sessions/${sessionId}/commands/?session_id=${sessionId}&useV2Api=false&useV3Api=true"
-            $sessionPollUri = "$baseUrl/apiproxy/mtp/liveResponseApi/sessions/${sessionId}?useV2Api=false&useV3Api=true"
-
-            while ($elapsed -lt $maxWait -and -not $connected) {
-                if (-not $autoCommandId) {
-                    try {
-                        $commandsList = @(Invoke-RestMethod -Uri $commandsListUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers)
-                        if ($commandsList.Count -gt 0) {
-                            $autoCmd = $commandsList[0]
-                            $autoCommandId = $autoCmd.command_id
-                            if (-not $autoCommandId) { $autoCommandId = $autoCmd.id }
-
-                            if ($autoCmd.completed_on -or ($null -ne $autoCmd.status -and $autoCmd.status -ne 0)) {
-                                if ($autoCmd.status -eq 1) {
-                                    $connected = $true
-                                    break
-                                }
-                            }
-                        }
-                    } catch {
-                        Write-Verbose "Worker command discovery retry for device ${deviceId}: $_"
-                    }
-                }
-
-                Start-Sleep -Seconds $pollInterval
-                $elapsed += $pollInterval
-
-                if ($autoCommandId) {
-                    try {
-                        $cmdPollUri = "$baseUrl/apiproxy/mtp/liveResponseApi/commands/${autoCommandId}?session_id=${sessionId}&useV2Api=false&useV3Api=true"
-                        $cmdResult = Invoke-RestMethod -Uri $cmdPollUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                        $cmdStatus = $cmdResult.status
-
-                        if ($cmdResult.completed_on -or ($null -ne $cmdStatus -and $cmdStatus -ne 0)) {
-                            if ($cmdStatus -eq 1) {
-                                $connected = $true
-                                break
-                            }
-
-                            $errText = ''
-                            if ($cmdResult.errors) {
-                                $errText = @($cmdResult.errors | ForEach-Object {
-                                        if ($_ -is [string]) { $_ } elseif ($null -ne $_.message) { $_.message } else { $_ | ConvertTo-Json -Compress }
-                                    }) -join ' '
-                            }
-                            if (-not $errText -and $cmdResult.error_message) { $errText = "$($cmdResult.error_message)" }
-                            if (-not $errText) { $errText = ($cmdResult | ConvertTo-Json -Depth 5 -Compress) }
-
-                            if ($errText -match '<portal-link>(\{[^<]+\})</portal-link>') {
-                                $existingSessionId = $null
-                                try {
-                                    $linkData = $Matches[1] | ConvertFrom-Json
-                                    $existingSessionId = $linkData.id
-                                } catch {
-                                    Write-Verbose "Failed to parse existing session portal link details for device ${deviceId}: $_"
-                                }
-                                $deviceUser = if ($errText -match 'created by\s+(?:another user:\s*)?(\S+@\S+|\S+)') { $Matches[1] } else { 'another user' }
-                                if ($existingSessionId) {
-                                    throw "Cannot connect: a Live Response session is already active on '$deviceName'. Active session: $existingSessionId. Created by: $deviceUser"
-                                }
-                                throw "Cannot connect: a Live Response session is already active on '$deviceName'. Created by: $deviceUser"
-                            }
-
-                            throw "Session connect failed (status: $cmdStatus). $errText"
-                        }
-                    } catch {
-                        if ($_.Exception.Message -like 'Cannot connect:*' -or $_.Exception.Message -like 'Session connect failed*') {
-                            if ($sessionId) {
-                                try {
-                                    $closeBody = @{ session_id = $sessionId } | ConvertTo-Json -Depth 5
-                                    $closeUri = "$baseUrl/apiproxy/mtp/liveResponseApi/close_session?useV2Api=false&useV3Api=true"
-                                    Invoke-RestMethod -Uri $closeUri -Method Post -ContentType 'application/json' -Body $closeBody -WebSession $webSession -Headers $headers | Out-Null
-                                } catch {
-                                    Write-Verbose "Failed to close unsuccessful worker session ${sessionId} for device ${deviceId}: $_"
-                                }
-                            }
-                            throw
-                        }
-                    }
-                }
-
-                try {
-                    $sessionCheck = Invoke-RestMethod -Uri $sessionPollUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                    $sessStatus = $sessionCheck.session_status
-                    if ($null -eq $sessStatus) { $sessStatus = $sessionCheck.status }
-                    if ($sessStatus -in $failedStatuses) {
-                        throw "Session failed while waiting for connection. Status: $sessStatus"
-                    }
-                } catch {
-                    if ($_.Exception.Message -like 'Session failed while waiting*') {
-                        throw
-                    }
-                    Write-Verbose "Worker session status retry for device ${deviceId}: $_"
-                }
-
-                if (-not $definitionsFetched) {
-                    try {
-                        $defUri = "$baseUrl/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
-                        $commandDefinitions = Invoke-RestMethod -Uri $defUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                        if ($commandDefinitions) {
-                            $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id } | Sort-Object -Unique)
-                        }
-                        $definitionsFetched = $true
-                        $connected = $true
-                        break
-                    } catch {
-                        Write-Verbose "Worker command definitions retry for device ${deviceId}: $_"
-                    }
-                }
-            }
-
-            if (-not $connected) {
-                try {
-                    $closeBody = @{ session_id = $sessionId } | ConvertTo-Json -Depth 5
-                    $closeUri = "$baseUrl/apiproxy/mtp/liveResponseApi/close_session?useV2Api=false&useV3Api=true"
-                    Invoke-RestMethod -Uri $closeUri -Method Post -ContentType 'application/json' -Body $closeBody -WebSession $webSession -Headers $headers | Out-Null
-                } catch {
-                    Write-Verbose "Failed to close timed-out worker session ${sessionId} for device ${deviceId}: $_"
-                }
-                throw "Session connection timed out after $maxWait seconds"
-            }
-
-            if (-not $definitionsFetched) {
-                try {
-                    $defUri = "$baseUrl/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
-                    $commandDefinitions = Invoke-RestMethod -Uri $defUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                    if ($commandDefinitions) {
-                        $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id } | Sort-Object -Unique)
-                    } else {
-                        $availableCommands = $knownCommands
-                    }
-                } catch {
-                    $availableCommands = $knownCommands
-                }
+                Write-Verbose "Could not fetch command definitions, using built-in list."
             }
 
             $osPlatformText = "$osPlatform"
@@ -1075,11 +872,13 @@
         }
 
         $batchResults = Invoke-XdrRateLimitedBatch -Items $batchItems -OperationName 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' -ItemScript $workerScript -SharedParameters @{
-            BaseUrl       = $requestContext.BaseUrl
-            CookieData    = $requestContext.CookieData
-            HeadersData   = $requestContext.HeadersData
-            UserAgent     = $requestContext.UserAgent
-            KnownCommands = $knownCommands
+            BaseUrl           = $requestContext.BaseUrl
+            CookieData        = $requestContext.CookieData
+            HeadersData       = $requestContext.HeadersData
+            UserAgent         = $requestContext.UserAgent
+            KnownCommands     = $knownCommands
+            WaitForConnection = $waitForConnection.ToString()
+            WorkerFunctions   = $workerFunctions
         } -BatchStartedScript {
             param($BatchNumber, $TotalBatches, $Items)
 

@@ -13,6 +13,8 @@
         Maximum number of items requested. Zero selects the whole inventory.
     .PARAMETER DisplayName
         Name of the inventory used in progress and error output.
+    .PARAMETER ValidateBoundedRead
+        Checks reported totals and row overlap for a bounded read before cache invalidation.
     .PARAMETER CountOnly
         Returns only the validated count from the first page.
     .EXAMPLE
@@ -26,6 +28,7 @@
         [hashtable]$Headers,
         [int]$MaxResults = 0,
         [string]$DisplayName = "items",
+        [switch]$ValidateBoundedRead,
         [switch]$CountOnly
     )
 
@@ -33,7 +36,7 @@
         param($Value, [int]$RemainingDepth = 100)
 
         if ($RemainingDepth -lt 0) { throw 'Product payload exceeds the comparison depth.' }
-        if ($Value -is [System.Collections.IDictionary] -or $Value -is [pscustomobject]) {
+        if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
             $dictionary = $Value -is [System.Collections.IDictionary]
             [string[]]$names = if ($dictionary) { @($Value.psbase.Keys) } else { @($Value.PSObject.Properties.Name) }
             if ($null -ne $names) { [Array]::Sort($names, [StringComparer]::Ordinal) }
@@ -51,6 +54,7 @@
             }
             return ,$items
         }
+        if ($Value -is [System.Management.Automation.PSObject]) { return $Value.PSObject.BaseObject }
         return $Value
     }
 
@@ -76,12 +80,14 @@
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }
 
-        if ($null -eq $response -or (-not $CountOnly -and $response.results -isnot [array])) {
-            throw "Missing results array for $DisplayName (page $pageIndex)."
+        if ($null -eq $response -or $response -is [array] -or
+            ($response.success -is [bool] -and -not $response.success) -or
+            (-not $CountOnly -and $response.results -isnot [array])) {
+            throw "Invalid inventory response for $DisplayName (page $pageIndex)."
         }
 
         $countValue = $response.numOfResults
-        if ($pageIndex -eq 1 -or ($targetCount -eq $totalResults -and $null -ne $countValue)) {
+        if ($pageIndex -eq 1 -or (($ValidateBoundedRead -or $targetCount -eq $totalResults) -and $null -ne $countValue)) {
             [long]$reportedCount = 0
             $validCount = ($countValue -is [int] -or $countValue -is [long] -or $countValue -is [string]) -and
                 [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)
@@ -90,17 +96,38 @@
             } elseif (-not $validCount) {
                 throw "Invalid total count for $DisplayName."
             } else {
-                if ($CountOnly) { return @{ TotalCount = $reportedCount } }
+                if ($CountOnly) {
+                    if ($response.results -is [array] -and $response.results.Count -gt $reportedCount) {
+                        throw "The $DisplayName response contained more rows than the reported total allows."
+                    }
+                    return @{ TotalCount = $reportedCount }
+                }
                 $totalResults = $reportedCount
                 $targetCount = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }
                 Write-Information "Total $DisplayName available: $totalResults$(if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { " (retrieving top $MaxResults)" })" -InformationAction Continue
             }
         }
 
-        if ($response.results) {
-            $pageProductCounts.Clear()
+        if (($pageIndex -eq 1 -or $ValidateBoundedRead -or $targetCount -eq $totalResults) -and
+            -not $hasInconsistentTotal -and $response.results.Count -gt ($totalResults - $allResults.Count)) {
+            throw "The $DisplayName response on page $pageIndex contained more rows than the reported total allows."
+        }
+
+        # Full reads need multiplicities even when a retry completes on one page.
+        $compareRows = -not $productComparisonUnavailable -and
+            ($targetCount -eq $totalResults -or
+            ($ValidateBoundedRead -and ($pageIndex -gt 1 -or $response.results.Count -lt $targetCount)))
+        if ($compareRows) { $pageProductCounts.Clear() }
+
+        if ($response.results.Count -gt 0) {
             foreach ($item in $response.results) {
-                if (-not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
+                if ($null -eq $item) {
+                    throw "A product row was missing from the $DisplayName response on page $pageIndex."
+                }
+                if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
+                    throw "A product row was invalid in the $DisplayName response on page $pageIndex."
+                }
+                if ($compareRows) {
                     try {
                         $comparable = ConvertTo-ComparableProductValue $item
                         $key = ConvertTo-Json -InputObject $comparable -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
@@ -118,10 +145,12 @@
                         }
                     } catch {
                         $productComparisonUnavailable = $true
+                        $compareRows = $false
                     }
                 }
-                $allResults.Add($item)
-                if ($MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
+                if ($MaxResults -eq 0 -or $allResults.Count -lt $MaxResults) {
+                    $allResults.Add($item)
+                }
             }
         }
 

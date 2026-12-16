@@ -123,9 +123,9 @@
     It 'does not publish or cache an inventory containing a missing product row' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {
-                return [pscustomobject]@{ numOfResults = 2; results = @(1) }
+                return [pscustomobject]@{ numOfResults = 3; results = @([pscustomobject]@{ id = "first" }) }
             }
-            [pscustomobject]@{ numOfResults = 2; results = @($null) }
+            [pscustomobject]@{ numOfResults = 3; results = @([pscustomobject]@{ id = "second" }, $null) }
         }
 
         $items = [System.Collections.Generic.List[object]]::new()

@@ -122,6 +122,7 @@
 
     It 'validates received rows outside the Top prefix (<Problem>)' -ForEach @(
         @{ Problem = 'null row'; Extra = $null; Message = '*page 2*valid ID*' }
+        @{ Problem = 'nested row'; Extra = @([pscustomobject]@{ id = 'extra' }); Message = '*page 2*valid ID*' }
         @{ Problem = 'duplicate ID'; Extra = [pscustomobject]@{ id = 'second' }; Message = '*repeated a vulnerability ID*page 2*' }
     ) {
         Mock Invoke-RestMethod -ModuleName XDRInternals {

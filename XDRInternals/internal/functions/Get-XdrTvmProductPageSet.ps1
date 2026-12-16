@@ -13,6 +13,8 @@
         Maximum number of items requested. Zero selects the whole inventory.
     .PARAMETER DisplayName
         Name of the inventory used in progress and error output.
+    .PARAMETER ValidateBoundedRead
+        Checks reported totals and row overlap for a bounded read before cache invalidation.
     .PARAMETER CountOnly
         Returns only the validated count from the first page.
     .EXAMPLE
@@ -26,6 +28,7 @@
         [hashtable]$Headers,
         [int]$MaxResults = 0,
         [string]$DisplayName = "items",
+        [switch]$ValidateBoundedRead,
         [switch]$CountOnly
     )
 
@@ -84,7 +87,7 @@
         }
 
         $countValue = $response.numOfResults
-        if ($pageIndex -eq 1 -or ($targetCount -eq $totalResults -and $null -ne $countValue)) {
+        if ($pageIndex -eq 1 -or (($ValidateBoundedRead -or $targetCount -eq $totalResults) -and $null -ne $countValue)) {
             [long]$reportedCount = 0
             $validCount = ($countValue -is [int] -or $countValue -is [long] -or $countValue -is [string]) -and
                 [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)
@@ -100,10 +103,13 @@
             }
         }
 
-        if ($response.results) {
+        if ($response.results.Count -gt 0) {
             $pageProductCounts.Clear()
             foreach ($item in $response.results) {
-                if (-not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
+                if ($item -is [array]) {
+                    throw "A product row was invalid in the $DisplayName response on page $pageIndex."
+                }
+                if (-not $productComparisonUnavailable -and ($ValidateBoundedRead -or $targetCount -eq $totalResults)) {
                     try {
                         $comparable = ConvertTo-ComparableProductValue $item
                         $key = ConvertTo-Json -InputObject $comparable -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
@@ -123,8 +129,10 @@
                         $productComparisonUnavailable = $true
                     }
                 }
-                $allResults.Add($item)
-                if ($MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
+                if ($MaxResults -eq 0 -or $allResults.Count -lt $MaxResults) {
+                    $allResults.Add($item)
+                }
+                if (-not $ValidateBoundedRead -and $MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
             }
         }
 

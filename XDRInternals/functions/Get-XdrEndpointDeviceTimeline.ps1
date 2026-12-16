@@ -522,7 +522,7 @@
                                 # Stream events directly to file instead of accumulating in memory
                                 $nextUri = $null
                                 if ($response) {
-                                    if ($response.Items) {
+                                    if ($response.Items.Count -gt 0) {
                                         foreach ($item in $response.Items) {
                                             if ($item -is [array]) { throw "Chunk $chunkIndex : Invalid endpoint timeline event row." }
                                             if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
@@ -789,7 +789,7 @@
                             # Stream events directly to file instead of accumulating in memory
                             $nextUri = $null
                             if ($response) {
-                                if ($response.Items) {
+                                if ($response.Items.Count -gt 0) {
                                     foreach ($item in $response.Items) {
                                         if ($item -is [array]) { throw "Chunk $chunkIndex : Invalid endpoint timeline event row." }
                                         if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }

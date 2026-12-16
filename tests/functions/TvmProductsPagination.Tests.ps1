@@ -22,6 +22,37 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'keeps the verified cache when a forced Top read has <Problem>' -ForEach @(
+        @{ Problem = 'an inconsistent total'; Total = 1; SecondId = 'second'; Warning = '*inconsistent totals*' }
+        @{ Problem = 'overlapping pages'; Total = 3; SecondId = 'first'; Warning = '*overlapped*' }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -match 'pageIndex=1$') {
+                return [pscustomobject]@{ numOfResults = 3; results = @([pscustomobject]@{ id = 'first' }) }
+            }
+            [pscustomobject]@{ numOfResults = $Total; results = @([pscustomobject]@{ id = $SecondId }) }
+        }
+
+        @(Get-XdrVulnerabilityManagementProducts -Force -Top 2 -WarningVariable warnings) | Should -HaveCount 2
+        $warnings | Should -HaveCount 1
+        $warnings[0].Message | Should -BeLike $Warning
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a nested array row outside a forced Top prefix' {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 'first' }, @()) }
+        }
+
+        { Get-XdrVulnerabilityManagementProducts -Force -Top 1 } | Should -Throw -ExpectedMessage '*A product row was invalid*'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'does not cache a full read when a later page reports a larger total' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {

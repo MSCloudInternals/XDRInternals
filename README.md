@@ -108,7 +108,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointDeviceActionResult                               | Gets device action results and download URIs from Microsoft Defender XDR. |
 | Get-XdrEndpointDeviceControlReport                              | Retrieves Microsoft Defender for Endpoint Device Control report data. |
 | Get-XdrEndpointDeviceLiveResponseLibrary                        | Retrieves the Live Response library files from Microsoft Defender XDR. |
-| Get-XdrEndpointDeviceLiveResponseLibraryFile                    | Downloads a script file from the Live Response library. |
+| Get-XdrEndpointDeviceLiveResponseLibraryFile                    | Downloads a file from the Live Response library. |
 | Get-XdrEndpointDeviceModel                                      | Retrieves all device models from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceOsVersionFriendlyName                      | Retrieves all OS version friendly names from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceRbacGroup                                  | Retrieves device groups for Defender for Endpoint. |

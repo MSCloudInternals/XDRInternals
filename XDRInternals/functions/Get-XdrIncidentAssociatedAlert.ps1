@@ -54,6 +54,27 @@
 
     begin {
         Update-XdrConnectionSettings
+
+        function Get-AssociatedAlertPageProblem($Response, [int]$RequestedPageSize) {
+            if ($null -eq $Response -or $Response -is [array] -or $Response -isnot [pscustomobject] -or
+                $Response.items -isnot [array]) {
+                return 'Expected a response object with an items array.'
+            }
+            if ($Response.success -is [bool] -and -not $Response.success) {
+                return 'The service reported failure.'
+            }
+            if ($Response.items.Count -gt $RequestedPageSize) {
+                return 'The response contained more alerts than requested.'
+            }
+            foreach ($item in $Response.items) {
+                if ($null -eq $item) {
+                    return 'An associated alert row was missing.'
+                }
+                if ($item -isnot [System.Management.Automation.PSCustomObject]) {
+                    return 'An associated alert row was invalid.'
+                }
+            }
+        }
     }
 
     process {
@@ -69,28 +90,25 @@
             } | ConvertTo-Json
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
-                if ($result -isnot [pscustomobject] -or $result.items -isnot [array]) { throw 'invalid_response' }
-                if (@($result.items).Count -gt $PageSize) { throw 'invalid_response' }
-                foreach ($item in $result.items) {
-                    if ($item -isnot [pscustomobject]) { throw 'invalid_response' }
-                }
+                $problem = Get-AssociatedAlertPageProblem $result $PageSize
+                if ($problem) { throw $problem }
                 return @($result.items)
             } catch {
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident ${IncidentId}.", $_.Exception)
             }
         }
 
-        $cacheKey = "XdrIncidentAssociatedAlert_Complete_$IncidentId"
+        $cacheKey = "XdrIncidentAssociatedAlert_Verified_$IncidentId"
         $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
 
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
+        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date) -and
+            $currentCacheValue.Value -is [array] -and $null -notin $currentCacheValue.Value) {
             Write-Verbose "Using cached XDR Incident Associated Alerts for IncidentId $IncidentId"
             return $currentCacheValue.Value
         }
 
         if ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey $cacheKey
         } else {
             Write-Verbose "Cache is missing or expired for IncidentId $IncidentId"
         }
@@ -120,12 +138,24 @@
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $currentPageIndex.", $_.Exception)
             }
 
+            $problem = Get-AssociatedAlertPageProblem $result $completePageSize
+            if ($problem) {
+                throw "Invalid associated alerts response for incident $IncidentId on page ${currentPageIndex}. $problem"
+            }
+
             $pageCount = $result.totalPagesAvailable
             [int]$reportedPages = 0
-            if ($result.items -isnot [array] -or
-                ($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
+            if (($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
                 -not [int]::TryParse([string]$pageCount, [ref]$reportedPages) -or $reportedPages -lt 0) {
                 throw "Invalid associated alerts response for incident $IncidentId on page $currentPageIndex. Expected an items array and a nonnegative integer scalar page count."
+            }
+
+            if ($reportedPages -eq 0 -and $result.items.Count -gt 0) {
+                throw "Invalid associated alerts response for incident $IncidentId on page $currentPageIndex. The response contained alerts but reported zero pages."
+            }
+
+            if ($result.items.Count -eq 0 -and ($currentPageIndex -gt 1 -or $reportedPages -gt 1)) {
+                throw "Associated alerts pagination returned an unexpected empty page for incident $IncidentId on page $currentPageIndex."
             }
 
             # A decrease could stop the read before reaching pages the service already advertised.

@@ -106,7 +106,7 @@
         if ($response.results.Count -gt 0) {
             $pageProductCounts.Clear()
             foreach ($item in $response.results) {
-                if ($item -is [array]) {
+                if ($item.GetType() -ne [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
                     throw "A product row was invalid in the $DisplayName response on page $pageIndex."
                 }
                 if (-not $productComparisonUnavailable -and ($ValidateBoundedRead -or $targetCount -eq $totalResults)) {

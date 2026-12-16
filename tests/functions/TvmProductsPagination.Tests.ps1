@@ -53,12 +53,28 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'rejects a scalar row from a forced inventory read (<Shape>, total <Total>)' -ForEach @(
+        @{ Shape = 'false'; Value = $false; Total = 1 }
+        @{ Shape = 'false'; Value = $false; Total = 2 }
+        @{ Shape = 'zero'; Value = 0; Total = 1 }
+        @{ Shape = 'empty string'; Value = ''; Total = 1 }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = $Total; results = @($Value) }
+        }
+
+        { Get-XdrVulnerabilityManagementProducts -Force -Top 1 } | Should -Throw -ExpectedMessage '*A product row was invalid*'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'does not cache a full read when a later page reports a larger total' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {
-                return [pscustomobject]@{ numOfResults = 200; results = @(1..100) }
+                return [pscustomobject]@{ numOfResults = 200; results = @(1..100 | ForEach-Object { [pscustomobject]@{ id = $_ } }) }
             }
-            [pscustomobject]@{ numOfResults = 201; results = @(101..200) }
+            [pscustomobject]@{ numOfResults = 201; results = @(101..200 | ForEach-Object { [pscustomobject]@{ id = $_ } }) }
         }
         $warnings = @()
         @(Get-XdrVulnerabilityManagementProducts -WarningVariable warnings -WarningAction SilentlyContinue) | Should -HaveCount 200
@@ -117,25 +133,25 @@
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {
                 $script:productScan++
-                return [pscustomobject]@{ numOfResults = 2; results = @('first') }
+                return [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 'first' }) }
             }
             if ($script:productScan -eq 1) {
-                return [pscustomobject]@{ numOfResults = 2; results = @('first') }
+                return [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 'first' }) }
             }
-            [pscustomobject]@{ numOfResults = 3; results = @('recovered') }
+            [pscustomobject]@{ numOfResults = 3; results = @([pscustomobject]@{ id = 'recovered' }) }
         }
-        @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue) | Should -Be @('first', 'first')
+        (Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue).id | Should -Be @('first', 'first')
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'uses 100-row pages and keeps the default sort for a full inventory read' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {
-                return [pscustomobject]@{numOfResults=101;results=@(1..100)}
+                return [pscustomobject]@{numOfResults=101;results=@(1..100 | ForEach-Object { [pscustomobject]@{ id = $_ } })}
             }
-            [pscustomobject]@{numOfResults=101;results=@(101)}
+            [pscustomobject]@{numOfResults=101;results=@([pscustomobject]@{ id = 101 })}
         }
-        @(Get-XdrVulnerabilityManagementProducts) | Should -Be @(1..101)
+        (Get-XdrVulnerabilityManagementProducts).id | Should -Be @(1..101)
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
             $Uri -match '\?pageIndex=[12]&pageSize=100$'
         }
@@ -147,9 +163,11 @@
         @{Mode='CountOnly'; Options=@{CountOnly=$true}; Expected=3}
     ) {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
-            [pscustomobject]@{numOfResults=3;results=@(1,2,3)}
+            [pscustomobject]@{numOfResults=3;results=@(1..3 | ForEach-Object { [pscustomobject]@{ id = $_ } })}
         }
-        Get-XdrVulnerabilityManagementProducts @Options | Should -Be $Expected
+        $result = Get-XdrVulnerabilityManagementProducts @Options
+        if ($Mode -eq 'Top') { $result = $result.id }
+        $result | Should -Be $Expected
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Uri -match '\?pageIndex=1$'
         }
@@ -159,7 +177,7 @@
     It 'never caches a full inventory when its second page fails' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {
-                return [pscustomobject]@{numOfResults=2;results=@(1)}
+                return [pscustomobject]@{numOfResults=2;results=@([pscustomobject]@{ id = 1 })}
             }
             throw 'fixture page failure'
         }
@@ -247,14 +265,14 @@
                     if ($script:productScan -eq 2 -and -not $script:preserveProductMultiplicity) { 'replacement' }
                 }
             }
-            [pscustomobject]@{numOfResults=5;results=@($items)}
+            [pscustomobject]@{numOfResults=5;results=@($items | ForEach-Object { [pscustomobject]@{ id = $_ } })}
         }
         $results = @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue)
         if ($Preserve) {
-            ($results -join ',') | Should -BeExactly 'first,first,second,recovered,third'
+            ($results.id -join ',') | Should -BeExactly 'first,first,second,recovered,third'
             Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
         } else {
-            ($results -join ',') | Should -BeExactly 'first,first,second,second,third'
+            ($results.id -join ',') | Should -BeExactly 'first,first,second,second,third'
             Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
         }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6

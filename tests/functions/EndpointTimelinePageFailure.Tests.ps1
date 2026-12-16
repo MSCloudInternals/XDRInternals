@@ -8,7 +8,7 @@
     }
 
     It '<Cmdlet> handles <Scenario>' -ForEach @(
-        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered") {
+        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered") {
             @{ Cmdlet = "Get-XdrEndpointDeviceTimeline"; Scenario = $scenario }
         }
     ) {
@@ -28,6 +28,10 @@
             'repeat'  { '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/fixture-next"}' }
             'nullItem' { 'if ($Uri -like "*/fixture-next") { $response = [pscustomobject]@{Items=@($null);Prev=$null} } else { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/fixture-next"} }' }
             'singleEmptyArray' { '$response = [pscustomobject]@{Items=(,@());Prev=$null}' }
+            { $_ -in 'falseItem','zeroItem','emptyStringItem' } {
+                $value = @{ falseItem = '$false'; zeroItem = '0'; emptyStringItem = '""' }[$Scenario]
+                'if ($Uri -like "*/fixture-next") { $response = [pscustomobject]@{Items=@(' + $value + ');Prev=$null} } else { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/fixture-next"} }'
+            }
             'arrayItem' { '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},@());Prev=$null}' }
             'empty'   { '$response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
             'partial' { '$response = [pscustomobject]@{ Items=@(); PartialResponseReasons=@("fixture"); data=@(); count=2; errors=$null }' }
@@ -42,7 +46,7 @@
             MaxRetries = if ($Scenario -in 'recovered','late429') { 2 } else { 1 }
             ErrorAction = 'Stop'
         }
-        if ($Scenario -in 'exportAll','exportFiltered','late429','repeat','nullItem','arrayItem','singleEmptyArray') {
+        if ($Scenario -in 'exportAll','exportFiltered','late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem') {
             $arguments.OutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
             $arguments.ExportPath = Join-Path $TestDrive 'worker-export.json'
             if ($Scenario -ne 'exportAll') {
@@ -82,7 +86,7 @@
                 $rawChunk = Get-Content -LiteralPath $tempChunks[0].FullName -Raw | ConvertFrom-Json
                 $rawChunk.EventCount | Should -Be 2
                 @($rawChunk.Events).Count | Should -Be 2
-            } elseif ($Scenario -in 'late429','repeat','nullItem','arrayItem','singleEmptyArray') {
+            } elseif ($Scenario -in 'late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem') {
                 $invoke | Should -Throw -ExpectedMessage '*timeline*'
                 (Get-Content -LiteralPath $arguments.ExportPath -Raw) | Should -Match '^existing destination'
             } elseif ($Scenario -in 'empty','recovered') { @(& $invoke) | Should -HaveCount 0 }

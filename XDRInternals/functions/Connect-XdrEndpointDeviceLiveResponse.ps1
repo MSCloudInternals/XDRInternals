@@ -126,7 +126,11 @@
             $pollInterval = 1.5
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
             $getState = [scriptblock]::Create($WorkerFunctions.CommandState)
-            $pollRequest = [scriptblock]::Create($WorkerFunctions.PollRequest)
+            $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
+                'Invoke-XdrLiveResponsePollRequest'
+            } else {
+                [scriptblock]::Create($WorkerFunctions.PollRequest)
+            }
             $writeRequest = [scriptblock]::Create($WorkerFunctions.WriteRequest)
             $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
             $sessionUri = "$ApiRoot/sessions/${SessionId}?useV2Api=false&useV3Api=true"
@@ -153,7 +157,8 @@
                             $commandUri = "$ApiRoot/commands/${autoCommandId}?session_id=${SessionId}&useV2Api=false&useV3Api=true"
                             $response = & $pollRequest -Uri $commandUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
                         } else {
-                            $response = @(& $pollRequest -Uri $commandsListUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds))[0]
+                            $commands = & $pollRequest -Uri $commandsListUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                            $response = @($commands)[0]
                             $autoCommandId = $response.command_id
                             if (-not $autoCommandId) { $autoCommandId = $response.id }
                         }
@@ -845,7 +850,11 @@
             $availableCommands = $knownCommands
             try {
                 $defUri = "$baseUrl/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
-                $pollRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+                $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
+                    'Invoke-XdrLiveResponsePollRequest'
+                } else {
+                    [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+                }
                 $commandDefinitions = & $pollRequest -Uri $defUri -WebSession $webSession -Headers $headers -RemainingSeconds 15
                 if ($commandDefinitions) {
                     $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id } | Sort-Object -Unique)

@@ -954,14 +954,20 @@
 
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
             $getState = [scriptblock]::Create($SharedParameters.WorkerFunctions.CommandState)
-            $pollRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+            $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
+                'Invoke-XdrLiveResponsePollRequest'
+            } else {
+                [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+            }
             $pollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/commands/${commandGuid}?session_id=$sessionId&useV2Api=false&useV3Api=true"
             do {
+                $remaining = $effectiveTimeout - $clock.Elapsed.TotalSeconds
                 try {
-                    $commandResult = & $pollRequest -Uri $pollUri -WebSession $webSession -Headers $headers -RemainingSeconds ($effectiveTimeout - $clock.Elapsed.TotalSeconds)
+                    $commandResult = & $pollRequest -Uri $pollUri -WebSession $webSession -Headers $headers -RemainingSeconds $remaining
                 } catch {
-                    if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout) { break }
-                    $httpStatus = [int]$_.Exception.Response.StatusCode
+                    if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout -or ($remaining -le 15 -and $_.Exception -is [TimeoutException])) { break }
+                    $httpError = $_.Exception.GetBaseException() -as [Net.Http.HttpRequestException]
+                    $httpStatus = [int]$httpError.StatusCode
                     return @{
                         ErrorId = 'XdrLiveResponseCommandPollFailed'
                         Message = "Could not poll command '$commandGuid' in session '$sessionId'.$(if ($httpStatus) { " HTTP $httpStatus." })"

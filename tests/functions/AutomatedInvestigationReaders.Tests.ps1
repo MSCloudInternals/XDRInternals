@@ -173,7 +173,8 @@ Describe 'Automated investigation JSON envelopes' -Tag 'Functions', 'Endpoint' {
     ) {
         Mock Invoke-RestMethod {
             if ($Location -eq 'initial' -or $Uri -like '*scroll=*') {
-                return ConvertFrom-Json -NoEnumerate '[{"count":1,"results":["row"],"next":null}]'
+                # Two rows keep property enumeration array-shaped even when the envelope is wrong.
+                return ConvertFrom-Json -NoEnumerate '[{"count":2,"results":["row","second"],"next":null}]'
             }
             ConvertFrom-Json -NoEnumerate '{"count":1,"results":["row"],"next":"?scroll=synthetic"}'
         } -ModuleName XDRInternals

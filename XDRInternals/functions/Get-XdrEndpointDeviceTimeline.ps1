@@ -41,7 +41,7 @@
         Force using the API cache when retrieving timeline data.
 
     .PARAMETER PageSize
-        The initial number of events to request per page. Defaults to 1000. When Defender returns a continuation for a smaller page, the cmdlet retries that window with 1000 events to avoid known gaps at continuation boundaries.
+        The number of events to request per page. Defaults to 1000. Defender timeline continuations with rounded timestamps trigger a separate boundary check.
 
     .PARAMETER IncludeSentinelEvents
         Include Sentinel events in the timeline results.
@@ -345,6 +345,9 @@
             if ($null -eq $response -or $response -is [array] -or $response.Items -isnot [array] -or $null -in $response.Items) {
                 throw "Chunk $chunkIndex : Invalid endpoint timeline page."
             }
+            if ($null -ne $response.Prev -and $response.Prev -isnot [string]) {
+                throw "Chunk $chunkIndex : Invalid endpoint timeline continuation."
+            }
             if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
                 throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
             }
@@ -396,14 +399,22 @@
         }
         $recoverTimelineBoundaries = {
             param($Cutoffs, $NativeCounts, $InitialUri, $ReadPage, $GetTime, $GetIdentity, $Session, $Headers,
-                $MaxRetries, $BaseDelay, $ChunkIndex, [datetimeoffset]$ChunkFrom, [datetimeoffset]$ChunkTo)
+                $MaxRetries, $BaseDelay, $ChunkIndex, [datetimeoffset]$ChunkFrom, [datetimeoffset]$ChunkTo,
+                [datetimeoffset]$RequestFrom, [datetimeoffset]$RequestTo)
 
             $recoveredCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
             foreach ($cutoff in $Cutoffs | Sort-Object -Descending) {
                 # A one-second request also omitted records near the rounded cutoff.
                 # An overlapping two-minute request recovered them in the same tenant.
-                $from = [uri]::EscapeDataString($cutoff.UtcDateTime.AddMinutes(-1).ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
-                $to = [uri]::EscapeDataString($cutoff.UtcDateTime.AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+                if ($cutoff -lt $ChunkFrom.AddSeconds(-1) -or $cutoff -gt $ChunkTo.AddSeconds(1)) {
+                    throw "Chunk $ChunkIndex : Defender returned a boundary outside the chunk's date range."
+                }
+                $windowFrom = $cutoff.AddMinutes(-1)
+                if ($windowFrom -lt $RequestFrom) { $windowFrom = $RequestFrom }
+                $windowTo = $cutoff.AddMinutes(1)
+                if ($windowTo -gt $RequestTo) { $windowTo = $RequestTo }
+                $from = [uri]::EscapeDataString($windowFrom.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+                $to = [uri]::EscapeDataString($windowTo.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
                 $boundaryUri = $InitialUri -replace '([?&]fromDate=)[^&]+', ('${1}' + $from) -replace
                     '([?&]toDate=)[^&]+', ('${1}' + $to) -replace '([?&]pageSize=)[0-9]+', '${1}1000'
                 $replay = & $ReadPage $boundaryUri $Session $Headers $MaxRetries $BaseDelay $ChunkIndex
@@ -442,6 +453,8 @@
             }
         }
         $baseQueryParams = @{
+            TimelineFrom = $FromDate
+            TimelineTo = $ToDate
             ReadTimelinePage = $readTimelinePage.ToString()
             GetTimelineEventTime = $getTimelineEventTime.ToString()
             GetTimelineEventIdentity = $getTimelineEventIdentity.ToString()
@@ -642,13 +655,6 @@
                                 $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
                                 $pagesRetrieved++
 
-                                # Defender rounds cursor timestamps to seconds and can skip events near the cutoff.
-                                # A complete response for the same range avoids the cursor without changing chunk boundaries.
-                                if ($pagesRetrieved -eq 1 -and $baseParams.PageSize -lt 1000 -and
-                                    -not [string]::IsNullOrWhiteSpace($response.Prev)) {
-                                    $Uri = $Uri -replace '([?&]pageSize=)[0-9]+', '${1}1000'
-                                    continue
-                                }
                                 & $trackBoundary $response $cutoffs $nativeCounts $getTime $getIdentity $chunkIndex
                                 # Stream events directly to file instead of accumulating in memory
                                 $nextUri = $null
@@ -684,7 +690,7 @@
 
                             if ($cutoffs.Count -gt 0) {
                                 $boundaryArguments = @($cutoffs, $nativeCounts, $initialUri, $readPage, $getTime, $getIdentity, $webSession,
-                                    $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate)
+                                    $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
                                 & $recoverBoundaries @boundaryArguments | ForEach-Object {
                                     if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }
                                     if (-not $isFirstEvent) { $streamWriter.Write(',') }
@@ -908,13 +914,6 @@
                             $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
                             $pagesRetrieved++
 
-                            # Defender rounds cursor timestamps to seconds and can skip events near the cutoff.
-                            # A complete response for the same range avoids the cursor without changing chunk boundaries.
-                            if ($pagesRetrieved -eq 1 -and $baseParams.PageSize -lt 1000 -and
-                                -not [string]::IsNullOrWhiteSpace($response.Prev)) {
-                                $Uri = $Uri -replace '([?&]pageSize=)[0-9]+', '${1}1000'
-                                continue
-                            }
                             & $trackBoundary $response $cutoffs $nativeCounts $getTime $getIdentity $chunkIndex
                             # Stream events directly to file instead of accumulating in memory
                             $nextUri = $null
@@ -950,7 +949,7 @@
 
                         if ($cutoffs.Count -gt 0) {
                             $boundaryArguments = @($cutoffs, $nativeCounts, $initialUri, $readPage, $getTime, $getIdentity, $webSession,
-                                $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate)
+                                $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
                             & $recoverBoundaries @boundaryArguments | ForEach-Object {
                                 if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }
                                 if (-not $isFirstEvent) { $streamWriter.Write(',') }

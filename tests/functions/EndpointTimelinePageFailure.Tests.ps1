@@ -28,7 +28,7 @@
     }
 
     It '<Cmdlet> handles <Scenario>' -ForEach @(
-        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered", "singlePipedExport", "exactDnsName", "largerPageReplay", "cursorRecovery", "cursorRecoveryIncomplete", "cursorRecoveryMissingOriginal") {
+        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered", "singlePipedExport", "exactDnsName", "cursorRecovery", "cursorRecoveryIncomplete", "cursorRecoveryMissingOriginal") {
             @{ Cmdlet = "Get-XdrEndpointDeviceTimeline"; Scenario = $scenario }
         }
     ) {
@@ -41,13 +41,10 @@
             { $_ -in 'exportAll','exportFiltered','pipelineFiltered','singlePipedExport','exactDnsName' } {
                 '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{Type="Second"; GetType="portal field"; Time="2026-01-01T12:00:00.0000000+02:00"; Value=[decimal]::Parse("0.1234567890123456789",[cultureinfo]::InvariantCulture)});Prev=$null}'
             }
-            'largerPageReplay' {
-                'if ($Uri -match "pageSize=12(?:&|$)") { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/lossy-page"} } elseif ($Uri -match "pageSize=1000(?:&|$)") { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{ActionType="Second"});Prev=$null} } else { throw "Unexpected paging request" }'
-            }
             { $_ -in 'cursorRecovery','cursorRecoveryIncomplete','cursorRecoveryMissingOriginal' } {
                 $repairContinuation = if ($Scenario -eq 'cursorRecoveryIncomplete') { '"/another-page"' } else { '$null' }
                 $repairRows = if ($Scenario -eq 'cursorRecoveryMissingOriginal') { '@($missing,$older)' } else { '@($missing,$first,$older)' }
-                '$first = [pscustomobject]@{ActionType="First";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1}; $older = [pscustomobject]@{ActionType="Older";ActionTimeIsoString="2026-01-01T00:00:09Z";ReportId=2}; $missing = [pscustomobject]@{ActionType="Missing";ActionTimeIsoString="2026-01-01T00:00:10.950Z";ReportId=3}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@($older);Prev=$null} } elseif ($Uri -like "*fromDate=2025-12-31*") { $response = [pscustomobject]@{Items=' + $repairRows + ';Prev=' + $repairContinuation + '} } else { $response = [pscustomobject]@{Items=@($first);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=1"} }'
+                '$first = [pscustomobject]@{ActionType="First";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1}; $older = [pscustomobject]@{ActionType="Older";ActionTimeIsoString="2026-01-01T00:00:09Z";ReportId=2}; $missing = [pscustomobject]@{ActionType="Missing";ActionTimeIsoString="2026-01-01T00:00:10.950Z";ReportId=3}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@($older);Prev=$null} } elseif ($Uri -like "*toDate=2026-01-01T00%3A01%3A11.000Z*") { $response = [pscustomobject]@{Items=' + $repairRows + ';Prev=' + $repairContinuation + '} } else { $response = [pscustomobject]@{Items=@($first);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=1"} }'
             }
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
@@ -88,7 +85,7 @@
             $arguments.EventType = 'Sec*'
             $arguments.KeepTempFiles = $true
         }
-        if ($Scenario -eq 'largerPageReplay') { $arguments.PageSize = 12 }
+        if ($Scenario -eq 'cursorRecovery') { $arguments.PageSize = 12 }
         if ($Scenario -eq 'exactDnsName') {
             Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
                 [pscustomobject]@{ machines = @(
@@ -123,8 +120,6 @@
                 $rows[-1].GetType | Should -BeExactly 'portal field'
             } elseif ($Scenario -eq 'cursorRecovery') {
                 (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Older,Missing'
-            } elseif ($Scenario -eq 'largerPageReplay') {
-                (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Second'
             } elseif ($Scenario -eq 'pipelineFiltered') {
                 $rows = @(& $invoke)
                 $rows | Should -HaveCount 1

@@ -515,11 +515,11 @@
                     } elseif ([object]::ReferenceEquals($published[$key], $State.Native[$key])) {
                         $published[$key] = [Collections.Generic.Dictionary[string, int]]::new($published[$key], [StringComparer]::Ordinal)
                     }
-                    foreach ($event in $unmatched) {
+                    foreach ($recoveredEvent in $unmatched) {
                         [int]$count = 0
-                        $null = $published[$key].TryGetValue($event.Digest, [ref]$count)
-                        $published[$key][$event.Digest] = $count + 1
-                        $event.Row
+                        $null = $published[$key].TryGetValue($recoveredEvent.Digest, [ref]$count)
+                        $published[$key][$recoveredEvent.Digest] = $count + 1
+                        $recoveredEvent.Row
                     }
                 }
             }

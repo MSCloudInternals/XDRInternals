@@ -54,6 +54,27 @@
 
     begin {
         Update-XdrConnectionSettings
+
+        function Get-AssociatedAlertPageProblem($Response, [int]$RequestedPageSize) {
+            if ($null -eq $Response -or $Response -is [array] -or $Response -isnot [pscustomobject] -or
+                $Response.items -isnot [array]) {
+                return 'Expected a response object with an items array.'
+            }
+            if ($Response.success -is [bool] -and -not $Response.success) {
+                return 'The service reported failure.'
+            }
+            if ($Response.items.Count -gt $RequestedPageSize) {
+                return 'The response contained more alerts than requested.'
+            }
+            foreach ($item in $Response.items) {
+                if ($null -eq $item) {
+                    return 'An associated alert row was missing.'
+                }
+                if ($item.PSObject.BaseObject.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+                    return 'An associated alert row was invalid.'
+                }
+            }
+        }
     }
 
     process {
@@ -69,11 +90,8 @@
             } | ConvertTo-Json
             try {
                 $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
-                if ($result -is [array] -or $result -isnot [pscustomobject] -or $result.items -isnot [array]) { throw 'invalid_response' }
-                if (@($result.items).Count -gt $PageSize) { throw 'invalid_response' }
-                foreach ($item in $result.items) {
-                    if ($item -isnot [pscustomobject]) { throw 'invalid_response' }
-                }
+                $problem = Get-AssociatedAlertPageProblem $result $PageSize
+                if ($problem) { throw $problem }
                 return @($result.items)
             } catch {
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident ${IncidentId}.", $_.Exception)
@@ -120,16 +138,20 @@
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $currentPageIndex.", $_.Exception)
             }
 
+            $problem = Get-AssociatedAlertPageProblem $result $completePageSize
+            if ($problem) {
+                throw "Invalid associated alerts response for incident $IncidentId on page ${currentPageIndex}. $problem"
+            }
+
             $pageCount = $result.totalPagesAvailable
             [int]$reportedPages = 0
-            if ($result -is [array] -or $result.items -isnot [array] -or
-                ($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
+            if (($pageCount -isnot [ValueType] -and $pageCount -isnot [string]) -or
                 -not [int]::TryParse([string]$pageCount, [ref]$reportedPages) -or $reportedPages -lt 0) {
                 throw "Invalid associated alerts response for incident $IncidentId on page $currentPageIndex. Expected an items array and a nonnegative integer scalar page count."
             }
 
-            if ($null -in $result.items) {
-                throw "An associated alert row was missing for incident $IncidentId on page $currentPageIndex."
+            if ($reportedPages -eq 0 -and $result.items.Count -gt 0) {
+                throw "Invalid associated alerts response for incident $IncidentId on page $currentPageIndex. The response contained alerts but reported zero pages."
             }
 
             if ($result.items.Count -eq 0 -and ($currentPageIndex -gt 1 -or $reportedPages -gt 1)) {

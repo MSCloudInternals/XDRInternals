@@ -72,6 +72,7 @@
 
     It 'returns no partial rows and writes no cache when a later page has <Problem>' -ForEach @(
         @{ Problem = 'a request error'; Response = $null; Message = '*Failed to retrieve*page 2*' }
+        @{ Problem = 'a failure envelope'; Response = @{ success = $false; numOfResults = 3; results = @([pscustomobject]@{ id = 'third' }) }; Message = '*Invalid inventory response*page 2*' }
         @{ Problem = 'no results array'; Response = @{ numOfResults = 3 }; Message = '*Missing results array*page 2*' }
         @{ Problem = 'an empty page before the total'; Response = @{ numOfResults = 3; results = @() }; Message = '*Page 2 was empty*2 of 3*' }
         @{ Problem = 'a changed total'; Response = @{ numOfResults = 4; results = @([pscustomobject]@{ id = 'third' }) }; Message = '*total*changed from 3 to 4*page 2*' }
@@ -118,6 +119,18 @@
         {
             Get-XdrVulnerabilityManagementVulnerabilities -CountOnly -ErrorAction Stop
         } | Should -Throw -ExpectedMessage '*Invalid total count*page 1*'
+    }
+
+    It 'does not invalidate the inventory cache after a forced CountOnly response with <Problem>' -ForEach @(
+        @{ Problem = 'an explicit failure'; Response = @{ success = $false; numOfResults = 0 }; Message = '*Invalid inventory response*page 1*' }
+        @{ Problem = 'more rows than its total'; Response = @{ numOfResults = 0; results = @([pscustomobject]@{ id = 'unexpected' }) }; Message = '*exceeded the reported total*page 1*' }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]$Response }
+
+        { Get-XdrVulnerabilityManagementVulnerabilities -CountOnly -Force -ErrorAction Stop } | Should -Throw -ExpectedMessage $Message
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'validates received rows outside the Top prefix (<Problem>)' -ForEach @(
@@ -174,5 +187,53 @@
         (Get-XdrVulnerabilityManagementVulnerabilities).id | Should -Be 'cached'
         Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+}
+
+Describe 'TVM vulnerability inventory cache' {
+    BeforeEach {
+        $previousState = InModuleScope XDRInternals {
+            $state = @{ Headers = $script:headers; Cache = $script:XdrCacheStore }
+            $script:headers = @{}
+            $script:XdrCacheStore = @{}
+            $state
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+    }
+
+    AfterEach {
+        InModuleScope XDRInternals -Parameters @{ State = $previousState } {
+            $script:headers = $State.Headers
+            $script:XdrCacheStore = $State.Cache
+        }
+    }
+
+    It 'keeps complete ordered rows and first-page metadata available to Top and CountOnly' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -match 'pageIndex=1&') {
+                return ('{"numOfResults":"2","meta":{"source":"first"},"results":[{"id":"a","payload":{"items":[1,2]}}]}' | ConvertFrom-Json)
+            }
+            '{"numOfResults":2,"meta":{"source":"second"},"results":[{"id":"b","payload":{"items":[]}}]}' | ConvertFrom-Json
+        }
+
+        $fresh = @(Get-XdrVulnerabilityManagementVulnerabilities)
+        $fresh.id | Should -Be @('a', 'b')
+        $fresh[0].payload.items | Should -Be @(1, 2)
+        $cached = @(Get-XdrVulnerabilityManagementVulnerabilities)
+        ConvertTo-Json -InputObject $cached -Depth 5 -Compress |
+            Should -BeExactly (ConvertTo-Json -InputObject $fresh -Depth 5 -Compress)
+        (Get-XdrVulnerabilityManagementVulnerabilities -Top 1).id | Should -BeExactly 'a'
+        $count = Get-XdrVulnerabilityManagementVulnerabilities -CountOnly
+        $count | Should -BeOfType ([long])
+        $count | Should -Be 2
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+
+        InModuleScope XDRInternals {
+            $entry = Get-XdrCache -CacheKey 'XdrVulnerabilityManagementVulnerabilities_Verified_Filtered'
+            $entry.Value.meta.source | Should -BeExactly 'first'
+            $entry.Value.results -is [array] | Should -BeTrue
+            ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -BeGreaterOrEqual 30
+            ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -BeLessThan 31
+        }
     }
 }

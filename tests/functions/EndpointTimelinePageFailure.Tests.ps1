@@ -27,8 +27,33 @@
             Should -Throw -ExpectedMessage '*one exact DNS match*Found 0*'
     }
 
+    It 'rejects exact DNS matches on different inventory pages' {
+        Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
+            $rows = @([pscustomobject]@{ ComputerDnsName = 'host1'; SenseMachineId = if ($PageIndex -eq 1) { 'a' * 40 } else { 'b' * 40 } })
+            if ($PageIndex -eq 1) {
+                $rows += @(1..24 | ForEach-Object { [pscustomobject]@{ ComputerDnsName = "host1-extra-$_" } })
+            }
+            [pscustomobject]@{ machines = $rows }
+        }
+
+        { Get-XdrEndpointDeviceTimeline -MachineDnsName 'host1' } |
+            Should -Throw -ExpectedMessage '*one exact DNS match*Found 2*'
+        Should -Invoke Get-XdrEndpointDevice -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'fails a DNS lookup when inventory repeats a full page' {
+        Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
+            [pscustomobject]@{ machines = @(1..25 | ForEach-Object {
+                [pscustomobject]@{ ComputerDnsName = "host1-extra-$_" }
+            }) }
+        }
+        { Get-XdrEndpointDeviceTimeline -MachineDnsName 'host1' } |
+            Should -Throw -ExpectedMessage '*received a repeated device page*'
+        Should -Invoke Get-XdrEndpointDevice -ModuleName XDRInternals -Exactly -Times 2
+    }
+
     It '<Cmdlet> handles <Scenario>' -ForEach @(
-        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered", "singlePipedExport", "exactDnsName", "cursorRecovery", "cursorRecoveryIncomplete", "cursorRecoveryMissingOriginal") {
+        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered", "singlePipedExport", "exactDnsName", "cursorRecovery", "cursorRecoveryIncomplete", "cursorRecoveryMissingOriginal", "cursorPayloadVariants", "mixedContinuation") {
             @{ Cmdlet = "Get-XdrEndpointDeviceTimeline"; Scenario = $scenario }
         }
     ) {
@@ -45,6 +70,12 @@
                 $repairContinuation = if ($Scenario -eq 'cursorRecoveryIncomplete') { '"/another-page"' } else { '$null' }
                 $repairRows = if ($Scenario -eq 'cursorRecoveryMissingOriginal') { '@($missing,$older)' } else { '@($missing,$first,$older)' }
                 '$first = [pscustomobject]@{ActionType="First";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1}; $older = [pscustomobject]@{ActionType="Older";ActionTimeIsoString="2026-01-01T00:00:09Z";ReportId=2}; $missing = [pscustomobject]@{ActionType="Missing";ActionTimeIsoString="2026-01-01T00:00:10.950Z";ReportId=3}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@($older);Prev=$null} } elseif ($Uri -like "*toDate=2026-01-01T00%3A01%3A11.000Z*") { $response = [pscustomobject]@{Items=' + $repairRows + ';Prev=' + $repairContinuation + '} } else { $response = [pscustomobject]@{Items=@($first);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=1"} }'
+            }
+            'cursorPayloadVariants' {
+                '$first = [pscustomobject]@{ActionType="Same";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1;Payload="already present"}; $new = [pscustomobject]@{ActionType="Same";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1;Payload="distinct"}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@();Prev=$null} } elseif ($Uri -like "*toDate=2026-01-01T00%3A01%3A11.000Z*") { $response = [pscustomobject]@{Items=@($new,$first);Prev=$null} } else { $response = [pscustomobject]@{Items=@($first);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=1"} }'
+            }
+            'mixedContinuation' {
+                '$first = [pscustomobject]@{ActionType="First";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1}; $middle = [pscustomobject]@{ActionType="Middle";ActionTimeIsoString="2026-01-01T00:00:10.600Z";ReportId=2}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@();Prev=$null} } elseif ($Uri -like "*/opaque*") { $response = [pscustomobject]@{Items=@($middle);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=2"} } elseif ($Uri -like "*toDate=2026-01-01T00%3A01%3A11.000Z*") { $response = [pscustomobject]@{Items=@($first,$middle);Prev=$null} } else { $response = [pscustomobject]@{Items=@($first);Prev="/opaque"} }'
             }
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
@@ -88,10 +119,13 @@
         if ($Scenario -eq 'cursorRecovery') { $arguments.PageSize = 12 }
         if ($Scenario -eq 'exactDnsName') {
             Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
-                [pscustomobject]@{ machines = @(
-                    [pscustomobject]@{ ComputerDnsName = 'host10'; SenseMachineId = 'b' * 40 }
-                    [pscustomobject]@{ ComputerDnsName = 'HOST1'; SenseMachineId = 'a' * 40 }
-                ) }
+                if ($PageIndex -eq 1) {
+                    [pscustomobject]@{ machines = @(1..25 | ForEach-Object {
+                        [pscustomobject]@{ ComputerDnsName = "host1-extra-$_"; SenseMachineId = 'b' * 40 }
+                    }) }
+                } else {
+                    [pscustomobject]@{ machines = @([pscustomobject]@{ ComputerDnsName = 'HOST1'; SenseMachineId = 'a' * 40 }) }
+                }
             }
             $arguments.MachineDnsName = 'host1'
             $candidate = $candidate.Replace('if ($response.Items.Count -gt 0) {', 'if ($Uri -notlike (("*" + ("a" * 40) + "*"))) { throw "wrong endpoint" }; if ($response.Items.Count -gt 0) {')
@@ -118,6 +152,10 @@
                 $raw | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
                 $raw | Should -Match ([regex]::Escape('0.1234567890123456789'))
                 $rows[-1].GetType | Should -BeExactly 'portal field'
+            } elseif ($Scenario -eq 'cursorPayloadVariants') {
+                (@(& $invoke).Payload -join ',') | Should -BeExactly 'already present,distinct'
+            } elseif ($Scenario -eq 'mixedContinuation') {
+                (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Middle'
             } elseif ($Scenario -eq 'cursorRecovery') {
                 (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Older,Missing'
             } elseif ($Scenario -eq 'pipelineFiltered') {

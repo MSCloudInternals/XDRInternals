@@ -266,9 +266,32 @@
             # not lookup by MachineId, so we skip device lookup when using -DeviceId
         } else {
             Write-Verbose "Looking up device by DNS name: $MachineDnsName"
-            $matchingDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName | ForEach-Object {
-                if ($_.PSObject.Properties['machines']) { $_.machines } else { $_ }
-            } | Where-Object { [string]::Equals($_.ComputerDnsName, $MachineDnsName, [StringComparison]::OrdinalIgnoreCase) })
+            $matchingDevices = [Collections.Generic.List[object]]::new()
+            $devicePageSize = 25
+            $devicePageLimit = 1000
+            $seenDevicePages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            for ($devicePageIndex = 1; $devicePageIndex -le $devicePageLimit; $devicePageIndex++) {
+                $devicePage = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageIndex $devicePageIndex -PageSize $devicePageSize -ErrorAction Stop | ForEach-Object {
+                    if ($_.PSObject.Properties['machines']) { $_.machines } else { $_ }
+                })
+                if ($devicePage.Count -ge $devicePageSize) {
+                    $pageKey = ($devicePage | ForEach-Object {
+                        "$($_.SenseMachineId)|$($_.MachineId)|$($_.ComputerDnsName)"
+                    } | Sort-Object -CaseSensitive) -join [Environment]::NewLine
+                    if (-not $seenDevicePages.Add($pageKey)) {
+                        throw "DNS lookup for '$MachineDnsName' received a repeated device page. Specify DeviceId to select the device directly."
+                    }
+                }
+                foreach ($device in $devicePage) {
+                    if ([string]::Equals($device.ComputerDnsName, $MachineDnsName, [StringComparison]::OrdinalIgnoreCase)) {
+                        $matchingDevices.Add($device)
+                    }
+                }
+                if ($matchingDevices.Count -gt 1 -or $devicePage.Count -lt $devicePageSize) { break }
+                if ($devicePageIndex -eq $devicePageLimit) {
+                    throw "DNS lookup for '$MachineDnsName' reached the device page limit. Specify DeviceId to select the device directly."
+                }
+            }
             if ($matchingDevices.Count -ne 1) {
                 throw "Expected one exact DNS match for '$MachineDnsName'. Found $($matchingDevices.Count). Specify DeviceId to select the device directly."
             }
@@ -377,8 +400,20 @@
             }
             return "$($Time.UtcDateTime.Ticks)|$($Item.ReportId)|$($Item.SourceProvider)|$($Item.ActionType)"
         }
+        $getTimelinePayloadDigest = {
+            param($Item)
+            $json = ConvertTo-Json -InputObject $Item -Depth 100 -Compress -WarningAction Stop
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try {
+                return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))
+            } finally {
+                $hash.Dispose()
+            }
+        }
         $trackTimelineBoundary = {
-            param($Response, $Cutoffs, $NativeCounts, $GetTime, $GetIdentity, $ChunkIndex)
+            param($Response, $State, $GetTime, $GetIdentity, $GetDigest, $ChunkIndex)
+            if ($response.Prev) { $State.Paging = $true }
+            if (-not $State.Paging) { return }
             if ($response.Prev -match "(?:[?&])ReportIdForScrolling=") {
                 $match = [regex]::Match($response.Prev, "(?i)(?:[?&])toDate=([^&#]+)")
                 [datetimeoffset]$cutoff = [datetimeoffset]::MinValue
@@ -386,24 +421,34 @@
                         [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$cutoff)) {
                     throw "Chunk $chunkIndex : Invalid endpoint timeline continuation timestamp."
                 }
-                $null = $cutoffs.Add($cutoff.ToUniversalTime())
+                $null = $State.Cutoffs.Add($cutoff.ToUniversalTime())
             }
-            if ($cutoffs.Count -gt 0) {
-                foreach ($row in $response.Items) {
-                    $key = & $getIdentity $row (& $getTime $row)
-                    [int]$count = 0
-                    $null = $nativeCounts.TryGetValue($key, [ref]$count)
-                    $nativeCounts[$key] = $count + 1
+            foreach ($row in $response.Items) {
+                try {
+                    $key = & $GetIdentity $row (& $GetTime $row)
+                    $digest = & $GetDigest $row
+                } catch {
+                    $State.UnverifiedEvent = $true
+                    continue
                 }
+                if (-not $State.Native.ContainsKey($key)) {
+                    $State.Native.Add($key, [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal))
+                }
+                [int]$count = 0
+                $null = $State.Native[$key].TryGetValue($digest, [ref]$count)
+                $State.Native[$key][$digest] = $count + 1
+            }
+            if ($State.Cutoffs.Count -and $State.UnverifiedEvent) {
+                throw "Chunk $ChunkIndex : A paginated endpoint timeline event could not be identified for boundary recovery."
             }
         }
         $recoverTimelineBoundaries = {
-            param($Cutoffs, $NativeCounts, $InitialUri, $ReadPage, $GetTime, $GetIdentity, $Session, $Headers,
+            param($State, $InitialUri, $ReadPage, $GetTime, $GetIdentity, $GetDigest, $Session, $Headers,
                 $MaxRetries, $BaseDelay, $ChunkIndex, [datetimeoffset]$ChunkFrom, [datetimeoffset]$ChunkTo,
                 [datetimeoffset]$RequestFrom, [datetimeoffset]$RequestTo)
 
-            $recoveredCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
-            foreach ($cutoff in $Cutoffs | Sort-Object -Descending) {
+            $published = [Collections.Generic.Dictionary[string, object]]::new($State.Native, [StringComparer]::Ordinal)
+            foreach ($cutoff in $State.Cutoffs | Sort-Object -Descending) {
                 # A one-second request also omitted records near the rounded cutoff.
                 # An overlapping two-minute request recovered them in the same tenant.
                 if ($cutoff -lt $ChunkFrom.AddSeconds(-1) -or $cutoff -gt $ChunkTo.AddSeconds(1)) {
@@ -425,29 +470,56 @@
                 if ($earliest -lt $ChunkFrom) { $earliest = $ChunkFrom }
                 $latest = $cutoff.AddSeconds(1)
                 if ($latest -gt $ChunkTo) { $latest = $ChunkTo }
-                $windowCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                $windowRows = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
                 foreach ($row in $replay.Items) {
                     $time = & $GetTime $row
                     if ($time -lt $earliest -or $time -ge $latest) { continue }
                     $key = & $GetIdentity $row $time
-                    [int]$count = 0
-                    $null = $windowCounts.TryGetValue($key, [ref]$count)
-                    $windowCounts[$key] = ++$count
-                    [int]$originalCount = 0
-                    [int]$recoveredCount = 0
-                    $null = $NativeCounts.TryGetValue($key, [ref]$originalCount)
-                    $null = $recoveredCounts.TryGetValue($key, [ref]$recoveredCount)
-                    if ($count -gt ($originalCount + $recoveredCount)) {
-                        $recoveredCounts[$key] = $recoveredCount + 1
-                        $row
-                    }
+                    if (-not $windowRows.ContainsKey($key)) { $windowRows.Add($key, [Collections.Generic.List[object]]::new()) }
+                    $windowRows[$key].Add($row)
                 }
-                foreach ($key in $NativeCounts.Keys) {
+                foreach ($key in $State.Native.Keys) {
                     $ticks = [long]$key.Substring(0, $key.IndexOf('|'))
                     if ($ticks -lt $earliest.UtcDateTime.Ticks -or $ticks -ge $latest.UtcDateTime.Ticks) { continue }
-                    [int]$replayed = 0
-                    if (-not $windowCounts.TryGetValue($key, [ref]$replayed) -or $replayed -lt $NativeCounts[$key]) {
+                    $observedCount = 0
+                    foreach ($count in $State.Native[$key].Values) { $observedCount += $count }
+                    if (-not $windowRows.ContainsKey($key) -or $windowRows[$key].Count -lt $observedCount) {
                         throw "Chunk $ChunkIndex : Defender boundary recovery did not return events seen in the original pages."
+                    }
+                }
+                foreach ($key in $windowRows.Keys) {
+                    $remaining = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                    $publishedCount = 0
+                    if ($published.ContainsKey($key)) {
+                        foreach ($pair in $published[$key].GetEnumerator()) {
+                            $remaining.Add($pair.Key, $pair.Value)
+                            $publishedCount += $pair.Value
+                        }
+                    }
+                    $rows = $windowRows[$key]
+                    if ($rows.Count -le $publishedCount) { continue }
+                    $unmatched = [Collections.Generic.List[object]]::new()
+                    foreach ($row in $rows) {
+                        $digest = & $GetDigest $row
+                        if ($remaining.ContainsKey($digest) -and $remaining[$digest] -gt 0) {
+                            $remaining[$digest]--
+                        } else {
+                            $unmatched.Add([pscustomobject]@{ Row = $row; Digest = $digest })
+                        }
+                    }
+                    if ($unmatched.Count -ne ($rows.Count - $publishedCount)) {
+                        throw "Chunk $ChunkIndex : Defender returned ambiguous payloads for a shared timeline event identity."
+                    }
+                    if (-not $published.ContainsKey($key)) {
+                        $published.Add($key, [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal))
+                    } elseif ([object]::ReferenceEquals($published[$key], $State.Native[$key])) {
+                        $published[$key] = [Collections.Generic.Dictionary[string, int]]::new($published[$key], [StringComparer]::Ordinal)
+                    }
+                    foreach ($event in $unmatched) {
+                        [int]$count = 0
+                        $null = $published[$key].TryGetValue($event.Digest, [ref]$count)
+                        $published[$key][$event.Digest] = $count + 1
+                        $event.Row
                     }
                 }
             }
@@ -458,6 +530,7 @@
             ReadTimelinePage = $readTimelinePage.ToString()
             GetTimelineEventTime = $getTimelineEventTime.ToString()
             GetTimelineEventIdentity = $getTimelineEventIdentity.ToString()
+            GetTimelinePayloadDigest = $getTimelinePayloadDigest.ToString()
             TrackTimelineBoundary = $trackTimelineBoundary.ToString()
             RecoverTimelineBoundaries = $recoverTimelineBoundaries.ToString()
             ExportEventType = $EventType
@@ -627,10 +700,15 @@
                         $readPage = [scriptblock]::Create($baseParams.ReadTimelinePage)
                         $getTime = [scriptblock]::Create($baseParams.GetTimelineEventTime)
                         $getIdentity = [scriptblock]::Create($baseParams.GetTimelineEventIdentity)
+                        $getDigest = [scriptblock]::Create($baseParams.GetTimelinePayloadDigest)
                         $trackBoundary = [scriptblock]::Create($baseParams.TrackTimelineBoundary)
                         $recoverBoundaries = [scriptblock]::Create($baseParams.RecoverTimelineBoundaries)
-                        $cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
-                        $nativeCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                        $boundaryState = @{
+                            Cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
+                            Native = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                            Paging = $false
+                            UnverifiedEvent = $false
+                        }
                         $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                         $maxRetries = $baseParams.MaxRetries
                         $baseDelay = $baseParams.RetryDelaySeconds
@@ -655,7 +733,7 @@
                                 $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
                                 $pagesRetrieved++
 
-                                & $trackBoundary $response $cutoffs $nativeCounts $getTime $getIdentity $chunkIndex
+                                & $trackBoundary $response $boundaryState $getTime $getIdentity $getDigest $chunkIndex
                                 # Stream events directly to file instead of accumulating in memory
                                 $nextUri = $null
                                 if ($response) {
@@ -688,8 +766,8 @@
                                 }
                             } while ($true)
 
-                            if ($cutoffs.Count -gt 0) {
-                                $boundaryArguments = @($cutoffs, $nativeCounts, $initialUri, $readPage, $getTime, $getIdentity, $webSession,
+                            if ($boundaryState.Cutoffs.Count -gt 0) {
+                                $boundaryArguments = @($boundaryState, $initialUri, $readPage, $getTime, $getIdentity, $getDigest, $webSession,
                                     $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
                                 & $recoverBoundaries @boundaryArguments | ForEach-Object {
                                     if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }
@@ -886,10 +964,15 @@
                     $readPage = [scriptblock]::Create($baseParams.ReadTimelinePage)
                     $getTime = [scriptblock]::Create($baseParams.GetTimelineEventTime)
                     $getIdentity = [scriptblock]::Create($baseParams.GetTimelineEventIdentity)
+                    $getDigest = [scriptblock]::Create($baseParams.GetTimelinePayloadDigest)
                     $trackBoundary = [scriptblock]::Create($baseParams.TrackTimelineBoundary)
                     $recoverBoundaries = [scriptblock]::Create($baseParams.RecoverTimelineBoundaries)
-                    $cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
-                    $nativeCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                    $boundaryState = @{
+                        Cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
+                        Native = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                        Paging = $false
+                        UnverifiedEvent = $false
+                    }
                     $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                     $maxRetries = $baseParams.MaxRetries
                     $baseDelay = $baseParams.RetryDelaySeconds
@@ -914,7 +997,7 @@
                             $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
                             $pagesRetrieved++
 
-                            & $trackBoundary $response $cutoffs $nativeCounts $getTime $getIdentity $chunkIndex
+                            & $trackBoundary $response $boundaryState $getTime $getIdentity $getDigest $chunkIndex
                             # Stream events directly to file instead of accumulating in memory
                             $nextUri = $null
                             if ($response) {
@@ -947,8 +1030,8 @@
                             }
                         } while ($true)
 
-                        if ($cutoffs.Count -gt 0) {
-                            $boundaryArguments = @($cutoffs, $nativeCounts, $initialUri, $readPage, $getTime, $getIdentity, $webSession,
+                        if ($boundaryState.Cutoffs.Count -gt 0) {
+                            $boundaryArguments = @($boundaryState, $initialUri, $readPage, $getTime, $getIdentity, $getDigest, $webSession,
                                 $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
                             & $recoverBoundaries @boundaryArguments | ForEach-Object {
                                 if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }

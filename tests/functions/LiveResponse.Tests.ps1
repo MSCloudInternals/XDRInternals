@@ -1264,7 +1264,10 @@ Describe 'Live Response polling outcomes' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
     }
 
-    It 'waits for the real connect command before retrieving definitions' {
+    It 'waits for the real connect command before retrieving definitions (Status=<FirstPollStatus>)' -ForEach @(
+        @{ FirstPollStatus = 0 }
+        @{ FirstPollStatus = 130 }
+    ) {
         Mock Start-Sleep {} -ModuleName XDRInternals
         $calls = [System.Collections.Generic.List[string]]::new()
         Mock Invoke-RestMethod {
@@ -1280,7 +1283,7 @@ Describe 'Live Response polling outcomes' {
             }
             if ($Uri -like '*/commands/connect`?*') {
                 $calls.Add('poll')
-                $status = if (@($calls | Where-Object { $_ -eq 'poll' }).Count -eq 1) { 130 } else { 1 }
+                $status = if (@($calls | Where-Object { $_ -eq 'poll' }).Count -eq 1) { $FirstPollStatus } else { 1 }
                 return [pscustomobject]@{ command_id = 'connect'; status = $status }
             }
             if ($Uri -like '*get_command_definitions*') {

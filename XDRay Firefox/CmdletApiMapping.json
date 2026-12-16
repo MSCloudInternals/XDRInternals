@@ -310,6 +310,18 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
   },
   {
+    "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigation",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/admin/advanced"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/acl/all"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/folder_exclusion/all"
+  },
+  {
     "Cmdlet": "Get-XdrEndpointConfigurationCustomCollectionModel",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/model"
   },

@@ -110,6 +110,8 @@
         "Get-XdrEndpointConfigurationAdvancedFeatures",
         "Get-XdrEndpointConfigurationAttackDisruptionExclusion",
         "Get-XdrEndpointConfigurationAuthenticatedTelemetry",
+        "Get-XdrEndpointConfigurationAutomatedInvestigation",
+        "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",
         "Get-XdrEndpointConfigurationCustomCollectionModel",
         "Get-XdrEndpointConfigurationCustomCollectionRule",
         "Get-XdrEndpointConfigurationIntuneConnection",

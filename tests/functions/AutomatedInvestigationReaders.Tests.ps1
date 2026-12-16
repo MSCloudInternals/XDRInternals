@@ -1,0 +1,141 @@
+Describe 'Automated investigation readers' -Tag 'Functions', 'Endpoint' {
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:SavedCache = $script:XdrCacheStore
+            $script:SavedSession = $script:session
+            $script:SavedHeaders = $script:headers
+            $script:XdrCacheStore = @{}
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:session.MaximumRedirection = 7
+            $script:headers = @{}
+            Set-XdrCache -CacheKey XdrTenantId -Value tenant-a -TTLMinutes 30
+        }
+    }
+
+    AfterEach {
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = $script:SavedCache
+            $script:session = $script:SavedSession
+            $script:headers = $script:SavedHeaders
+        }
+    }
+
+    It 'preserves the advanced settings envelope and caches it for the connected tenant' {
+        Mock Invoke-RestMethod {
+            $WebSession.MaximumRedirection = 0
+            [pscustomobject]@{ Data = [pscustomobject]@{
+                cloud_upload = $true
+                upload_memory_content = $false
+                computer_file_extension = 'exe'
+            }; Extra = 'preserved' }
+        } -ModuleName XDRInternals
+
+        $result = Get-XdrEndpointConfigurationAutomatedInvestigation -ErrorAction Stop
+        $result.PSObject.Properties['data'].Name | Should -BeExactly 'Data'
+        $result.Data.cloud_upload | Should -BeTrue
+        $result.Data.upload_memory_content | Should -BeFalse
+        $result.Data.computer_file_extension | Should -BeExactly 'exe'
+        $result.Extra | Should -BeExactly 'preserved'
+        Get-XdrEndpointConfigurationAutomatedInvestigation | Should -Be $result
+        InModuleScope XDRInternals {
+            $entry = $script:XdrCacheStore['tenant-a_GetXdrEndpointConfigurationAutomatedInvestigation']
+            $entry.NotValidAfter | Should -BeGreaterThan (Get-Date).AddMinutes(29)
+            $script:session.MaximumRedirection | Should -Be 7
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Method -eq 'Get' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/autoIr/ui/admin/advanced' -and
+            $MaximumRedirection -eq 0 -and $ErrorAction -eq 'Stop'
+        }
+    }
+
+    It 'clears only the active tenant advanced settings entry when Force fails' {
+        InModuleScope XDRInternals {
+            $key = 'GetXdrEndpointConfigurationAutomatedInvestigation'
+            Set-XdrCache -CacheKey $key -Value 'stale' -TTLMinutes 30
+            Set-XdrCache -CacheKey $key -TenantId tenant-b -Value 'other tenant' -TTLMinutes 30
+        }
+        Mock Invoke-RestMethod {
+            $WebSession.MaximumRedirection = 0
+            '<html>Unexpected response</html>'
+        } -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationAutomatedInvestigation -Force -ErrorAction Stop } |
+            Should -Throw '*Expected an advanced settings data object*'
+        InModuleScope XDRInternals {
+            $key = 'GetXdrEndpointConfigurationAutomatedInvestigation'
+            Get-XdrCache -CacheKey $key | Should -BeNullOrEmpty
+            (Get-XdrCache -CacheKey $key -TenantId tenant-b).Value | Should -BeExactly 'other tenant'
+            $script:session.MaximumRedirection | Should -Be 7
+        }
+    }
+
+    It 'uses the exact <Type> route and canonical cache key for mixed-case input' -ForEach @(
+        @{ Type = 'MemoryContent'; InputType = 'memoryCONTENT'; Path = 'acl/all?type=memory_content' }
+        @{ Type = 'Folder'; InputType = 'FOLDER'; Path = 'folder_exclusion/all?page_size=99999&type=folder' }
+    ) {
+        Mock Invoke-RestMethod { [pscustomobject]@{ Count = 0; Results = @(); Extra = 'preserved' } } -ModuleName XDRInternals
+
+        $result = Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type $InputType -ErrorAction Stop
+        $result.PSObject.Properties['results'].Name | Should -BeExactly 'Results'
+        $result.results | Should -HaveCount 0
+        $result.Extra | Should -BeExactly 'preserved'
+        $result.PSObject.Properties['next'] | Should -BeNullOrEmpty
+        Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type $Type | Should -Be $result
+        $refreshed = Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type $InputType -Force
+        [object]::ReferenceEquals($result, $refreshed) | Should -BeFalse
+        Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type $Type | Should -Be $refreshed
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 2 -Exactly -ParameterFilter {
+            $Method -eq 'Get' -and $Uri -ceq "https://security.microsoft.com/apiproxy/mtp/autoIr/$Path"
+        }
+        InModuleScope XDRInternals -Parameters @{ Type = $Type } {
+            $script:XdrCacheStore.ContainsKey("tenant-a_GetXdrEndpointConfigurationAutomatedInvestigationExclusion$Type") |
+                Should -BeTrue
+        }
+    }
+
+    It 'appends whole pages in order and preserves first-page metadata' {
+        Mock Invoke-RestMethod {
+            if ($Uri -like '*page=3') {
+                return [pscustomobject]@{ results = @([pscustomobject]@{ Id = 'third' }) }
+            }
+            if ($Uri -like '*page=2') {
+                return [pscustomobject]@{ count = 1; results = @(); next = '?page=3' }
+            }
+            [pscustomobject]@{
+                Count = 42
+                Results = @([pscustomobject]@{ Id = 'first' }, [pscustomobject]@{ Id = 'second' })
+                Next = '?type=memory_content&page=2'
+                Extra = 'first page'
+            }
+        } -ModuleName XDRInternals
+
+        $result = Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type MemoryContent -ErrorAction Stop
+        $result.Count | Should -Be 42
+        $result.Results.Id | Should -Be @('first', 'second', 'third')
+        $result.PSObject.Properties['results'].Name | Should -BeExactly 'Results'
+        $result.Next | Should -BeNullOrEmpty
+        $result.Extra | Should -BeExactly 'first page'
+        Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type MemoryContent | Should -Be $result
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 3 -Exactly
+    }
+
+    It 'rejects a malformed later page and clears only the forced exclusion type' {
+        InModuleScope XDRInternals {
+            Set-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder -Value 'old folder' -TTLMinutes 30
+            Set-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionMemoryContent -Value 'cached ACL' -TTLMinutes 30
+        }
+        Mock Invoke-RestMethod {
+            if ($Uri -like '*page=2') { return [pscustomobject]@{ results = $null } }
+            [pscustomobject]@{ count = 1; results = @('first'); next = '?page=2' }
+        } -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type folder -Force -ErrorAction Stop } |
+            Should -Throw '*Invalid continuation response*'
+        InModuleScope XDRInternals {
+            Get-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder | Should -BeNullOrEmpty
+            (Get-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionMemoryContent).Value |
+                Should -BeExactly 'cached ACL'
+        }
+    }
+}

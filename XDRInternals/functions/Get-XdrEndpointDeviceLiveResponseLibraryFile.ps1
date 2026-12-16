@@ -1,12 +1,13 @@
 ﻿function Get-XdrEndpointDeviceLiveResponseLibraryFile {
     <#
     .SYNOPSIS
-        Downloads a script file from the Live Response library.
+        Downloads a file from the Live Response library.
 
     .DESCRIPTION
         Retrieves the content of a specific file from the Microsoft Defender XDR Live Response library.
         Accepts pipeline input from Get-XdrEndpointDeviceLiveResponseLibrary.
-        If -OutputPath is specified, the file is saved to disk. Otherwise the decoded content is returned as a string.
+        With -OutputPath, saves the downloaded bytes directly. Without -OutputPath,
+        returns text decoded as UTF-8 or using the encoding indicated by a byte-order mark.
 
     .PARAMETER FileName
         The name of the file to download from the library (e.g. 'PasskeyLogin.ps1').
@@ -14,7 +15,7 @@
         pipe directly using the file_name property.
 
     .PARAMETER OutputPath
-        Optional file path to save the downloaded content. If omitted, the content is returned as a string.
+        Optional filesystem path to save the original file bytes. Omit it to return text.
 
     .EXAMPLE
         Get-XdrEndpointDeviceLiveResponseLibraryFile -FileName 'PasskeyLogin.ps1'
@@ -50,28 +51,25 @@
         try {
             $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/download_file?file_name=$([System.Uri]::EscapeDataString($FileName))"
             Write-Verbose "Downloading '$FileName' from Live Response library"
-            $response = Invoke-WebRequest -Uri $Uri -Method Get -WebSession $script:session -Headers $script:headers
-
-            # Read raw bytes from the response stream; the API serves files as application/octet-stream
-            $responseBytes = $response.RawContentStream.ToArray()
-
-            # Try base64 decode first (HAR shows the proxy may return base64-encoded content);
-            # fall back to treating the raw bytes directly as UTF-8 text
-            $content = $null
-            try {
-                $rawString = [System.Text.Encoding]::ASCII.GetString($responseBytes).Trim()
-                $decodedBytes = [System.Convert]::FromBase64String($rawString)
-                $content = [System.Text.Encoding]::UTF8.GetString($decodedBytes)
-            } catch {
-                # Not base64 — raw bytes are the file content (e.g. text served directly)
-                $content = [System.Text.Encoding]::UTF8.GetString($responseBytes)
-            }
-
+            $response = Invoke-WebRequest -Uri $Uri -Method Get -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             if ($OutputPath) {
-                [System.IO.File]::WriteAllText($OutputPath, $content, [System.Text.Encoding]::UTF8)
+                $provider = $drive = $null
+                $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+                    $OutputPath, [ref]$provider, [ref]$drive
+                )
+                if ($provider.Name -ne 'FileSystem') {
+                    throw 'OutputPath must be a filesystem path.'
+                }
+                [System.IO.File]::WriteAllBytes($destination, $response.RawContentStream.ToArray())
                 Write-Verbose "Saved '$FileName' to '$OutputPath'"
             } else {
-                return $content
+                $response.RawContentStream.Position = 0
+                $reader = [System.IO.StreamReader]::new($response.RawContentStream, [System.Text.Encoding]::UTF8, $true)
+                try {
+                    return $reader.ReadToEnd()
+                } finally {
+                    $reader.Dispose()
+                }
             }
         } catch {
             Write-Error "Failed to download '$FileName' from Live Response library: $_"

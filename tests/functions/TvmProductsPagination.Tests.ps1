@@ -6,6 +6,22 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
     }
 
+    It 'invalidates the complete cache after a successful forced <Mode> read' -ForEach @(
+        @{ Mode = 'CountOnly'; Options = @{ CountOnly = $true } }
+        @{ Mode = 'Top'; Options = @{ Top = 1 } }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 'fresh' }) }
+        }
+
+        $null = Get-XdrVulnerabilityManagementProducts -Force @Options
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrVulnerabilityManagementProducts_OverlapChecked'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'does not cache a full read when a later page reports a larger total' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -like '*pageIndex=1&*') {

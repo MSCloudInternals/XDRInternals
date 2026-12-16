@@ -524,6 +524,7 @@
                                 if ($response) {
                                     if ($response.Items) {
                                         foreach ($item in $response.Items) {
+                                            if ($item -is [array]) { throw "Chunk $chunkIndex : Invalid endpoint timeline event row." }
                                             if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                             if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                             $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))
@@ -790,6 +791,7 @@
                             if ($response) {
                                 if ($response.Items) {
                                     foreach ($item in $response.Items) {
+                                        if ($item -is [array]) { throw "Chunk $chunkIndex : Invalid endpoint timeline event row." }
                                         if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                         if (-not $isFirstEvent) { $streamWriter.Write(',') }
                                         $streamWriter.Write(($item | ConvertTo-Json -Depth 20 -Compress))

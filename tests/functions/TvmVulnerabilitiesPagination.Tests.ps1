@@ -120,6 +120,45 @@
         } | Should -Throw -ExpectedMessage '*Invalid total count*page 1*'
     }
 
+    It 'validates received rows outside the Top prefix (<Problem>)' -ForEach @(
+        @{ Problem = 'null row'; Extra = $null; Message = '*page 2*valid ID*' }
+        @{ Problem = 'duplicate ID'; Extra = [pscustomobject]@{ id = 'second' }; Message = '*repeated a vulnerability ID*page 2*' }
+    ) {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -match 'pageIndex=1&') {
+                return [pscustomobject]@{ numOfResults = 4; results = @([pscustomobject]@{ id = 'first' }, [pscustomobject]@{ id = 'second' }) }
+            }
+            [pscustomobject]@{ numOfResults = 4; results = @([pscustomobject]@{ id = 'third' }, $Extra) }
+        }
+
+        { Get-XdrVulnerabilityManagementVulnerabilities -Top 3 -PageSize 2 } | Should -Throw -ExpectedMessage $Message
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'returns a bounded result when the total exceeds Int32' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = 3000000000L; results = @([pscustomobject]@{ id = 'first' }) }
+        }
+
+        (Get-XdrVulnerabilityManagementVulnerabilities -Top 1).id | Should -BeExactly 'first'
+    }
+
+    It 'invalidates the complete cache after a successful forced <Mode> read' -ForEach @(
+        @{ Mode = 'CountOnly'; Options = @{ CountOnly = $true } }
+        @{ Mode = 'Top'; Options = @{ Top = 1 } }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 'fresh' }) }
+        }
+
+        $null = Get-XdrVulnerabilityManagementVulnerabilities -Force @Options
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $CacheKey -eq 'XdrVulnerabilityManagementVulnerabilities_Verified_Filtered'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'keeps the previous verified result when Force fails' {
         Mock Get-XdrCache -ModuleName XDRInternals {
             [pscustomobject]@{

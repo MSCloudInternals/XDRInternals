@@ -7,8 +7,28 @@
         }
     }
 
+    It 'rejects multiple pipeline inputs before authenticating or touching the export' {
+        $file = Join-Path $TestDrive 'original.json'
+        Set-Content -LiteralPath $file -Value 'existing export'
+
+        { ('a' * 40), ('b' * 40) | Get-XdrEndpointDeviceTimeline -ExportPath $file } |
+            Should -Throw -ExpectedMessage '*accepts one device*'
+
+        (Get-Content -LiteralPath $file -Raw).Trim() | Should -BeExactly 'existing export'
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a DNS prefix without an exact match' {
+        Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
+            [pscustomobject]@{ machines = @([pscustomobject]@{ ComputerDnsName = 'host10'; SenseMachineId = 'a' * 40 }) }
+        }
+
+        { Get-XdrEndpointDeviceTimeline -MachineDnsName 'host1' } |
+            Should -Throw -ExpectedMessage '*one exact DNS match*Found 0*'
+    }
+
     It '<Cmdlet> handles <Scenario>' -ForEach @(
-        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered") {
+        foreach ($scenario in "null", "429", "empty", "nullItem", "arrayItem", "singleEmptyArray", "falseItem", "zeroItem", "emptyStringItem", "partial", "recovered", "late429", "repeat", "exportAll", "exportFiltered", "pipelineFiltered", "singlePipedExport", "exactDnsName", "largerPageReplay", "cursorRecovery", "cursorRecoveryIncomplete", "cursorRecoveryMissingOriginal") {
             @{ Cmdlet = "Get-XdrEndpointDeviceTimeline"; Scenario = $scenario }
         }
     ) {
@@ -18,8 +38,16 @@
         $call = '$response = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $webSession -Headers $headerInfo -ErrorAction Stop'
         $definition.Contains($call) | Should -BeTrue
         $replacement = switch ($Scenario) {
-            { $_ -in 'exportAll','exportFiltered','pipelineFiltered' } {
+            { $_ -in 'exportAll','exportFiltered','pipelineFiltered','singlePipedExport','exactDnsName' } {
                 '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{Type="Second"; GetType="portal field"; Time="2026-01-01T12:00:00.0000000+02:00"; Value=[decimal]::Parse("0.1234567890123456789",[cultureinfo]::InvariantCulture)});Prev=$null}'
+            }
+            'largerPageReplay' {
+                'if ($Uri -match "pageSize=12(?:&|$)") { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/lossy-page"} } elseif ($Uri -match "pageSize=1000(?:&|$)") { $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"},[pscustomobject]@{ActionType="Second"});Prev=$null} } else { throw "Unexpected paging request" }'
+            }
+            { $_ -in 'cursorRecovery','cursorRecoveryIncomplete','cursorRecoveryMissingOriginal' } {
+                $repairContinuation = if ($Scenario -eq 'cursorRecoveryIncomplete') { '"/another-page"' } else { '$null' }
+                $repairRows = if ($Scenario -eq 'cursorRecoveryMissingOriginal') { '@($missing,$older)' } else { '@($missing,$first,$older)' }
+                '$first = [pscustomobject]@{ActionType="First";ActionTimeIsoString="2026-01-01T00:00:10.800Z";ReportId=1}; $older = [pscustomobject]@{ActionType="Older";ActionTimeIsoString="2026-01-01T00:00:09Z";ReportId=2}; $missing = [pscustomobject]@{ActionType="Missing";ActionTimeIsoString="2026-01-01T00:00:10.950Z";ReportId=3}; if ($Uri -like "*/fixture-next*") { $response = [pscustomobject]@{Items=@($older);Prev=$null} } elseif ($Uri -like "*fromDate=2025-12-31*") { $response = [pscustomobject]@{Items=' + $repairRows + ';Prev=' + $repairContinuation + '} } else { $response = [pscustomobject]@{Items=@($first);Prev="/fixture-next?toDate=2026-01-01T00%3A00%3A11Z&ReportIdForScrolling=1"} }'
             }
             'null'    { '$response = $null' }
             'recovered' { 'if ($attempt -eq 1) { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
@@ -46,7 +74,7 @@
             MaxRetries = if ($Scenario -in 'recovered','late429') { 2 } else { 1 }
             ErrorAction = 'Stop'
         }
-        if ($Scenario -in 'exportAll','exportFiltered','late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem') {
+        if ($Scenario -in 'exportAll','exportFiltered','singlePipedExport','exactDnsName','late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem','cursorRecoveryIncomplete','cursorRecoveryMissingOriginal') {
             $arguments.OutputPath = Resolve-Path -LiteralPath $TestDrive -Relative
             $arguments.ExportPath = Join-Path $TestDrive 'worker-export.json'
             if ($Scenario -ne 'exportAll') {
@@ -60,17 +88,32 @@
             $arguments.EventType = 'Sec*'
             $arguments.KeepTempFiles = $true
         }
-        $arguments.DeviceId = 'a' * 40
+        if ($Scenario -eq 'largerPageReplay') { $arguments.PageSize = 12 }
+        if ($Scenario -eq 'exactDnsName') {
+            Mock Get-XdrEndpointDevice -ModuleName XDRInternals {
+                [pscustomobject]@{ machines = @(
+                    [pscustomobject]@{ ComputerDnsName = 'host10'; SenseMachineId = 'b' * 40 }
+                    [pscustomobject]@{ ComputerDnsName = 'HOST1'; SenseMachineId = 'a' * 40 }
+                ) }
+            }
+            $arguments.MachineDnsName = 'host1'
+            $candidate = $candidate.Replace('if ($response.Items.Count -gt 0) {', 'if ($Uri -notlike (("*" + ("a" * 40) + "*"))) { throw "wrong endpoint" }; if ($response.Items.Count -gt 0) {')
+        } elseif ($Scenario -ne 'singlePipedExport') {
+            $arguments.DeviceId = 'a' * 40
+        }
         try {
             InModuleScope XDRInternals -Parameters @{ Name = $Cmdlet; Source = $candidate } {
                 param($Name,$Source)
                 Set-Item "Function:script:$Name" ([scriptblock]::Create($Source))
             }
             $invoke = { & (Get-Module XDRInternals) { param($name,$parameters) & $name @parameters } $Cmdlet $arguments 6>$null }
-            if ($Scenario -in 'exportAll','exportFiltered') {
+            if ($Scenario -eq 'singlePipedExport') {
+                $invoke = { & (Get-Module XDRInternals) { param($name,$parameters) ('a' * 40) | & $name @parameters } $Cmdlet $arguments 6>$null }
+            }
+            if ($Scenario -in 'exportAll','exportFiltered','singlePipedExport','exactDnsName') {
                 $summary = & $invoke
                 $rows = @(Get-Content -LiteralPath $arguments.ExportPath -Raw | ConvertFrom-Json | ForEach-Object { $_ })
-                $expected = if ($Scenario -eq 'exportAll') { @('First','Second') } else { @('Second') }
+                $expected = if ($Scenario -eq 'exportFiltered') { @('Second') } else { @('First','Second') }
                 $summary.TotalEvents | Should -Be @($expected).Count
                 $summary.TotalChunks | Should -Be 1
                 @($rows | ForEach-Object { if ($_.ActionType) { $_.ActionType } else { $_.Type } }) | Should -Be @($expected)
@@ -78,6 +121,10 @@
                 $raw | Should -Match ([regex]::Escape('2026-01-01T12:00:00.0000000+02:00'))
                 $raw | Should -Match ([regex]::Escape('0.1234567890123456789'))
                 $rows[-1].GetType | Should -BeExactly 'portal field'
+            } elseif ($Scenario -eq 'cursorRecovery') {
+                (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Older,Missing'
+            } elseif ($Scenario -eq 'largerPageReplay') {
+                (@(& $invoke).ActionType -join ',') | Should -BeExactly 'First,Second'
             } elseif ($Scenario -eq 'pipelineFiltered') {
                 $rows = @(& $invoke)
                 $rows | Should -HaveCount 1
@@ -87,7 +134,7 @@
                 $rawChunk = Get-Content -LiteralPath $tempChunks[0].FullName -Raw | ConvertFrom-Json
                 $rawChunk.EventCount | Should -Be 2
                 @($rawChunk.Events).Count | Should -Be 2
-            } elseif ($Scenario -in 'late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem') {
+            } elseif ($Scenario -in 'late429','repeat','nullItem','arrayItem','singleEmptyArray','falseItem','zeroItem','emptyStringItem','cursorRecoveryIncomplete','cursorRecoveryMissingOriginal') {
                 $invoke | Should -Throw -ExpectedMessage '*timeline*'
                 (Get-Content -LiteralPath $arguments.ExportPath -Raw) | Should -Match '^existing destination'
             } elseif ($Scenario -in 'empty','recovered') { @(& $invoke) | Should -HaveCount 0 }

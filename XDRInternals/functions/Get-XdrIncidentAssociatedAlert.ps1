@@ -80,7 +80,7 @@
             }
         }
 
-        $cacheKey = "XdrIncidentAssociatedAlert_Complete_$IncidentId"
+        $cacheKey = "XdrIncidentAssociatedAlert_Verified_$IncidentId"
         $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
 
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date) -and
@@ -130,6 +130,10 @@
 
             if ($null -in $result.items) {
                 throw "An associated alert row was missing for incident $IncidentId on page $currentPageIndex."
+            }
+
+            if ($result.items.Count -eq 0 -and ($currentPageIndex -gt 1 -or $reportedPages -gt 1)) {
+                throw "Associated alerts pagination returned an unexpected empty page for incident $IncidentId on page $currentPageIndex."
             }
 
             # A decrease could stop the read before reaching pages the service already advertised.

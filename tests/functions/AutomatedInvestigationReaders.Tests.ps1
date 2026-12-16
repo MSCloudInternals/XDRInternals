@@ -1,4 +1,4 @@
-Describe 'Automated investigation readers' -Tag 'Functions', 'Endpoint' {
+﻿Describe 'Automated investigation readers' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         InModuleScope XDRInternals {

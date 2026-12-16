@@ -89,6 +89,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrConfigurationPreviewFeatures                             | Retrieves the configuration for Defender XDR Preview features. |
 | Get-XdrConfigurationServiceAccountClassification                | Retrieves service account classification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationUnifiedRBACWorkload                         | Retrieves Unified RBAC workload configuration from Microsoft Defender XDR. |
+| Get-XdrConnectionStatus                                         | Reports local Defender portal connection and browser profile status. |
 | Get-XdrDatalakeDatabase                                         | Retrieves databases from Microsoft Defender XDR datalake. |
 | Get-XdrDatalakeTableSchema                                      | Retrieves database entities schema from Microsoft Defender XDR datalake. |
 | Get-XdrEndpointAdvancedFeatures                                 | Retrieves comprehensive advanced features configuration for Microsoft Defender for Endpoint. |

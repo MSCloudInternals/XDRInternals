@@ -103,6 +103,7 @@
         "Get-XdrConfigurationPreviewFeatures",
         "Get-XdrConfigurationServiceAccountClassification",
         "Get-XdrConfigurationUnifiedRBACWorkload",
+        "Get-XdrConnectionStatus",
         "Get-XdrDatalakeDatabase",
         "Get-XdrDatalakeTableSchema",
         "Get-XdrEndpointAdvancedFeatures",

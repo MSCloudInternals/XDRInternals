@@ -111,6 +111,11 @@
         $sccAuthCookieValue = if ($browserAuth -is [string]) { $null } else { $browserAuth.SccAuthCookieValue }
         $xsrfToken = if ($browserAuth -is [string]) { $null } else { $browserAuth.XsrfToken }
 
-        return Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuthCookieValue -SccAuthCookieValue $sccAuthCookieValue -XsrfToken $xsrfToken -TenantId $TenantId -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in'
+        $retainedProfilePath = if ($browserAuth.RetainedProfilePath) {
+            Convert-Path -LiteralPath $browserAuth.RetainedProfilePath -ErrorAction SilentlyContinue
+        }
+        $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuthCookieValue -SccAuthCookieValue $sccAuthCookieValue -XsrfToken $xsrfToken -TenantId $TenantId -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in' -ErrorAction Stop
+        $script:XdrRetainedBrowserProfilePath = $retainedProfilePath
+        return $result
     }
 }

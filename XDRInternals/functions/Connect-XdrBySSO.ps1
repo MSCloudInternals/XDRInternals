@@ -97,6 +97,11 @@
             $null
         }
 
-        return Connect-XdrAuthArtifactSet -EstsAuthCookieValue $ssoAuth.EstsAuthCookieValue -SccAuthCookieValue $ssoAuth.SccAuthCookieValue -XsrfToken $ssoAuth.XsrfToken -TenantId $resolvedTenantId -ConnectionPreference PreferPortal -FailureLabel 'SSO authentication'
+        $retainedProfilePath = if ($ssoAuth.ProfilePath) {
+            Convert-Path -LiteralPath $ssoAuth.ProfilePath -ErrorAction SilentlyContinue
+        }
+        $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue $ssoAuth.EstsAuthCookieValue -SccAuthCookieValue $ssoAuth.SccAuthCookieValue -XsrfToken $ssoAuth.XsrfToken -TenantId $resolvedTenantId -ConnectionPreference PreferPortal -FailureLabel 'SSO authentication' -ErrorAction Stop
+        $script:XdrRetainedBrowserProfilePath = $retainedProfilePath
+        return $result
     }
 }

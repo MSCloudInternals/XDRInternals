@@ -185,6 +185,9 @@
 
     $script:session = $candidateSession
     $script:headers = $candidateHeaders
+    if (-not $PSBoundParameters.ContainsKey('ResetWebSession')) {
+        $script:XdrRetainedBrowserProfilePath = $null
+    }
     Write-Verbose "Caching TenantId with 1 day TTL"
     Set-XdrCache -CacheKey "XdrTenantId" -Value $TenantId -TTLMinutes 1440
 

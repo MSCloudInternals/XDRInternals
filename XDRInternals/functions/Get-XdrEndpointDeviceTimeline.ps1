@@ -41,7 +41,7 @@
         Force using the API cache when retrieving timeline data.
 
     .PARAMETER PageSize
-        The number of events to return per page. Defaults to 1000 for optimal performance.
+        The number of events to request per page. Defaults to 1000. Defender timeline continuations with rounded timestamps trigger a separate boundary check.
 
     .PARAMETER IncludeSentinelEvents
         Include Sentinel events in the timeline results.
@@ -88,10 +88,10 @@
 
     .PARAMETER AllowPartial
         Returns completed chunks when one or more chunks fail or the request times out.
-        By default, the cmdlet fails rather than returning incomplete timeline data.
+        By default, the cmdlet fails rather than returning incomplete timeline data. This includes a paginated boundary that cannot be verified.
 
     .PARAMETER ExportPath
-        Optional. Export results directly to a JSON file at the specified path.
+        Optional. Export one device timeline to a JSON file. Specify a separate path for each device when exporting multiple devices.
 
     .EXAMPLE
         Get-XdrEndpointDeviceTimeline -DeviceId "2bec169acc9def3ebd0bf8cdcbd9d16eb37e50e2"
@@ -219,13 +219,30 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $deferPipelineExport = $MyInvocation.ExpectingInput -and $PSBoundParameters.ContainsKey('ExportPath')
+        $exportParameters = $null
+        $exportConnection = $null
+        if (-not $deferPipelineExport) {
+            Update-XdrConnectionSettings
+        }
 
         # Module-level base URL for consistency
         $script:XdrBaseUrl = "https://security.microsoft.com"
     }
 
     process {
+        if ($deferPipelineExport) {
+            if ($null -ne $exportParameters) {
+                throw 'ExportPath accepts one device per invocation. Use a separate export path for each device.'
+            }
+            $exportConnection = Get-XdrPortalConnectionSnapshot
+            $exportParameters = @{}
+            foreach ($parameter in $PSBoundParameters.GetEnumerator()) {
+                $exportParameters[$parameter.Key] = $parameter.Value
+            }
+            return
+        }
+
         if ($PSBoundParameters.ContainsKey('LastNDays')) {
             $ToDate = Get-Date
             $FromDate = $ToDate.AddDays(-$LastNDays)
@@ -249,13 +266,39 @@
             # not lookup by MachineId, so we skip device lookup when using -DeviceId
         } else {
             Write-Verbose "Looking up device by DNS name: $MachineDnsName"
-            $deviceLookup = Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName
-            if (-not $deviceLookup) {
-                throw "Could not find device with DNS name '$MachineDnsName'. Please verify the device exists and you have access."
+            $matchingDevices = [Collections.Generic.List[object]]::new()
+            $devicePageSize = 25
+            $devicePageLimit = 1000
+            $seenDevicePages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            for ($devicePageIndex = 1; $devicePageIndex -le $devicePageLimit; $devicePageIndex++) {
+                $devicePage = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageIndex $devicePageIndex -PageSize $devicePageSize -ErrorAction Stop | ForEach-Object {
+                    if ($_.PSObject.Properties['machines']) { $_.machines } else { $_ }
+                })
+                if ($devicePage.Count -ge $devicePageSize) {
+                    $pageKey = ($devicePage | ForEach-Object {
+                        "$($_.SenseMachineId)|$($_.MachineId)|$($_.ComputerDnsName)"
+                    } | Sort-Object -CaseSensitive) -join [Environment]::NewLine
+                    if (-not $seenDevicePages.Add($pageKey)) {
+                        throw "DNS lookup for '$MachineDnsName' received a repeated device page. Specify DeviceId to select the device directly."
+                    }
+                }
+                foreach ($device in $devicePage) {
+                    if ([string]::Equals($device.ComputerDnsName, $MachineDnsName, [StringComparison]::OrdinalIgnoreCase)) {
+                        $matchingDevices.Add($device)
+                    }
+                }
+                if ($matchingDevices.Count -gt 1 -or $devicePage.Count -lt $devicePageSize) { break }
+                if ($devicePageIndex -eq $devicePageLimit) {
+                    throw "DNS lookup for '$MachineDnsName' reached the device page limit. Specify DeviceId to select the device directly."
+                }
             }
-            $deviceIdentifier = $deviceLookup | Select-Object -First 1 -ExpandProperty MachineId
-            if (-not $deviceIdentifier) {
-                throw "Device lookup for '$MachineDnsName' returned results but MachineId was empty."
+            if ($matchingDevices.Count -ne 1) {
+                throw "Expected one exact DNS match for '$MachineDnsName'. Found $($matchingDevices.Count). Specify DeviceId to select the device directly."
+            }
+            $deviceLookup = $matchingDevices[0]
+            $deviceIdentifier = if ($deviceLookup.SenseMachineId) { $deviceLookup.SenseMachineId } else { $deviceLookup.MachineId }
+            if ($deviceIdentifier -isnot [string] -or $deviceIdentifier -notmatch '^[0-9a-fA-F]{40}$') {
+                throw "Device lookup for '$MachineDnsName' returned an invalid device ID."
             }
             Write-Verbose "Resolved '$MachineDnsName' to device ID: $deviceIdentifier"
         }
@@ -301,7 +344,195 @@
             }
             return $false
         }
+        $readTimelinePage = {
+            param($Uri, $webSession, $headerInfo, $maxRetries, $baseDelay, $chunkIndex)
+
+            $attempt = 0
+            do {
+                try {
+                    $attempt++
+                    $response = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $webSession -Headers $headerInfo -ErrorAction Stop
+                    break
+                } catch {
+                    if ($attempt -ge $maxRetries) { throw }
+                    $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+                    $delay = if ($statusCode -in 429, 403) {
+                        [Math]::Min($baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10), 300)
+                    } else {
+                        Get-Random -Minimum 5 -Maximum 15
+                    }
+                    Start-Sleep -Seconds $delay
+                }
+            } while ($attempt -lt $maxRetries)
+
+            if ($null -eq $response -or $response -is [array] -or $response.Items -isnot [array] -or $null -in $response.Items) {
+                throw "Chunk $chunkIndex : Invalid endpoint timeline page."
+            }
+            if ($null -ne $response.Prev -and $response.Prev -isnot [string]) {
+                throw "Chunk $chunkIndex : Invalid endpoint timeline continuation."
+            }
+            if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
+                throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
+            }
+            foreach ($item in $response.Items) {
+                if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
+                    throw "Chunk $chunkIndex : Invalid endpoint timeline event row."
+                }
+            }
+            return $response
+        }
+        $getTimelineEventTime = {
+            param($Item)
+            if ($Item.ActionTimeIsoString -is [datetime] -or $Item.ActionTimeIsoString -is [datetimeoffset]) {
+                return ([datetimeoffset]$Item.ActionTimeIsoString).ToUniversalTime()
+            }
+            [datetimeoffset]$time = [datetimeoffset]::MinValue
+            if (-not [datetimeoffset]::TryParse([string]$Item.ActionTimeIsoString, [cultureinfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) {
+                throw 'The endpoint timeline event is missing a valid paging timestamp.'
+            }
+            return $time.ToUniversalTime()
+        }
+        $getTimelineEventIdentity = {
+            param($Item, [datetimeoffset]$Time)
+            if ([string]::IsNullOrWhiteSpace([string]$Item.ReportId)) {
+                throw 'The endpoint timeline event is missing a report ID used for boundary recovery.'
+            }
+            return "$($Time.UtcDateTime.Ticks)|$($Item.ReportId)|$($Item.SourceProvider)|$($Item.ActionType)"
+        }
+        $getTimelinePayloadDigest = {
+            param($Item)
+            $json = ConvertTo-Json -InputObject $Item -Depth 100 -Compress -WarningAction Stop
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try {
+                return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))
+            } finally {
+                $hash.Dispose()
+            }
+        }
+        $trackTimelineBoundary = {
+            param($Response, $State, $GetTime, $GetIdentity, $GetDigest, $ChunkIndex)
+            if ($response.Prev) { $State.Paging = $true }
+            if (-not $State.Paging) { return }
+            if ($response.Prev -match "(?:[?&])ReportIdForScrolling=") {
+                $match = [regex]::Match($response.Prev, "(?i)(?:[?&])toDate=([^&#]+)")
+                [datetimeoffset]$cutoff = [datetimeoffset]::MinValue
+                if (-not $match.Success -or -not [datetimeoffset]::TryParse([uri]::UnescapeDataString($match.Groups[1].Value),
+                        [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$cutoff)) {
+                    throw "Chunk $chunkIndex : Invalid endpoint timeline continuation timestamp."
+                }
+                $null = $State.Cutoffs.Add($cutoff.ToUniversalTime())
+            }
+            foreach ($row in $response.Items) {
+                try {
+                    $key = & $GetIdentity $row (& $GetTime $row)
+                    $digest = & $GetDigest $row
+                } catch {
+                    $State.UnverifiedEvent = $true
+                    continue
+                }
+                if (-not $State.Native.ContainsKey($key)) {
+                    $State.Native.Add($key, [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal))
+                }
+                [int]$count = 0
+                $null = $State.Native[$key].TryGetValue($digest, [ref]$count)
+                $State.Native[$key][$digest] = $count + 1
+            }
+            if ($State.Cutoffs.Count -and $State.UnverifiedEvent) {
+                throw "Chunk $ChunkIndex : A paginated endpoint timeline event could not be identified for boundary recovery."
+            }
+        }
+        $recoverTimelineBoundaries = {
+            param($State, $InitialUri, $ReadPage, $GetTime, $GetIdentity, $GetDigest, $Session, $Headers,
+                $MaxRetries, $BaseDelay, $ChunkIndex, [datetimeoffset]$ChunkFrom, [datetimeoffset]$ChunkTo,
+                [datetimeoffset]$RequestFrom, [datetimeoffset]$RequestTo)
+
+            $published = [Collections.Generic.Dictionary[string, object]]::new($State.Native, [StringComparer]::Ordinal)
+            foreach ($cutoff in $State.Cutoffs | Sort-Object -Descending) {
+                # A one-second request also omitted records near the rounded cutoff.
+                # An overlapping two-minute request recovered them in the same tenant.
+                if ($cutoff -lt $ChunkFrom.AddSeconds(-1) -or $cutoff -gt $ChunkTo.AddSeconds(1)) {
+                    throw "Chunk $ChunkIndex : Defender returned a boundary outside the chunk's date range."
+                }
+                $windowFrom = $cutoff.AddMinutes(-1)
+                if ($windowFrom -lt $RequestFrom) { $windowFrom = $RequestFrom }
+                $windowTo = $cutoff.AddMinutes(1)
+                if ($windowTo -gt $RequestTo) { $windowTo = $RequestTo }
+                $from = [uri]::EscapeDataString($windowFrom.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+                $to = [uri]::EscapeDataString($windowTo.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+                $boundaryUri = $InitialUri -replace '([?&]fromDate=)[^&]+', ('${1}' + $from) -replace
+                    '([?&]toDate=)[^&]+', ('${1}' + $to) -replace '([?&]pageSize=)[0-9]+', '${1}1000'
+                $replay = & $ReadPage $boundaryUri $Session $Headers $MaxRetries $BaseDelay $ChunkIndex
+                if (-not [string]::IsNullOrWhiteSpace($replay.Prev)) {
+                    throw "Chunk $ChunkIndex : Defender paginated the boundary recovery window. Its completeness could not be verified."
+                }
+                $earliest = $cutoff.AddSeconds(-1)
+                if ($earliest -lt $ChunkFrom) { $earliest = $ChunkFrom }
+                $latest = $cutoff.AddSeconds(1)
+                if ($latest -gt $ChunkTo) { $latest = $ChunkTo }
+                $windowRows = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                foreach ($row in $replay.Items) {
+                    $time = & $GetTime $row
+                    if ($time -lt $earliest -or $time -ge $latest) { continue }
+                    $key = & $GetIdentity $row $time
+                    if (-not $windowRows.ContainsKey($key)) { $windowRows.Add($key, [Collections.Generic.List[object]]::new()) }
+                    $windowRows[$key].Add($row)
+                }
+                foreach ($key in $State.Native.Keys) {
+                    $ticks = [long]$key.Substring(0, $key.IndexOf('|'))
+                    if ($ticks -lt $earliest.UtcDateTime.Ticks -or $ticks -ge $latest.UtcDateTime.Ticks) { continue }
+                    $observedCount = 0
+                    foreach ($count in $State.Native[$key].Values) { $observedCount += $count }
+                    if (-not $windowRows.ContainsKey($key) -or $windowRows[$key].Count -lt $observedCount) {
+                        throw "Chunk $ChunkIndex : Defender boundary recovery did not return events seen in the original pages."
+                    }
+                }
+                foreach ($key in $windowRows.Keys) {
+                    $remaining = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+                    $publishedCount = 0
+                    if ($published.ContainsKey($key)) {
+                        foreach ($pair in $published[$key].GetEnumerator()) {
+                            $remaining.Add($pair.Key, $pair.Value)
+                            $publishedCount += $pair.Value
+                        }
+                    }
+                    $rows = $windowRows[$key]
+                    if ($rows.Count -le $publishedCount) { continue }
+                    $unmatched = [Collections.Generic.List[object]]::new()
+                    foreach ($row in $rows) {
+                        $digest = & $GetDigest $row
+                        if ($remaining.ContainsKey($digest) -and $remaining[$digest] -gt 0) {
+                            $remaining[$digest]--
+                        } else {
+                            $unmatched.Add([pscustomobject]@{ Row = $row; Digest = $digest })
+                        }
+                    }
+                    if ($unmatched.Count -ne ($rows.Count - $publishedCount)) {
+                        throw "Chunk $ChunkIndex : Defender returned ambiguous payloads for a shared timeline event identity."
+                    }
+                    if (-not $published.ContainsKey($key)) {
+                        $published.Add($key, [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal))
+                    } elseif ([object]::ReferenceEquals($published[$key], $State.Native[$key])) {
+                        $published[$key] = [Collections.Generic.Dictionary[string, int]]::new($published[$key], [StringComparer]::Ordinal)
+                    }
+                    foreach ($recoveredEvent in $unmatched) {
+                        [int]$count = 0
+                        $null = $published[$key].TryGetValue($recoveredEvent.Digest, [ref]$count)
+                        $published[$key][$recoveredEvent.Digest] = $count + 1
+                        $recoveredEvent.Row
+                    }
+                }
+            }
+        }
         $baseQueryParams = @{
+            TimelineFrom = $FromDate
+            TimelineTo = $ToDate
+            ReadTimelinePage = $readTimelinePage.ToString()
+            GetTimelineEventTime = $getTimelineEventTime.ToString()
+            GetTimelineEventIdentity = $getTimelineEventIdentity.ToString()
+            GetTimelinePayloadDigest = $getTimelinePayloadDigest.ToString()
+            TrackTimelineBoundary = $trackTimelineBoundary.ToString()
+            RecoverTimelineBoundaries = $recoverTimelineBoundaries.ToString()
             ExportEventType = $EventType
             ExportMatcher = if ($PSBoundParameters.ContainsKey('ExportPath') -and $PSBoundParameters.ContainsKey('EventType')) {
                 $matchesEventType.ToString()
@@ -465,6 +696,19 @@
 
                         $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
                         $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        $initialUri = $Uri
+                        $readPage = [scriptblock]::Create($baseParams.ReadTimelinePage)
+                        $getTime = [scriptblock]::Create($baseParams.GetTimelineEventTime)
+                        $getIdentity = [scriptblock]::Create($baseParams.GetTimelineEventIdentity)
+                        $getDigest = [scriptblock]::Create($baseParams.GetTimelinePayloadDigest)
+                        $trackBoundary = [scriptblock]::Create($baseParams.TrackTimelineBoundary)
+                        $recoverBoundaries = [scriptblock]::Create($baseParams.RecoverTimelineBoundaries)
+                        $boundaryState = @{
+                            Cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
+                            Native = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                            Paging = $false
+                            UnverifiedEvent = $false
+                        }
                         $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                         $maxRetries = $baseParams.MaxRetries
                         $baseDelay = $baseParams.RetryDelaySeconds
@@ -478,6 +722,7 @@
                             $chunkStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
                             $pagesRetrieved = 0
                             $eventCount = 0
+                            $recoveredEventCount = 0
 
                             # Use StreamWriter to write events directly to file - avoids memory accumulation
                             $streamWriter = [System.IO.StreamWriter]::new($filePath, $false, [System.Text.Encoding]::UTF8)
@@ -485,44 +730,14 @@
                             $isFirstEvent = $true
 
                             do {
-                                $attempt = 0
-                                $success = $false
+                                $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
+                                $pagesRetrieved++
 
-                                while (-not $success -and $attempt -lt $maxRetries) {
-                                    try {
-                                        $attempt++
-                                        $response = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $webSession -Headers $headerInfo -ErrorAction Stop
-                                        $success = $true
-                                        $pagesRetrieved++
-                                    } catch {
-                                        $statusCode = $null
-                                        if ($_.Exception.Response) {
-                                            $statusCode = [int]$_.Exception.Response.StatusCode
-                                        }
-
-                                        if ($attempt -ge $maxRetries) { throw }
-                                        if ($statusCode -eq 429 -or $statusCode -eq 403) {
-                                            # Rate limited - use exponential backoff
-                                            $delay = $baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10)
-                                            $delay = [Math]::Min($delay, 300) # Cap at 5 minutes
-                                            Start-Sleep -Seconds $delay
-                                        } else {
-                                            $delay = Get-Random -Minimum 5 -Maximum 15
-                                            Start-Sleep -Seconds $delay
-                                        }
-                                    }
-                                }
-
-                                if ($null -eq $response -or $response.Items -isnot [array]) {
-                                    throw "Chunk $chunkIndex : Invalid endpoint timeline page."
-                                }
-                                if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
-                                    throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
-                                }
+                                & $trackBoundary $response $boundaryState $getTime $getIdentity $getDigest $chunkIndex
                                 # Stream events directly to file instead of accumulating in memory
                                 $nextUri = $null
                                 if ($response) {
-                                    if ($response.Items) {
+                                    if ($response.Items.Count -gt 0) {
                                         foreach ($item in $response.Items) {
                                             if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                             if (-not $isFirstEvent) { $streamWriter.Write(',') }
@@ -551,6 +766,19 @@
                                 }
                             } while ($true)
 
+                            if ($boundaryState.Cutoffs.Count -gt 0) {
+                                $boundaryArguments = @($boundaryState, $initialUri, $readPage, $getTime, $getIdentity, $getDigest, $webSession,
+                                    $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
+                                & $recoverBoundaries @boundaryArguments | ForEach-Object {
+                                    if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }
+                                    if (-not $isFirstEvent) { $streamWriter.Write(',') }
+                                    $streamWriter.Write(($_ | ConvertTo-Json -Depth 20 -Compress))
+                                    $isFirstEvent = $false
+                                    $eventCount++
+                                    $recoveredEventCount++
+                                }
+                            }
+
                             # Complete the JSON structure
                             $streamWriter.Write('],"EventCount":' + $eventCount + '}')
                             $streamWriter.Close()
@@ -572,6 +800,7 @@
                                 Success        = $true
                                 ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                                 PagesRetrieved = $pagesRetrieved
+                                RecoveredEventCount = $recoveredEventCount
                                 FileSizeKB     = $fileSizeKB
                                 FileLength     = $fileLength
                             }
@@ -731,6 +960,19 @@
 
                     $Uri = "$baseUrl/apiproxy/mtp/mdeTimelineExperience/machines/$deviceId/events/?$($queryParams -join '&')"
                     $seenPageUris = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    $initialUri = $Uri
+                    $readPage = [scriptblock]::Create($baseParams.ReadTimelinePage)
+                    $getTime = [scriptblock]::Create($baseParams.GetTimelineEventTime)
+                    $getIdentity = [scriptblock]::Create($baseParams.GetTimelineEventIdentity)
+                    $getDigest = [scriptblock]::Create($baseParams.GetTimelinePayloadDigest)
+                    $trackBoundary = [scriptblock]::Create($baseParams.TrackTimelineBoundary)
+                    $recoverBoundaries = [scriptblock]::Create($baseParams.RecoverTimelineBoundaries)
+                    $boundaryState = @{
+                        Cutoffs = [Collections.Generic.HashSet[datetimeoffset]]::new()
+                        Native = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                        Paging = $false
+                        UnverifiedEvent = $false
+                    }
                     $exportMatcher = if ($baseParams.ExportMatcher) { [scriptblock]::Create($baseParams.ExportMatcher) }
                     $maxRetries = $baseParams.MaxRetries
                     $baseDelay = $baseParams.RetryDelaySeconds
@@ -744,6 +986,7 @@
                         $chunkStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
                         $pagesRetrieved = 0
                         $eventCount = 0
+                        $recoveredEventCount = 0
 
                         # Use StreamWriter to write events directly to file - avoids memory accumulation
                         $streamWriter = [System.IO.StreamWriter]::new($filePath, $false, [System.Text.Encoding]::UTF8)
@@ -751,44 +994,14 @@
                         $isFirstEvent = $true
 
                         do {
-                            $attempt = 0
-                            $success = $false
+                            $response = & $readPage $Uri $webSession $headerInfo $maxRetries $baseDelay $chunkIndex
+                            $pagesRetrieved++
 
-                            while (-not $success -and $attempt -lt $maxRetries) {
-                                try {
-                                    $attempt++
-                                    $response = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $webSession -Headers $headerInfo -ErrorAction Stop
-                                    $success = $true
-                                    $pagesRetrieved++
-                                } catch {
-                                    $statusCode = $null
-                                    if ($_.Exception.Response) {
-                                        $statusCode = [int]$_.Exception.Response.StatusCode
-                                    }
-
-                                    if ($attempt -ge $maxRetries) { throw }
-                                    if ($statusCode -eq 429 -or $statusCode -eq 403) {
-                                        # Rate limited - use exponential backoff
-                                        $delay = $baseDelay * [Math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 10)
-                                        $delay = [Math]::Min($delay, 300) # Cap at 5 minutes
-                                        Start-Sleep -Seconds $delay
-                                    } else {
-                                        $delay = Get-Random -Minimum 5 -Maximum 15
-                                        Start-Sleep -Seconds $delay
-                                    }
-                                }
-                            }
-
-                            if ($null -eq $response -or $response.Items -isnot [array]) {
-                                throw "Chunk $chunkIndex : Invalid endpoint timeline page."
-                            }
-                            if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
-                                throw "Chunk $chunkIndex : Endpoint timeline returned a partial response."
-                            }
+                            & $trackBoundary $response $boundaryState $getTime $getIdentity $getDigest $chunkIndex
                             # Stream events directly to file instead of accumulating in memory
                             $nextUri = $null
                             if ($response) {
-                                if ($response.Items) {
+                                if ($response.Items.Count -gt 0) {
                                     foreach ($item in $response.Items) {
                                         if ($exportMatcher -and -not (& $exportMatcher $item $baseParams.ExportEventType)) { continue }
                                         if (-not $isFirstEvent) { $streamWriter.Write(',') }
@@ -817,6 +1030,19 @@
                             }
                         } while ($true)
 
+                        if ($boundaryState.Cutoffs.Count -gt 0) {
+                            $boundaryArguments = @($boundaryState, $initialUri, $readPage, $getTime, $getIdentity, $getDigest, $webSession,
+                                $headerInfo, $maxRetries, $baseDelay, $chunkIndex, $chunkFromDate, $chunkToDate, $baseParams.TimelineFrom, $baseParams.TimelineTo)
+                            & $recoverBoundaries @boundaryArguments | ForEach-Object {
+                                if ($exportMatcher -and -not (& $exportMatcher $_ $baseParams.ExportEventType)) { return }
+                                if (-not $isFirstEvent) { $streamWriter.Write(',') }
+                                $streamWriter.Write(($_ | ConvertTo-Json -Depth 20 -Compress))
+                                $isFirstEvent = $false
+                                $eventCount++
+                                $recoveredEventCount++
+                            }
+                        }
+
                         # Complete the JSON structure
                         $streamWriter.Write('],"EventCount":' + $eventCount + '}')
                         $streamWriter.Close()
@@ -838,6 +1064,7 @@
                             Success        = $true
                             ElapsedSeconds = [math]::Round($elapsedSeconds, 2)
                             PagesRetrieved = $pagesRetrieved
+                            RecoveredEventCount = $recoveredEventCount
                             FileSizeKB     = $fileSizeKB
                             FileLength     = $fileLength
                         }
@@ -1022,7 +1249,7 @@
                     $totalSizeKB += $result.FileSizeKB
                     if ($result.ElapsedSeconds -gt $maxElapsed) { $maxElapsed = $result.ElapsedSeconds }
                     $eventsPerSec = if ($result.ElapsedSeconds -gt 0) { [math]::Round($result.EventCount / $result.ElapsedSeconds, 1) } else { 0 }
-                    Write-Verbose "Chunk $($result.ChunkIndex): $dateRange | Events: $($result.EventCount) | Pages: $($result.PagesRetrieved) | Size: $($result.FileSizeKB) KB | Time: $($result.ElapsedSeconds)s | Rate: $eventsPerSec events/sec"
+                    Write-Verbose "Chunk $($result.ChunkIndex): $dateRange | Events: $($result.EventCount) | Pages: $($result.PagesRetrieved) | Recovered events: $($result.RecoveredEventCount) | Size: $($result.FileSizeKB) KB | Time: $($result.ElapsedSeconds)s | Rate: $eventsPerSec events/sec"
                 } else {
                     Write-Warning "Chunk $($result.ChunkIndex): $dateRange | FAILED after $($result.ElapsedSeconds)s - $($result.Error)"
                 }
@@ -1418,5 +1645,10 @@
     }
 
     end {
+        if ($null -ne $exportParameters) {
+            Assert-XdrPortalConnection -Connection $exportConnection
+            Get-XdrEndpointDeviceTimeline @exportParameters
+        }
     }
+
 }

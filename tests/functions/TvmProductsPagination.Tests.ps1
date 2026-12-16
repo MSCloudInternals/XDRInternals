@@ -22,6 +22,51 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'keeps verified products when count-only receives an explicit service failure' {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ success = $false; numOfResults = 2 }
+        }
+
+        { Get-XdrVulnerabilityManagementProducts -CountOnly -Force -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage '*Invalid inventory response*'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects more rows than the reported total before caching a forced Top read' {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{
+                numOfResults = 1
+                results = @([pscustomobject]@{ id = 'first' }, [pscustomobject]@{ id = 'second' })
+            }
+        }
+
+        { Get-XdrVulnerabilityManagementProducts -Top 1 -Force } | Should -Throw -ExpectedMessage '*more rows than the reported total*'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'recognizes duplicate payloads across pages when a scalar has PowerShell metadata' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -match 'pageIndex=1') {
+                $script:productScan++
+                return [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 1; count = 7 }) }
+            }
+            $value = if ($script:productScan -eq 1) {
+                Add-Member -InputObject 7 -NotePropertyName Synthetic -NotePropertyValue $true -PassThru
+            } else { 8 }
+            [pscustomobject]@{ numOfResults = 2; results = @([pscustomobject]@{ id = 1; count = $value }) }
+        }
+
+        $items = @(Get-XdrVulnerabilityManagementProducts)
+        $items[1].count | Should -Be 8
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'keeps the verified cache when a forced Top read has <Problem>' -ForEach @(
         @{ Problem = 'an inconsistent total'; Total = 1; SecondId = 'second'; Warning = '*inconsistent totals*' }
         @{ Problem = 'overlapping pages'; Total = 3; SecondId = 'first'; Warning = '*overlapped*' }

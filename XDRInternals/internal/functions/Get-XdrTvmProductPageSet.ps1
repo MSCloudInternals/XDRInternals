@@ -54,8 +54,8 @@
             }
             return ,$items
         }
-        if ($null -ne $Value) { return $Value.PSObject.BaseObject }
-        return $null
+        if ($Value -is [System.Management.Automation.PSObject]) { return $Value.PSObject.BaseObject }
+        return $Value
     }
 
     $allResults = [System.Collections.Generic.List[object]]::new()
@@ -80,11 +80,10 @@
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }
 
-        if ($null -eq $response -or $response -is [array] -or (-not $CountOnly -and $response.results -isnot [array])) {
+        if ($null -eq $response -or $response -is [array] -or
+            ($response.success -is [bool] -and -not $response.success) -or
+            (-not $CountOnly -and $response.results -isnot [array])) {
             throw "Invalid inventory response for $DisplayName (page $pageIndex)."
-        }
-        if (-not $CountOnly -and $null -in $response.results) {
-            throw "A product row was missing from the $DisplayName response on page $pageIndex."
         }
 
         $countValue = $response.numOfResults
@@ -104,13 +103,25 @@
             }
         }
 
+        if (-not $hasInconsistentTotal -and $response.results.Count -gt ($totalResults - $allResults.Count)) {
+            throw "The $DisplayName response on page $pageIndex contained more rows than the reported total allows."
+        }
+
+        # A read completed on its first page cannot have overlap between pages.
+        $compareRows = -not $productComparisonUnavailable -and
+            ($ValidateBoundedRead -or $targetCount -eq $totalResults) -and
+            ($pageIndex -gt 1 -or $response.results.Count -lt $targetCount)
+        if ($compareRows) { $pageProductCounts.Clear() }
+
         if ($response.results.Count -gt 0) {
-            $pageProductCounts.Clear()
             foreach ($item in $response.results) {
+                if ($null -eq $item) {
+                    throw "A product row was missing from the $DisplayName response on page $pageIndex."
+                }
                 if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
                     throw "A product row was invalid in the $DisplayName response on page $pageIndex."
                 }
-                if (-not $productComparisonUnavailable -and ($ValidateBoundedRead -or $targetCount -eq $totalResults)) {
+                if ($compareRows) {
                     try {
                         $comparable = ConvertTo-ComparableProductValue $item
                         $key = ConvertTo-Json -InputObject $comparable -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
@@ -128,12 +139,12 @@
                         }
                     } catch {
                         $productComparisonUnavailable = $true
+                        $compareRows = $false
                     }
                 }
                 if ($MaxResults -eq 0 -or $allResults.Count -lt $MaxResults) {
                     $allResults.Add($item)
                 }
-                if (-not $ValidateBoundedRead -and $MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
             }
         }
 

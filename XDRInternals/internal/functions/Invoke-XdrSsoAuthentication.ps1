@@ -361,9 +361,9 @@ function Invoke-XdrSsoAuthentication {
         $lastObservedTargetDescription = $null
         $lastDevToolsTimeout = $null
 
-        while (($remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -gt 0) {
+        while (($remaining = Get-XdrBrowserRemainingTime $deadlineTimestamp) -gt 0) {
             Start-Sleep -Milliseconds ([Math]::Min(2000, $remaining))
-            if ((Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -le 0) { break }
+            if ((Get-XdrBrowserRemainingTime $deadlineTimestamp) -le 0) { break }
 
             if ($browserProcess) {
                 $browserProcess.Refresh()

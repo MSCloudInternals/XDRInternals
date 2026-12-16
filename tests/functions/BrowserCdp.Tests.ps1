@@ -236,7 +236,7 @@ Describe 'Browser authentication deadline propagation' {
             $result.XsrfToken | Should -Be 'fixture-xsrf'
             $deadlines.Count | Should -Be 3
             ($deadlines | Select-Object -Unique) | Should -Be $deadlines[0]
-            (Get-XdrBrowserRemainingMilliseconds $deadlines[0]) | Should -BeGreaterThan 0
+            (Get-XdrBrowserRemainingTime $deadlines[0]) | Should -BeGreaterThan 0
             Should -Invoke Stop-XdrBrowserProcess -Exactly -Times 1 -ParameterFilter {
                 $BrowserWebSocketUrl -eq 'ws://fixture/browser'
             }
@@ -256,7 +256,7 @@ Describe 'Browser authentication deadline propagation' {
                 }
                 throw [TimeoutException]::new('Fixture timeout')
             }
-            Mock Get-XdrBrowserRemainingMilliseconds {
+            Mock Get-XdrBrowserRemainingTime {
                 if ($state.Calls -lt 2) { return 100 }
                 0
             }

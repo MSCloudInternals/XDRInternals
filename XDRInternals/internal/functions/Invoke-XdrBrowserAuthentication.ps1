@@ -570,7 +570,7 @@ function Remove-XdrBrowserProcessRedirectFiles {
     }
 }
 
-function Get-XdrBrowserRemainingMilliseconds {
+function Get-XdrBrowserRemainingTime {
     [OutputType([int])]
     [CmdletBinding()]
     param([long]$DeadlineTimestamp)
@@ -634,7 +634,7 @@ function Stop-XdrBrowserProcess {
             Write-Verbose "Graceful browser shutdown failed: $($_.Exception.Message)"
         }
 
-        $remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp
+        $remaining = Get-XdrBrowserRemainingTime $deadlineTimestamp
         if ($remaining -gt 0 -and (Wait-XdrBrowserProcessExit -Process $Process -TimeoutMilliseconds $remaining)) {
             return
         }
@@ -728,7 +728,7 @@ function Get-XdrBrowserCdpResource {
 
     $timeoutMilliseconds = 2000
     if ($DeadlineTimestamp) {
-        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp))
+        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingTime $DeadlineTimestamp))
     }
     if ($timeoutMilliseconds -le 0) {
         throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
@@ -770,11 +770,11 @@ function Get-XdrBrowserCdpVersion {
         $startupDeadline = [Math]::Min($startupDeadline, $DeadlineTimestamp)
     }
 
-    while ((Get-XdrBrowserRemainingMilliseconds $startupDeadline) -gt 0) {
+    while ((Get-XdrBrowserRemainingTime $startupDeadline) -gt 0) {
         try {
             return Get-XdrBrowserCdpResource -Port $Port -Resource version -DeadlineTimestamp $startupDeadline
         } catch {
-            $remaining = Get-XdrBrowserRemainingMilliseconds $startupDeadline
+            $remaining = Get-XdrBrowserRemainingTime $startupDeadline
             if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(500, $remaining)) }
         }
     }
@@ -907,7 +907,7 @@ function Invoke-XdrBrowserCdpCommand {
 
     $timeoutMilliseconds = 5000
     if ($DeadlineTimestamp) {
-        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp))
+        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingTime $DeadlineTimestamp))
     }
     if ($timeoutMilliseconds -le 0) {
         throw [TimeoutException]::new("Browser DevTools command '$Method' timed out.")
@@ -990,7 +990,7 @@ function Get-XdrBrowserCookieJar {
     $pollTimeout = $null
 
     foreach ($method in @('Network.getAllCookies', 'Network.getCookies', 'Storage.getCookies')) {
-        if ($DeadlineTimestamp -and (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp) -le 0) {
+        if ($DeadlineTimestamp -and (Get-XdrBrowserRemainingTime $DeadlineTimestamp) -le 0) {
             throw [TimeoutException]::new('The browser DevTools deadline expired while reading cookies.')
         }
         try {
@@ -1185,9 +1185,9 @@ function Invoke-XdrBrowserAuthentication {
         $lastObservedTargetDescription = $null
         $lastDevToolsTimeout = $null
 
-        while (($remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -gt 0) {
+        while (($remaining = Get-XdrBrowserRemainingTime $deadlineTimestamp) -gt 0) {
             Start-Sleep -Milliseconds ([Math]::Min(2000, $remaining))
-            if ((Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -le 0) { break }
+            if ((Get-XdrBrowserRemainingTime $deadlineTimestamp) -le 0) { break }
 
             if ($browserProcess) {
                 $browserProcess.Refresh()

@@ -73,9 +73,11 @@
     It 'returns no partial rows and writes no cache when a later page has <Problem>' -ForEach @(
         @{ Problem = 'a request error'; Response = $null; Message = '*Failed to retrieve*page 2*' }
         @{ Problem = 'a failure envelope'; Response = @{ success = $false; numOfResults = 3; results = @([pscustomobject]@{ id = 'third' }) }; Message = '*Invalid inventory response*page 2*' }
+        @{ Problem = 'a string failure flag'; Response = @{ success = 'false'; numOfResults = 3; results = @([pscustomobject]@{ id = 'third' }) }; Message = '*Invalid inventory response*page 2*' }
         @{ Problem = 'no results array'; Response = @{ numOfResults = 3 }; Message = '*Missing results array*page 2*' }
         @{ Problem = 'an empty page before the total'; Response = @{ numOfResults = 3; results = @() }; Message = '*Page 2 was empty*2 of 3*' }
         @{ Problem = 'a changed total'; Response = @{ numOfResults = 4; results = @([pscustomobject]@{ id = 'third' }) }; Message = '*total*changed from 3 to 4*page 2*' }
+        @{ Problem = 'a shrinking total'; Response = @{ numOfResults = 2; results = @() }; Message = '*total*changed from 3 to 2*page 2*' }
         @{ Problem = 'a missing total'; Response = @{ results = @([pscustomobject]@{ id = 'third' }) }; Message = '*Invalid total count*page 2*' }
         @{ Problem = 'a repeated ID'; Response = @{ numOfResults = 3; results = @([pscustomobject]@{ id = 'FIRST' }) }; Message = '*repeated a vulnerability ID*page 2*' }
         @{ Problem = 'a null row'; Response = @{ numOfResults = 3; results = @($null) }; Message = '*page 2*valid ID*' }
@@ -123,6 +125,7 @@
 
     It 'does not invalidate the inventory cache after a forced CountOnly response with <Problem>' -ForEach @(
         @{ Problem = 'an explicit failure'; Response = @{ success = $false; numOfResults = 0 }; Message = '*Invalid inventory response*page 1*' }
+        @{ Problem = 'an object instead of a results array'; Response = @{ numOfResults = 0; results = [pscustomobject]@{ id = 'unexpected' } }; Message = '*Invalid results array*page 1*' }
         @{ Problem = 'more rows than its total'; Response = @{ numOfResults = 0; results = @([pscustomobject]@{ id = 'unexpected' }) }; Message = '*exceeded the reported total*page 1*' }
     ) {
         Mock Clear-XdrCache {} -ModuleName XDRInternals
@@ -131,6 +134,19 @@
         { Get-XdrVulnerabilityManagementVulnerabilities -CountOnly -Force -ErrorAction Stop } | Should -Throw -ExpectedMessage $Message
         Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'accepts a forced CountOnly response with <Shape> results' -ForEach @(
+        @{ Shape = 'omitted'; Response = @{ numOfResults = 7 } }
+        @{ Shape = 'null'; Response = @{ numOfResults = 7; results = $null } }
+    ) {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]$Response }
+
+        $count = Get-XdrVulnerabilityManagementVulnerabilities -CountOnly -Force
+        $count | Should -BeOfType ([long])
+        $count | Should -Be 7
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'validates received rows outside the Top prefix (<Problem>)' -ForEach @(
@@ -206,6 +222,41 @@ Describe 'TVM vulnerability inventory cache' {
             $script:headers = $State.Headers
             $script:XdrCacheStore = $State.Cache
         }
+    }
+
+    It 'isolates older complete caches from verified filtered and catalog reads' {
+        InModuleScope XDRInternals {
+            $old = [pscustomobject]@{ numOfResults = 1; results = @([pscustomobject]@{ id = 'old' }) }
+            Set-XdrCache -CacheKey 'XdrVulnerabilityManagementVulnerabilities_Complete_Filtered' -Value $old -TTLMinutes 30
+            Set-XdrCache -CacheKey 'XdrVulnerabilityManagementVulnerabilities_Complete_All' -Value $old -TTLMinutes 30
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $id = if ($Uri -like '*orderby*') { 'filtered' } else { 'catalog' }
+            [pscustomobject]@{ numOfResults = 1; results = @([pscustomobject]@{ id = $id }) }
+        }
+
+        (Get-XdrVulnerabilityManagementVulnerabilities).id | Should -BeExactly 'filtered'
+        (Get-XdrVulnerabilityManagementVulnerabilities -AllVulnerabilities).id | Should -BeExactly 'catalog'
+        (Get-XdrVulnerabilityManagementVulnerabilities).id | Should -BeExactly 'filtered'
+        (Get-XdrVulnerabilityManagementVulnerabilities -AllVulnerabilities).id | Should -BeExactly 'catalog'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'keeps the verified inventory after a forced Top read underfills at the page cap' {
+        InModuleScope XDRInternals {
+            $verified = [pscustomobject]@{ numOfResults = 1; results = @([pscustomobject]@{ id = 'cached' }) }
+            Set-XdrCache -CacheKey 'XdrVulnerabilityManagementVulnerabilities_Verified_Filtered' -Value $verified -TTLMinutes 30
+        }
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = ([uri]$Uri).Query -replace '^\?pageIndex=(\d+).*', '$1'
+            [pscustomobject]@{ numOfResults = 1002; results = @([pscustomobject]@{ id = "fresh-$page" }) }
+        }
+
+        $rows = @(Get-XdrVulnerabilityManagementVulnerabilities -Force -Top 1001 -PageSize 1 -WarningVariable warnings)
+        $rows | Should -HaveCount 1000
+        $warnings | Should -HaveCount 1
+        (Get-XdrVulnerabilityManagementVulnerabilities).id | Should -BeExactly 'cached'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1000
     }
 
     It 'keeps complete ordered rows and first-page metadata available to Top and CountOnly' {

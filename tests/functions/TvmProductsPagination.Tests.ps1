@@ -265,9 +265,10 @@
                     if ($script:productScan -eq 2 -and -not $script:preserveProductMultiplicity) { 'replacement' }
                 }
             }
-            [pscustomobject]@{numOfResults=5;results=@($items | ForEach-Object { [pscustomobject]@{ id = $_ } })}
+            [pscustomobject]@{numOfResults=5;results=@($items | ForEach-Object { [pscustomobject]@{ id = $_; GetType = 'portal field'; nested = [pscustomobject]@{ GetType = 'nested field' } } })}
         }
         $results = @(Get-XdrVulnerabilityManagementProducts -WarningAction SilentlyContinue)
+        $results[0].GetType | Should -BeExactly 'portal field'
         if ($Preserve) {
             ($results.id -join ',') | Should -BeExactly 'first,first,second,recovered,third'
             Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1

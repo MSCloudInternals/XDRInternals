@@ -36,7 +36,7 @@
         param($Value, [int]$RemainingDepth = 100)
 
         if ($RemainingDepth -lt 0) { throw 'Product payload exceeds the comparison depth.' }
-        if ($Value -is [System.Collections.IDictionary] -or ($null -ne $Value -and $Value.GetType() -eq [System.Management.Automation.PSCustomObject])) {
+        if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
             $dictionary = $Value -is [System.Collections.IDictionary]
             [string[]]$names = if ($dictionary) { @($Value.psbase.Keys) } else { @($Value.PSObject.Properties.Name) }
             if ($null -ne $names) { [Array]::Sort($names, [StringComparer]::Ordinal) }
@@ -107,7 +107,7 @@
         if ($response.results.Count -gt 0) {
             $pageProductCounts.Clear()
             foreach ($item in $response.results) {
-                if ($item.GetType() -ne [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
+                if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
                     throw "A product row was invalid in the $DisplayName response on page $pageIndex."
                 }
                 if (-not $productComparisonUnavailable -and ($ValidateBoundedRead -or $targetCount -eq $totalResults)) {

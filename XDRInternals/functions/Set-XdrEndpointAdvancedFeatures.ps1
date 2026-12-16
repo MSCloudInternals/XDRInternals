@@ -7,9 +7,6 @@
         Sets advanced features configuration for Microsoft Defender for Endpoint.
         This function updates various advanced features across different configuration endpoints.
 
-        Note: AlwaysRemediatePUA and EnableAutomaticAttackDisruption cannot be changed through this function
-        as they are part of PotentiallyUnwantedApplications which is read-only.
-
     .PARAMETER EnableEDRInBlockMode
         Enable EDR in block mode.
 

@@ -36,7 +36,7 @@
         param($Value, [int]$RemainingDepth = 100)
 
         if ($RemainingDepth -lt 0) { throw 'Product payload exceeds the comparison depth.' }
-        if ($Value -is [System.Collections.IDictionary] -or $Value -is [pscustomobject]) {
+        if ($Value -is [System.Collections.IDictionary] -or ($null -ne $Value -and $Value.GetType() -eq [System.Management.Automation.PSCustomObject])) {
             $dictionary = $Value -is [System.Collections.IDictionary]
             [string[]]$names = if ($dictionary) { @($Value.psbase.Keys) } else { @($Value.PSObject.Properties.Name) }
             if ($null -ne $names) { [Array]::Sort($names, [StringComparer]::Ordinal) }
@@ -54,7 +54,8 @@
             }
             return ,$items
         }
-        return $Value
+        if ($null -ne $Value) { return $Value.PSObject.BaseObject }
+        return $null
     }
 
     $allResults = [System.Collections.Generic.List[object]]::new()

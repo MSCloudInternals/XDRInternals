@@ -570,6 +570,15 @@ function Remove-XdrBrowserProcessRedirectFiles {
     }
 }
 
+function Get-XdrBrowserRemainingMilliseconds {
+    [OutputType([int])]
+    [CmdletBinding()]
+    param([long]$DeadlineTimestamp)
+
+    $ticks = $DeadlineTimestamp - [Diagnostics.Stopwatch]::GetTimestamp()
+    [int][Math]::Max(0, [Math]::Ceiling($ticks * 1000.0 / [Diagnostics.Stopwatch]::Frequency))
+}
+
 function Wait-XdrBrowserProcessExit {
     [OutputType([bool])]
     [CmdletBinding()]
@@ -584,20 +593,15 @@ function Wait-XdrBrowserProcessExit {
         return [bool]$Process.WaitForExit($TimeoutMilliseconds)
     }
 
-    $deadline = (Get-Date).AddMilliseconds($TimeoutMilliseconds)
-    do {
-        Start-Sleep -Milliseconds 100
-
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $Process.HasExited -and $clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+        Start-Sleep -Milliseconds ([Math]::Clamp($TimeoutMilliseconds - $clock.ElapsedMilliseconds, 0, 100))
         if ($Process.PSObject.Methods.Name -contains 'Refresh') {
             $Process.Refresh()
         }
+    }
 
-        if ($Process.HasExited) {
-            return $true
-        }
-    } while ((Get-Date) -lt $deadline)
-
-    return $false
+    return $Process.HasExited
 }
 
 function Stop-XdrBrowserProcess {
@@ -609,6 +613,7 @@ function Stop-XdrBrowserProcess {
 
         [string]$BrowserWebSocketUrl,
 
+        [ValidateRange(0, 60000)]
         [int]$CloseTimeoutMilliseconds = 5000
     )
 
@@ -620,14 +625,17 @@ function Stop-XdrBrowserProcess {
         return
     }
 
-    if ($BrowserWebSocketUrl) {
+    if ($BrowserWebSocketUrl -and $CloseTimeoutMilliseconds -gt 0) {
+        $deadlineTimestamp = [Diagnostics.Stopwatch]::GetTimestamp() +
+            [long]($CloseTimeoutMilliseconds * ([Diagnostics.Stopwatch]::Frequency / 1000.0))
         try {
-            $null = Invoke-XdrBrowserCdpCommand -WebSocketUrl $BrowserWebSocketUrl -Method 'Browser.close'
+            $null = Invoke-XdrBrowserCdpCommand -WebSocketUrl $BrowserWebSocketUrl -Method 'Browser.close' -DeadlineTimestamp $deadlineTimestamp
         } catch {
             Write-Verbose "Graceful browser shutdown failed: $($_.Exception.Message)"
         }
 
-        if (Wait-XdrBrowserProcessExit -Process $Process -TimeoutMilliseconds $CloseTimeoutMilliseconds) {
+        $remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp
+        if ($remaining -gt 0 -and (Wait-XdrBrowserProcessExit -Process $Process -TimeoutMilliseconds $remaining)) {
             return
         }
     }
@@ -640,7 +648,12 @@ function Stop-XdrBrowserProcess {
         return
     }
 
-    Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+    try {
+        # Use the original process object instead of resolving the PID again.
+        $Process.Kill()
+    } catch {
+        Write-Verbose "Could not terminate the browser launched for authentication: $($_.Exception.Message)"
+    }
     $null = Wait-XdrBrowserProcessExit -Process $Process -TimeoutMilliseconds 1000
 }
 
@@ -700,25 +713,71 @@ function Get-XdrBrowserFreeTcpPort {
     }
 }
 
+function Get-XdrBrowserCdpResource {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [int]$Port,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('version', 'list')]
+        [string]$Resource,
+
+        [long]$DeadlineTimestamp
+    )
+
+    $timeoutMilliseconds = 2000
+    if ($DeadlineTimestamp) {
+        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp))
+    }
+    if ($timeoutMilliseconds -le 0) {
+        throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
+    }
+
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $cancellation = [Threading.CancellationTokenSource]::new($timeoutMilliseconds)
+    try {
+        # GetStringAsync includes reading the complete body in the cancellation budget.
+        $json = $client.GetStringAsync("http://127.0.0.1:$Port/json/$Resource", $cancellation.Token).GetAwaiter().GetResult()
+        ConvertFrom-Json -InputObject $json -ErrorAction Stop
+    } catch {
+        if ($cancellation.IsCancellationRequested) {
+            throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
+        }
+        throw
+    } finally {
+        $cancellation.Dispose()
+        $client.Dispose()
+    }
+}
+
 function Get-XdrBrowserCdpVersion {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [int]$Port,
 
-        [int]$TimeoutSeconds = 20
+        [int]$TimeoutSeconds = 20,
+
+        [long]$DeadlineTimestamp
     )
 
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $versionUri = "http://127.0.0.1:$Port/json/version"
+    $startupDeadline = [Diagnostics.Stopwatch]::GetTimestamp() + $TimeoutSeconds * [Diagnostics.Stopwatch]::Frequency
+    if ($DeadlineTimestamp) {
+        $startupDeadline = [Math]::Min($startupDeadline, $DeadlineTimestamp)
+    }
 
-    do {
+    while ((Get-XdrBrowserRemainingMilliseconds $startupDeadline) -gt 0) {
         try {
-            return Invoke-RestMethod -Uri $versionUri -Method Get -ErrorAction Stop
+            return Get-XdrBrowserCdpResource -Port $Port -Resource version -DeadlineTimestamp $startupDeadline
         } catch {
-            Start-Sleep -Milliseconds 500
+            $remaining = Get-XdrBrowserRemainingMilliseconds $startupDeadline
+            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(500, $remaining)) }
         }
-    } while ((Get-Date) -lt $deadline)
+    }
 
     throw "Timed out waiting for the browser DevTools endpoint on port $Port."
 }
@@ -728,11 +787,12 @@ function Get-XdrBrowserTargetList {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [int]$Port
+        [int]$Port,
+
+        [long]$DeadlineTimestamp
     )
 
-    $targetUri = "http://127.0.0.1:$Port/json/list"
-    $targets = Invoke-RestMethod -Uri $targetUri -Method Get -ErrorAction Stop
+    $targets = Get-XdrBrowserCdpResource -Port $Port -Resource list -DeadlineTimestamp $DeadlineTimestamp
     return @($targets | Where-Object { $_ })
 }
 
@@ -772,11 +832,13 @@ function Get-XdrBrowserPreferredTargetContext {
         [Parameter(Mandatory)]
         [int]$Port,
 
-        [string]$FallbackWebSocketUrl
+        [string]$FallbackWebSocketUrl,
+
+        [long]$DeadlineTimestamp
     )
 
     try {
-        $targets = @(Get-XdrBrowserTargetList -Port $Port)
+        $targets = @(Get-XdrBrowserTargetList -Port $Port -DeadlineTimestamp $DeadlineTimestamp)
     } catch {
         return [pscustomobject]@{
             Url          = $null
@@ -838,16 +900,27 @@ function Invoke-XdrBrowserCdpCommand {
         [Parameter(Mandatory)]
         [string]$Method,
 
-        [hashtable]$Params
+        [hashtable]$Params,
+
+        [long]$DeadlineTimestamp
     )
 
+    $timeoutMilliseconds = 5000
+    if ($DeadlineTimestamp) {
+        $timeoutMilliseconds = [Math]::Min($timeoutMilliseconds, (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp))
+    }
+    if ($timeoutMilliseconds -le 0) {
+        throw [TimeoutException]::new("Browser DevTools command '$Method' timed out.")
+    }
+
     $webSocket = [System.Net.WebSockets.ClientWebSocket]::new()
-    $cancellation = [System.Threading.CancellationTokenSource]::new()
+    $cancellation = [System.Threading.CancellationTokenSource]::new($timeoutMilliseconds)
+    $messageBuffer = [IO.MemoryStream]::new()
 
     try {
-        $webSocket.ConnectAsync($WebSocketUrl, $cancellation.Token).GetAwaiter().GetResult()
+        $null = $webSocket.ConnectAsync($WebSocketUrl, $cancellation.Token).GetAwaiter().GetResult()
 
-        $requestId = [System.Math]::Abs([guid]::NewGuid().GetHashCode())
+        $requestId = [Random]::Shared.Next(1, [int]::MaxValue)
         $payload = @{ id = $requestId; method = $Method }
         if ($Params) {
             $payload.params = $Params
@@ -855,7 +928,7 @@ function Invoke-XdrBrowserCdpCommand {
 
         $message = $payload | ConvertTo-Json -Compress -Depth 10
         $sendBuffer = [System.Text.Encoding]::UTF8.GetBytes($message)
-        $webSocket.SendAsync(
+        $null = $webSocket.SendAsync(
             [System.ArraySegment[byte]]::new($sendBuffer),
             [System.Net.WebSockets.WebSocketMessageType]::Text,
             $true,
@@ -865,7 +938,7 @@ function Invoke-XdrBrowserCdpCommand {
         $receiveBuffer = [byte[]]::new(65536)
 
         while ($true) {
-            $builder = [System.Text.StringBuilder]::new()
+            $messageBuffer.SetLength(0)
             do {
                 $result = $webSocket.ReceiveAsync(
                     [System.ArraySegment[byte]]::new($receiveBuffer),
@@ -876,10 +949,11 @@ function Invoke-XdrBrowserCdpCommand {
                     throw 'The browser DevTools endpoint closed the WebSocket connection unexpectedly.'
                 }
 
-                $null = $builder.Append([System.Text.Encoding]::UTF8.GetString($receiveBuffer, 0, $result.Count))
+                $messageBuffer.Write($receiveBuffer, 0, $result.Count)
             } while (-not $result.EndOfMessage)
 
-            $response = $builder.ToString() | ConvertFrom-Json -Depth 20
+            $json = [Text.Encoding]::UTF8.GetString($messageBuffer.GetBuffer(), 0, [int]$messageBuffer.Length)
+            $response = ConvertFrom-Json -InputObject $json -Depth 20 -ErrorAction Stop
             if ($response.id -ne $requestId) {
                 continue
             }
@@ -890,7 +964,13 @@ function Invoke-XdrBrowserCdpCommand {
 
             return $response.result
         }
+    } catch {
+        if ($cancellation.IsCancellationRequested) {
+            throw [TimeoutException]::new("Browser DevTools command '$Method' timed out.")
+        }
+        throw
     } finally {
+        $messageBuffer.Dispose()
         $webSocket.Dispose()
         $cancellation.Dispose()
     }
@@ -901,15 +981,23 @@ function Get-XdrBrowserCookieJar {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$WebSocketUrl
+        [string]$WebSocketUrl,
+
+        [long]$DeadlineTimestamp
     )
 
     $cookieResult = $null
+    $pollTimeout = $null
 
     foreach ($method in @('Network.getAllCookies', 'Network.getCookies', 'Storage.getCookies')) {
+        if ($DeadlineTimestamp -and (Get-XdrBrowserRemainingMilliseconds $DeadlineTimestamp) -le 0) {
+            throw [TimeoutException]::new('The browser DevTools deadline expired while reading cookies.')
+        }
         try {
-            $result = Invoke-XdrBrowserCdpCommand -WebSocketUrl $WebSocketUrl -Method $method
+            $result = Invoke-XdrBrowserCdpCommand -WebSocketUrl $WebSocketUrl -Method $method -DeadlineTimestamp $DeadlineTimestamp
         } catch {
+            if ($_.Exception -is [TimeoutException]) { $pollTimeout = $_ }
+            Write-Verbose "Could not read browser cookies with '$method': $($_.Exception.Message)"
             continue
         }
 
@@ -924,6 +1012,9 @@ function Get-XdrBrowserCookieJar {
         }
     }
 
+    if ($null -eq $cookieResult -and $pollTimeout) {
+        throw $pollTimeout
+    }
     if ($null -eq $cookieResult -or $null -eq $cookieResult.cookies) {
         return @()
     }
@@ -1082,18 +1173,21 @@ function Invoke-XdrBrowserAuthentication {
             Write-Host 'Complete the sign-in in the browser with the target account.'
         }
 
-        $browserProcess = Start-XdrBrowserProcess -BrowserPath $browser.Path -ArgumentList $arguments -SuppressBrowserOutput:(Test-XdrBrowserProcessOutputSuppression)
-        $versionInfo = Get-XdrBrowserCdpVersion -Port $debugPort -TimeoutSeconds 20
-
+        $deadlineTimestamp = [Diagnostics.Stopwatch]::GetTimestamp() + $TimeoutSeconds * [Diagnostics.Stopwatch]::Frequency
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        $browserProcess = Start-XdrBrowserProcess -BrowserPath $browser.Path -ArgumentList $arguments -SuppressBrowserOutput:(Test-XdrBrowserProcessOutputSuppression)
+        $versionInfo = Get-XdrBrowserCdpVersion -Port $debugPort -DeadlineTimestamp $deadlineTimestamp
+
         $selectedEstsCookie = $null
         $selectedSccAuth = $null
         $selectedXsrfToken = $null
         $firstEstsCookieObservedAt = $null
         $lastObservedTargetDescription = $null
+        $lastDevToolsTimeout = $null
 
-        do {
-            Start-Sleep -Seconds 2
+        while (($remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -gt 0) {
+            Start-Sleep -Milliseconds ([Math]::Min(2000, $remaining))
+            if ((Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -le 0) { break }
 
             if ($browserProcess) {
                 $browserProcess.Refresh()
@@ -1108,15 +1202,17 @@ function Invoke-XdrBrowserAuthentication {
             }
 
             try {
-                $targetContext = Get-XdrBrowserPreferredTargetContext -Port $debugPort -FallbackWebSocketUrl $versionInfo.webSocketDebuggerUrl
+                $targetContext = Get-XdrBrowserPreferredTargetContext -Port $debugPort -FallbackWebSocketUrl $versionInfo.webSocketDebuggerUrl -DeadlineTimestamp $deadlineTimestamp
                 $currentTargetDescription = Format-XdrBrowserTargetDescription -Url $targetContext.Url -Title $targetContext.Title
                 if ($currentTargetDescription -and $currentTargetDescription -ne $lastObservedTargetDescription) {
                     $lastObservedTargetDescription = $currentTargetDescription
                     Write-Verbose "Observed browser page: $currentTargetDescription"
                 }
 
-                $cookies = @(Get-XdrBrowserCookieJar -WebSocketUrl $targetContext.WebSocketUrl)
+                $cookies = @(Get-XdrBrowserCookieJar -WebSocketUrl $targetContext.WebSocketUrl -DeadlineTimestamp $deadlineTimestamp)
+                $lastDevToolsTimeout = $null
             } catch {
+                if ($_.Exception -is [TimeoutException]) { $lastDevToolsTimeout = $_.Exception.Message }
                 Write-Verbose "Cookie polling failed: $($_.Exception.Message)"
                 continue
             }
@@ -1133,12 +1229,16 @@ function Invoke-XdrBrowserAuthentication {
             if (Test-XdrBrowserAuthenticationCompletion -SccAuthCookieValue $selectedSccAuth -EstsCookie $selectedEstsCookie -FirstEstsCookieObservedAt $firstEstsCookieObservedAt -Deadline $deadline) {
                 break
             }
-        } while ((Get-Date) -lt $deadline)
+        }
 
         if (-not $selectedSccAuth -and -not $selectedEstsCookie) {
             $message = 'Browser sign-in did not produce Defender portal or ESTS authentication cookies before the timeout expired.'
             if ($lastObservedTargetDescription) {
                 $message += " Last observed browser page: $lastObservedTargetDescription"
+            }
+
+            if ($lastDevToolsTimeout) {
+                $message += " $lastDevToolsTimeout"
             }
 
             throw $message

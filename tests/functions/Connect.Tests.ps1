@@ -590,11 +590,9 @@ InModuleScope XDRInternals {
         }
 
         It 'closes the browser gracefully before forcing termination' {
-            $process = [pscustomobject]@{
-                Id        = 1234
-                HasExited = $false
-            }
-            $null = $process | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+            $process = [pscustomobject]@{ Id = 1234; HasExited = $false; KillCount = 0 }
+            $process | Add-Member ScriptMethod Refresh {}
+            $process | Add-Member ScriptMethod Kill { $this.KillCount++ }
 
             Mock Invoke-XdrBrowserCdpCommand { } -ModuleName XDRInternals
             Mock Wait-XdrBrowserProcessExit {
@@ -603,34 +601,26 @@ InModuleScope XDRInternals {
                 $Process.HasExited = $true
                 return $true
             } -ModuleName XDRInternals
-            Mock Stop-Process { } -ModuleName XDRInternals
 
             Stop-XdrBrowserProcess -Process $process -BrowserWebSocketUrl 'ws://browser-target'
 
             Should -Invoke Invoke-XdrBrowserCdpCommand -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-                $WebSocketUrl -eq 'ws://browser-target' -and
-                $Method -eq 'Browser.close'
+                $WebSocketUrl -eq 'ws://browser-target' -and $Method -eq 'Browser.close' -and $DeadlineTimestamp -gt 0
             }
-            Should -Invoke Stop-Process -ModuleName XDRInternals -Times 0 -Exactly
+            $process.KillCount | Should -Be 0
         }
 
-        It 'falls back to force termination when graceful close does not exit the browser' {
-            $process = [pscustomobject]@{
-                Id        = 1234
-                HasExited = $false
-            }
-            $null = $process | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+        It 'falls back to force termination on the original process when graceful close fails' {
+            $process = [pscustomobject]@{ Id = 1234; HasExited = $false; KillCount = 0 }
+            $process | Add-Member ScriptMethod Refresh {}
+            $process | Add-Member ScriptMethod Kill { $this.KillCount++ }
 
             Mock Invoke-XdrBrowserCdpCommand { throw 'close failed' } -ModuleName XDRInternals
             Mock Wait-XdrBrowserProcessExit { return $false } -ModuleName XDRInternals
-            Mock Stop-Process { } -ModuleName XDRInternals
 
             Stop-XdrBrowserProcess -Process $process -BrowserWebSocketUrl 'ws://browser-target'
 
-            Should -Invoke Stop-Process -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-                $Id -eq 1234 -and
-                $Force
-            }
+            $process.KillCount | Should -Be 1
         }
 
         It 'suppresses interactive browser output by default on non-Windows platforms' {

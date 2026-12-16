@@ -339,6 +339,7 @@ function Invoke-XdrSsoAuthentication {
     $startUrl = 'https://security.microsoft.com/'
     $arguments = Get-XdrSsoLaunchArgumentList -ProfilePath $resolvedProfilePath -DebugPort $debugPort -StartUrl $startUrl -Visible:$Visible -UserAgent $UserAgent
     $browserProcess = $null
+    $versionInfo = $null
 
     try {
         Write-Host "Launching $($browser.Name) for SSO sign-in..."
@@ -348,18 +349,21 @@ function Invoke-XdrSsoAuthentication {
             Write-Host 'Attempting silent browser SSO in headless mode...'
         }
 
+        $deadlineTimestamp = [Diagnostics.Stopwatch]::GetTimestamp() + $TimeoutSeconds * [Diagnostics.Stopwatch]::Frequency
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         $browserProcess = Start-XdrSsoBrowserProcess -BrowserPath $browser.Path -ArgumentList $arguments -Visible:$Visible
 
-        $versionInfo = Get-XdrBrowserCdpVersion -Port $debugPort -TimeoutSeconds 20
-        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        $versionInfo = Get-XdrBrowserCdpVersion -Port $debugPort -DeadlineTimestamp $deadlineTimestamp
         $estsAuthCookieValue = $null
         $sccAuthCookieValue = $null
         $xsrfToken = $null
         $firstEstsCookieObservedAt = $null
         $lastObservedTargetDescription = $null
+        $lastDevToolsTimeout = $null
 
-        do {
-            Start-Sleep -Seconds 2
+        while (($remaining = Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -gt 0) {
+            Start-Sleep -Milliseconds ([Math]::Min(2000, $remaining))
+            if ((Get-XdrBrowserRemainingMilliseconds $deadlineTimestamp) -le 0) { break }
 
             if ($browserProcess) {
                 $browserProcess.Refresh()
@@ -383,15 +387,17 @@ function Invoke-XdrSsoAuthentication {
             }
 
             try {
-                $targetContext = Get-XdrBrowserPreferredTargetContext -Port $debugPort -FallbackWebSocketUrl $versionInfo.webSocketDebuggerUrl
+                $targetContext = Get-XdrBrowserPreferredTargetContext -Port $debugPort -FallbackWebSocketUrl $versionInfo.webSocketDebuggerUrl -DeadlineTimestamp $deadlineTimestamp
                 $currentTargetDescription = Format-XdrBrowserTargetDescription -Url $targetContext.Url -Title $targetContext.Title
                 if ($currentTargetDescription -and $currentTargetDescription -ne $lastObservedTargetDescription) {
                     $lastObservedTargetDescription = $currentTargetDescription
                     Write-Verbose "Observed browser page: $currentTargetDescription"
                 }
 
-                $cookies = @(Get-XdrBrowserCookieJar -WebSocketUrl $targetContext.WebSocketUrl)
+                $cookies = @(Get-XdrBrowserCookieJar -WebSocketUrl $targetContext.WebSocketUrl -DeadlineTimestamp $deadlineTimestamp)
+                $lastDevToolsTimeout = $null
             } catch {
+                if ($_.Exception -is [TimeoutException]) { $lastDevToolsTimeout = $_.Exception.Message }
                 Write-Verbose "Cookie polling failed: $($_.Exception.Message)"
                 continue
             }
@@ -410,12 +416,16 @@ function Invoke-XdrSsoAuthentication {
             if (Test-XdrBrowserAuthenticationCompletion -SccAuthCookieValue $sccAuthCookieValue -EstsCookie $selectedEstsCookie -FirstEstsCookieObservedAt $firstEstsCookieObservedAt -Deadline $deadline) {
                 break
             }
-        } while ((Get-Date) -lt $deadline)
+        }
 
         if (-not $sccAuthCookieValue -and -not $estsAuthCookieValue) {
             $message = 'SSO authentication did not produce Defender portal or ESTS cookies before the timeout expired.'
             if ($lastObservedTargetDescription) {
                 $message += " Last observed browser page: $lastObservedTargetDescription"
+            }
+
+            if ($lastDevToolsTimeout) {
+                $message += " $lastDevToolsTimeout"
             }
 
             throw $message
@@ -449,10 +459,7 @@ function Invoke-XdrSsoAuthentication {
         }
     } finally {
         if ($browserProcess) {
-            $browserProcess.Refresh()
-            if (-not $browserProcess.HasExited) {
-                Stop-Process -Id $browserProcess.Id -Force -ErrorAction SilentlyContinue
-            }
+            Stop-XdrBrowserProcess -Process $browserProcess -BrowserWebSocketUrl $versionInfo.webSocketDebuggerUrl
         }
     }
 }

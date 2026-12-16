@@ -22,6 +22,38 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'accepts an ordinary bounded read when later pages report inventory growth' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -match 'pageIndex=1$') {
+                return [pscustomobject]@{ numOfResults = 25; results = @(1..20 | ForEach-Object { [pscustomobject]@{ id = $_ } }) }
+            }
+            [pscustomobject]@{ numOfResults = 26; results = @(21..26 | ForEach-Object { [pscustomobject]@{ id = $_ } }) }
+        }
+
+        $items = @(Get-XdrVulnerabilityManagementProducts -Top 21 -WarningAction Stop)
+        ($items.id -join ',') | Should -BeExactly (1..21 -join ',')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a count-only response with more rows than its reported total' {
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            [pscustomobject]@{ numOfResults = 0; results = @([pscustomobject]@{ id = 'unexpected' }) }
+        }
+
+        { Get-XdrVulnerabilityManagementProducts -CountOnly -Force -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage '*more rows than the reported total*'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'accepts a count-only response that omits rows' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals { [pscustomobject]@{ numOfResults = 12 } }
+
+        Get-XdrVulnerabilityManagementProducts -CountOnly | Should -Be 12
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'keeps verified products when count-only receives an explicit service failure' {
         Mock Clear-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-RestMethod -ModuleName XDRInternals {
@@ -125,6 +157,24 @@
         @(Get-XdrVulnerabilityManagementProducts -WarningVariable warnings -WarningAction SilentlyContinue) | Should -HaveCount 200
         ($warnings -join ' ') | Should -Match 'inconsistent totals'
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'recovers overlapping pages when the verification scan returns all rows on its first page' {
+        $script:productScan = 0
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            $page = [int]([regex]::Match($Uri, 'pageIndex=(\d+)').Groups[1].Value)
+            if ($page -eq 1) { $script:productScan++ }
+            $ids = if ($script:productScan -eq 2) { 'one', 'two', 'three' } elseif ($page -eq 1) { 'one', 'two' } else { 'two' }
+            [pscustomobject]@{
+                numOfResults = 3
+                results = @(foreach ($id in $ids) { [pscustomobject]@{ id = $id } })
+            }
+        }
+
+        $items = @(Get-XdrVulnerabilityManagementProducts -Force -WarningAction Stop)
+        ($items.id -join ',') | Should -BeExactly 'one,two,three'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'detects overlap despite reordered object members, but preserves array order and case' {

@@ -96,21 +96,27 @@
             } elseif (-not $validCount) {
                 throw "Invalid total count for $DisplayName."
             } else {
-                if ($CountOnly) { return @{ TotalCount = $reportedCount } }
+                if ($CountOnly) {
+                    if ($response.results -is [array] -and $response.results.Count -gt $reportedCount) {
+                        throw "The $DisplayName response contained more rows than the reported total allows."
+                    }
+                    return @{ TotalCount = $reportedCount }
+                }
                 $totalResults = $reportedCount
                 $targetCount = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }
                 Write-Information "Total $DisplayName available: $totalResults$(if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { " (retrieving top $MaxResults)" })" -InformationAction Continue
             }
         }
 
-        if (-not $hasInconsistentTotal -and $response.results.Count -gt ($totalResults - $allResults.Count)) {
+        if (($pageIndex -eq 1 -or $ValidateBoundedRead -or $targetCount -eq $totalResults) -and
+            -not $hasInconsistentTotal -and $response.results.Count -gt ($totalResults - $allResults.Count)) {
             throw "The $DisplayName response on page $pageIndex contained more rows than the reported total allows."
         }
 
-        # A read completed on its first page cannot have overlap between pages.
+        # Full reads need multiplicities even when a retry completes on one page.
         $compareRows = -not $productComparisonUnavailable -and
-            ($ValidateBoundedRead -or $targetCount -eq $totalResults) -and
-            ($pageIndex -gt 1 -or $response.results.Count -lt $targetCount)
+            ($targetCount -eq $totalResults -or
+            ($ValidateBoundedRead -and ($pageIndex -gt 1 -or $response.results.Count -lt $targetCount)))
         if ($compareRows) { $pageProductCounts.Clear() }
 
         if ($response.results.Count -gt 0) {

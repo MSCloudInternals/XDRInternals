@@ -23,7 +23,7 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $Total
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42' -and ($Value -join ',') -eq (1..$script:reportedTotal -join ',')
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Verified_42' -and ($Value -join ',') -eq (1..$script:reportedTotal -join ',')
         }
     }
 
@@ -56,7 +56,7 @@
                 $request.GroupType -ceq 'GroupHash'
         }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42' -and
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Verified_42' -and
                 $TTLMinutes -eq 10 -and ($Value -join ',') -ceq 'first,repeated,repeated,last'
         }
     }
@@ -93,10 +93,12 @@
 
     It 'publishes and caches no alerts when a later page has <Problem>' -ForEach @(
         @{Problem = 'a request error'; Response = $null; Message = '*Failed to retrieve*on page 2*'}
+        @{Problem = 'an empty middle page'; Response = @{items = @(); totalPagesAvailable = 3}; Message = '*unexpected empty page*page 2*'}
         @{Problem = 'a shrinking total'; Response = @{items = @('second'); totalPagesAvailable = 2}; Message = '*page 2*decreased from 3 to 2*'}
         @{Problem = 'no items array'; Response = @{items = 'second'; totalPagesAvailable = 3}; Message = '*Invalid*page 2*'}
         @{Problem = 'no page count'; Response = @{items = @('second')}; Message = '*Invalid*page 2*'}
         @{Problem = 'a singleton page-count array'; Response = @{items = @('second'); totalPagesAvailable = @(3)}; Message = '*Invalid*page 2*scalar page count*'}
+        @{Problem = 'a missing alert row'; Response = @{items = @($null); totalPagesAvailable = 3}; Message = '*alert row was missing*page 2*'}
         @{Problem = 'an invalid page count'; Response = @{items = @('second'); totalPagesAvailable = 'invalid'}; Message = '*Invalid*page 2*'}
     ) {
         $script:laterAlertPage = $Response
@@ -110,8 +112,7 @@
             }
             if ($page -ne 2) { throw 'Unexpected page index' }
             if ($null -eq $script:laterAlertPage) {
-                Write-Error 'Fixture request error'
-                return
+                throw 'Fixture request error'
             }
             [pscustomobject]$script:laterAlertPage
         }
@@ -129,7 +130,7 @@
 
     It 'ignores a legacy cached value that could contain a partial read' {
         Mock Get-XdrCache -ModuleName XDRInternals -ParameterFilter {
-            $CacheKey -eq 'XdrIncidentAssociatedAlert_42'
+            $CacheKey -in 'XdrIncidentAssociatedAlert_42', 'XdrIncidentAssociatedAlert_Complete_42'
         } {
             [pscustomobject]@{NotValidAfter = (Get-Date).AddMinutes(10); Value = @('partial')}
         }
@@ -143,7 +144,7 @@
 
     It 'uses a valid completed cache entry until Force requests a fresh read' {
         Mock Get-XdrCache -ModuleName XDRInternals -ParameterFilter {
-            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42'
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Verified_42'
         } {
             [pscustomobject]@{NotValidAfter = (Get-Date).AddMinutes(10); Value = @('cached')}
         }
@@ -156,8 +157,8 @@
 
         Get-XdrIncidentAssociatedAlert -IncidentId 42 -Force | Should -BeExactly 'fresh'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42'
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter {
+            $CacheKey -eq 'XdrIncidentAssociatedAlert_Verified_42'
         }
     }
 }

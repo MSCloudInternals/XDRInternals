@@ -36,7 +36,7 @@
     It 'reads through the reported last page and caches alerts in server order with duplicates' {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             switch (($Body | ConvertFrom-Json).PageIndex) {
-                1 { [pscustomobject]@{items = @([pscustomobject]@{alertId = 'first'}, [pscustomobject]@{alertId = 'repeated'}); totalPagesAvailable = 3} }
+                1 { [pscustomobject]@{items = @([pscustomobject]@{alertId = 'first'; GetType = 'alert payload'}, [pscustomobject]@{alertId = 'repeated'}); totalPagesAvailable = 3} }
                 2 { [pscustomobject]@{items = @([pscustomobject]@{alertId = 'repeated'}); totalPagesAvailable = '3'} }
                 3 { [pscustomobject]@{items = @([pscustomobject]@{alertId = 'last'}); totalPagesAvailable = 3} }
                 default { throw 'Unexpected page index' }
@@ -100,6 +100,7 @@
         @{Problem = 'a singleton page-count array'; Response = @{items = @([pscustomobject]@{alertId = 'second'}); totalPagesAvailable = @(3)}; Message = '*Invalid*page 2*scalar page count*'}
         @{Problem = 'a missing alert row'; Response = @{items = @($null); totalPagesAvailable = 3}; Message = '*page 2*alert row was missing*'}
         @{Problem = 'a scalar alert row'; Response = @{items = @($false); totalPagesAvailable = 3}; Message = '*page 2*alert row was invalid*'}
+        @{Problem = 'a scalar alert row with PowerShell metadata'; Response = @{items = ,(Add-Member -InputObject $false -NotePropertyName Synthetic -NotePropertyValue $true -PassThru); totalPagesAvailable = 3}; Message = '*page 2*alert row was invalid*'}
         @{Problem = 'a nested singleton alert row'; Response = @{items = ,@([pscustomobject]@{alertId = 'nested'}); totalPagesAvailable = 3}; Message = '*page 2*alert row was invalid*'}
         @{Problem = 'too many alert rows'; Response = @{items = @(1..31 | ForEach-Object { [pscustomobject]@{alertId = $_} }); totalPagesAvailable = 3}; Message = '*page 2*more alerts than requested*'}
         @{Problem = 'an explicit service failure'; Response = @{success = $false; items = @([pscustomobject]@{alertId = 'second'}); totalPagesAvailable = 3}; Message = '*page 2*service reported failure*'}

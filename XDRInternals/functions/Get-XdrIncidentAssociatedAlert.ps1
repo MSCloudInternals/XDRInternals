@@ -70,7 +70,7 @@
                 if ($null -eq $item) {
                     return 'An associated alert row was missing.'
                 }
-                if ($item.PSObject.BaseObject.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+                if ($item -isnot [System.Management.Automation.PSCustomObject]) {
                     return 'An associated alert row was invalid.'
                 }
             }

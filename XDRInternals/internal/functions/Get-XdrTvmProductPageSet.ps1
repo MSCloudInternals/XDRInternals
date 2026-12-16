@@ -13,6 +13,8 @@
         Maximum number of items requested. Zero selects the whole inventory.
     .PARAMETER DisplayName
         Name of the inventory used in progress and error output.
+    .PARAMETER ValidateBoundedRead
+        Checks reported totals and row overlap for a bounded read before cache invalidation.
     .PARAMETER CountOnly
         Returns only the validated count from the first page.
     .EXAMPLE
@@ -26,6 +28,7 @@
         [hashtable]$Headers,
         [int]$MaxResults = 0,
         [string]$DisplayName = "items",
+        [switch]$ValidateBoundedRead,
         [switch]$CountOnly
     )
 
@@ -33,7 +36,7 @@
         param($Value, [int]$RemainingDepth = 100)
 
         if ($RemainingDepth -lt 0) { throw 'Product payload exceeds the comparison depth.' }
-        if ($Value -is [System.Collections.IDictionary] -or $Value -is [pscustomobject]) {
+        if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
             $dictionary = $Value -is [System.Collections.IDictionary]
             [string[]]$names = if ($dictionary) { @($Value.psbase.Keys) } else { @($Value.PSObject.Properties.Name) }
             if ($null -ne $names) { [Array]::Sort($names, [StringComparer]::Ordinal) }
@@ -51,7 +54,8 @@
             }
             return ,$items
         }
-        return $Value
+        if ($null -ne $Value) { return $Value.PSObject.BaseObject }
+        return $null
     }
 
     $allResults = [System.Collections.Generic.List[object]]::new()
@@ -76,12 +80,15 @@
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }
 
-        if ($null -eq $response -or (-not $CountOnly -and $response.results -isnot [array])) {
-            throw "Missing results array for $DisplayName (page $pageIndex)."
+        if ($null -eq $response -or $response -is [array] -or (-not $CountOnly -and $response.results -isnot [array])) {
+            throw "Invalid inventory response for $DisplayName (page $pageIndex)."
+        }
+        if (-not $CountOnly -and $null -in $response.results) {
+            throw "A product row was missing from the $DisplayName response on page $pageIndex."
         }
 
         $countValue = $response.numOfResults
-        if ($pageIndex -eq 1 -or ($targetCount -eq $totalResults -and $null -ne $countValue)) {
+        if ($pageIndex -eq 1 -or (($ValidateBoundedRead -or $targetCount -eq $totalResults) -and $null -ne $countValue)) {
             [long]$reportedCount = 0
             $validCount = ($countValue -is [int] -or $countValue -is [long] -or $countValue -is [string]) -and
                 [long]::TryParse([string]$countValue, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$reportedCount)
@@ -97,10 +104,13 @@
             }
         }
 
-        if ($response.results) {
+        if ($response.results.Count -gt 0) {
             $pageProductCounts.Clear()
             foreach ($item in $response.results) {
-                if (-not $productComparisonUnavailable -and $targetCount -eq $totalResults) {
+                if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
+                    throw "A product row was invalid in the $DisplayName response on page $pageIndex."
+                }
+                if (-not $productComparisonUnavailable -and ($ValidateBoundedRead -or $targetCount -eq $totalResults)) {
                     try {
                         $comparable = ConvertTo-ComparableProductValue $item
                         $key = ConvertTo-Json -InputObject $comparable -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
@@ -120,8 +130,10 @@
                         $productComparisonUnavailable = $true
                     }
                 }
-                $allResults.Add($item)
-                if ($MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
+                if ($MaxResults -eq 0 -or $allResults.Count -lt $MaxResults) {
+                    $allResults.Add($item)
+                }
+                if (-not $ValidateBoundedRead -and $MaxResults -gt 0 -and $allResults.Count -ge $MaxResults) { break }
             }
         }
 

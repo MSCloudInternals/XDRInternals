@@ -120,6 +120,21 @@
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'does not publish or cache an inventory containing a missing product row' {
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($Uri -like '*pageIndex=1&*') {
+                return [pscustomobject]@{ numOfResults = 2; results = @(1) }
+            }
+            [pscustomobject]@{ numOfResults = 2; results = @($null) }
+        }
+
+        $items = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrVulnerabilityManagementProducts -Force | ForEach-Object { $items.Add($_) } } |
+            Should -Throw -ExpectedMessage '*row was missing*page 2*'
+        $items | Should -HaveCount 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'recovers products lost to nonadjacent page overlap when the verified read reorders rows' {
         $script:productScan = 0
         Mock Invoke-RestMethod -ModuleName XDRInternals {

@@ -97,6 +97,7 @@
         @{Problem = 'no items array'; Response = @{items = 'second'; totalPagesAvailable = 3}; Message = '*Invalid*page 2*'}
         @{Problem = 'no page count'; Response = @{items = @('second')}; Message = '*Invalid*page 2*'}
         @{Problem = 'a singleton page-count array'; Response = @{items = @('second'); totalPagesAvailable = @(3)}; Message = '*Invalid*page 2*scalar page count*'}
+        @{Problem = 'a missing alert row'; Response = @{items = @($null); totalPagesAvailable = 3}; Message = '*alert row was missing*page 2*'}
         @{Problem = 'an invalid page count'; Response = @{items = @('second'); totalPagesAvailable = 'invalid'}; Message = '*Invalid*page 2*'}
     ) {
         $script:laterAlertPage = $Response
@@ -110,8 +111,7 @@
             }
             if ($page -ne 2) { throw 'Unexpected page index' }
             if ($null -eq $script:laterAlertPage) {
-                Write-Error 'Fixture request error'
-                return
+                throw 'Fixture request error'
             }
             [pscustomobject]$script:laterAlertPage
         }
@@ -156,7 +156,7 @@
 
         Get-XdrIncidentAssociatedAlert -IncidentId 42 -Force | Should -BeExactly 'fresh'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter {
             $CacheKey -eq 'XdrIncidentAssociatedAlert_Complete_42'
         }
     }

@@ -76,8 +76,11 @@
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }
 
-        if ($null -eq $response -or (-not $CountOnly -and $response.results -isnot [array])) {
-            throw "Missing results array for $DisplayName (page $pageIndex)."
+        if ($null -eq $response -or $response -is [array] -or (-not $CountOnly -and $response.results -isnot [array])) {
+            throw "Invalid inventory response for $DisplayName (page $pageIndex)."
+        }
+        if (-not $CountOnly -and $null -in $response.results) {
+            throw "A product row was missing from the $DisplayName response on page $pageIndex."
         }
 
         $countValue = $response.numOfResults

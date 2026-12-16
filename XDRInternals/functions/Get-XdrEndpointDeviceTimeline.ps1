@@ -513,7 +513,7 @@
                                     }
                                 }
 
-                                if ($null -eq $response -or $response.Items -isnot [array]) {
+                                if ($null -eq $response -or $response -is [array] -or $response.Items -isnot [array] -or $null -in $response.Items) {
                                     throw "Chunk $chunkIndex : Invalid endpoint timeline page."
                                 }
                                 if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
@@ -779,7 +779,7 @@
                                 }
                             }
 
-                            if ($null -eq $response -or $response.Items -isnot [array]) {
+                            if ($null -eq $response -or $response -is [array] -or $response.Items -isnot [array] -or $null -in $response.Items) {
                                 throw "Chunk $chunkIndex : Invalid endpoint timeline page."
                             }
                             if (@($response.PartialResponseReasons | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {

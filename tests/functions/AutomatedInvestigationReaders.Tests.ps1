@@ -124,6 +124,7 @@ Describe 'Automated investigation readers' -Tag 'Functions', 'Endpoint' {
         InModuleScope XDRInternals {
             Set-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder -Value 'old folder' -TTLMinutes 30
             Set-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionMemoryContent -Value 'cached ACL' -TTLMinutes 30
+            Set-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder -TenantId tenant-b -Value 'other tenant folder' -TTLMinutes 30
         }
         Mock Invoke-RestMethod {
             if ($Uri -like '*page=2') { return [pscustomobject]@{ results = $null } }
@@ -136,6 +137,50 @@ Describe 'Automated investigation readers' -Tag 'Functions', 'Endpoint' {
             Get-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder | Should -BeNullOrEmpty
             (Get-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionMemoryContent).Value |
                 Should -BeExactly 'cached ACL'
+            (Get-XdrCache -CacheKey GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder -TenantId tenant-b).Value |
+                Should -BeExactly 'other tenant folder'
         }
+    }
+}
+
+Describe 'Automated investigation JSON envelopes' -Tag 'Functions', 'Endpoint' {
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Clear-XdrCache {} -ModuleName XDRInternals
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+    }
+
+    It 'rejects a single-element array at the settings <Location>' -ForEach @(
+        @{ Location = 'envelope' }
+        @{ Location = 'data' }
+    ) {
+        Mock Invoke-RestMethod {
+            if ($Location -eq 'envelope') {
+                return ConvertFrom-Json -NoEnumerate '[{"data":{"cloud_upload":true}}]'
+            }
+            ConvertFrom-Json -NoEnumerate '{"data":[{"cloud_upload":true}]}'
+        } -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationAutomatedInvestigation -Force -ErrorAction Stop } |
+            Should -Throw '*Expected an advanced settings data object*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a single-element array at the <Location> exclusion envelope' -ForEach @(
+        @{ Location = 'initial'; ExpectedRequests = 1 }
+        @{ Location = 'continuation'; ExpectedRequests = 2 }
+    ) {
+        Mock Invoke-RestMethod {
+            if ($Location -eq 'initial' -or $Uri -like '*scroll=*') {
+                return ConvertFrom-Json -NoEnumerate '[{"count":1,"results":["row"],"next":null}]'
+            }
+            ConvertFrom-Json -NoEnumerate '{"count":1,"results":["row"],"next":"?scroll=synthetic"}'
+        } -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type Folder -Force -ErrorAction Stop } |
+            Should -Throw '*Expected *results array*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $ExpectedRequests
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 }

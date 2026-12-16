@@ -114,3 +114,33 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.equal(render('POST', url), `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`);
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} replays only the supported automated investigation exclusion GETs by name`, async () => {
+        const { render } = await loadPanel(browser);
+        const base = 'https://security.microsoft.com/apiproxy/mtp/autoIr';
+        const cmdlet = 'Get-XdrEndpointConfigurationAutomatedInvestigationExclusion';
+        const acl = `${base}/acl/all`;
+        const folder = `${base}/folder_exclusion/all`;
+
+        for (const [url, type] of [
+            [`${acl}?type=memory_content`, 'MemoryContent'],
+            [`${folder}?page_size=99999&type=folder`, 'Folder'],
+            [`${folder}?type=folder&page_size=99999`, 'Folder']
+        ]) {
+            assert.equal(render('GET', url), `# ${cmdlet}\n${cmdlet} -Type "${type}"`);
+        }
+
+        for (const [method, url] of [
+            ['POST', `${acl}?type=memory_content`],
+            ['GET', acl],
+            ['GET', `${acl}?type=folder`],
+            ['GET', `${acl}?type=memory_content&type=memory_content`],
+            ['GET', `${acl}?type=memory_content&scroll=synthetic`],
+            ['GET', `${folder}?type=folder`],
+            ['GET', `${folder}?page_size=100&type=folder`]
+        ]) {
+            assert.equal(render(method, url), `Invoke-XdrRestMethod -Uri "${url}" -Method "${method}"`);
+        }
+    });
+}

@@ -13,12 +13,14 @@
 
     It 'validates <Type> continuation <Link>' -ForEach @(
         foreach ($type in @('Folder', 'MemoryContent')) {
-            foreach ($link in @('https', 'relative', 'query', 'explicit443', 'networkRelative', 'http', 'port', 'userinfo', 'host', 'path', 'wrongCase', 'fragment', 'malformed', 'initial', 'repeat')) {
+            foreach ($link in @('https', 'relative', 'query', 'explicit443', 'networkRelative', 'http', 'port', 'userinfo', 'host', 'path', 'wrongCase', 'fragment', 'malformed', 'initial', 'repeat', 'otherType', 'encodedOtherType', 'duplicateType', 'bareType', 'encodedMatchingType')) {
                 @{ Type = $type; Link = $link }
             }
         }
     ) {
         $path = if ($Type -eq 'Folder') { '/apiproxy/mtp/autoIr/folder_exclusion/all' } else { '/apiproxy/mtp/autoIr/acl/all' }
+        $wireType = if ($Type -eq 'Folder') { 'folder' } else { 'memory_content' }
+        $otherType = if ($Type -eq 'Folder') { 'memory_content' } else { 'folder' }
         $next = switch ($Link) {
             https { "https://security.microsoft.com${path}?scroll=synthetic" }
             relative { "${path}?scroll=synthetic" }
@@ -37,6 +39,11 @@
                 if ($Type -eq 'Folder') { '?page_size=99999&type=folder' }
                 else { '?type=memory_content' }
             }
+            encodedMatchingType { '?scroll=synthetic&%74ype=%{0:X2}{1}' -f [int]$wireType[0], $wireType.Substring(1) }
+            otherType { "?scroll=synthetic&type=$otherType" }
+            encodedOtherType { "?scroll=synthetic&%74ype=$otherType" }
+            duplicateType { "?scroll=synthetic&type=$wireType&%54ype=$wireType" }
+            bareType { '?scroll=synthetic&%74ype' }
             repeat { "${path}?scroll=synthetic" }
         }
         InModuleScope XDRInternals -Parameters @{ Next = $next; Repeat = ($Link -eq 'repeat') } {
@@ -61,7 +68,7 @@
             }
         } -ModuleName XDRInternals
 
-        if ($Link -in @('http', 'port', 'userinfo', 'host', 'path', 'wrongCase', 'fragment', 'malformed', 'initial', 'repeat')) {
+        if ($Link -in @('http', 'port', 'userinfo', 'host', 'path', 'wrongCase', 'fragment', 'malformed', 'initial', 'repeat', 'otherType', 'encodedOtherType', 'duplicateType', 'bareType')) {
             { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type $Type -Force -ErrorAction Stop } |
                 Should -Throw '*Invalid automated investigation exclusion continuation link*'
             $expectedCalls = if ($Link -eq 'repeat') { 2 } else { 1 }
@@ -105,6 +112,34 @@
             $PesterBoundParameters.ContainsKey('MaximumRedirection') -and $MaximumRedirection -eq 0 -and $ErrorAction -eq 'Stop'
         }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'allows exactly 100 pages and rejects an endless sequence before request 101' -ForEach @(
+        @{ LastPage = 100; Stops = $true }
+        @{ LastPage = 101; Stops = $false }
+    ) {
+        $script:PageNumber = 0
+        Mock Invoke-RestMethod {
+            $script:PageNumber++
+            if ($script:PageNumber -gt 101) { throw 'Stopped unbounded test fixture' }
+            [pscustomobject]@{
+                count = $script:PageNumber
+                results = @($script:PageNumber)
+                next = if ($script:PageNumber -lt $LastPage) { "?scroll=$script:PageNumber" }
+            }
+        } -ModuleName XDRInternals
+
+        if ($Stops) {
+            $result = Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type Folder -Force -ErrorAction Stop
+            $result.results | Should -Be (1..100)
+            $result.count | Should -Be 1
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
+        } else {
+            { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type Folder -Force -ErrorAction Stop } |
+                Should -Throw '*100-page limit*'
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 100 -Exactly
     }
 
 }

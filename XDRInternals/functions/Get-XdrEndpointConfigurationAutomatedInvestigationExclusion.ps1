@@ -39,10 +39,12 @@
         switch ($Type) {
             'Folder' {
                 $canonicalType = 'Folder'
+                $wireType = 'folder'
                 $uri = 'https://security.microsoft.com/apiproxy/mtp/autoIr/folder_exclusion/all?page_size=99999&type=folder'
             }
             'MemoryContent' {
                 $canonicalType = 'MemoryContent'
+                $wireType = 'memory_content'
                 $uri = 'https://security.microsoft.com/apiproxy/mtp/autoIr/acl/all?type=memory_content'
             }
         }
@@ -59,7 +61,7 @@
         $previousRedirectLimit = $script:session.MaximumRedirection
         try {
             $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
-            if ($result -isnot [pscustomobject] -or -not $result.PSObject.Properties['count'] -or
+            if ($result -isnot [System.Management.Automation.PSCustomObject] -or -not $result.PSObject.Properties['count'] -or
                 $result.results -isnot [System.Collections.IList]) {
                 throw 'Invalid response. Expected count and a results array.'
             }
@@ -75,6 +77,10 @@
                 $results.AddRange([object[]]$result.results)
 
                 do {
+                    # A server can vary the query without repeating a URL. Bound total work before sending another GET.
+                    if ($visited.Count -ge 100) {
+                        throw 'Automated investigation exclusion pagination exceeded the 100-page limit.'
+                    }
                     $nextUri = $null
                     if ($next -isnot [string] -or [string]::IsNullOrWhiteSpace($next) -or
                         -not [uri]::TryCreate($pageUri, $next, [ref]$nextUri) -or
@@ -83,9 +89,19 @@
                         $nextUri.AbsolutePath -cne $initialUri.AbsolutePath -or -not $visited.Add($nextUri.AbsoluteUri)) {
                         throw 'Invalid automated investigation exclusion continuation link.'
                     }
+                    $hasType = $false
+                    foreach ($parameter in $nextUri.Query.TrimStart('?').Split('&')) {
+                        $parts = $parameter.Split('=', 2)
+                        if ([System.Net.WebUtility]::UrlDecode($parts[0]) -ieq 'type') {
+                            if ($hasType -or $parts.Length -ne 2 -or [System.Net.WebUtility]::UrlDecode($parts[1]) -cne $wireType) {
+                                throw 'Invalid automated investigation exclusion continuation link. Expected one matching type when supplied.'
+                            }
+                            $hasType = $true
+                        }
+                    }
                     $pageUri = $nextUri
                     $page = Invoke-RestMethod -Uri $pageUri.AbsoluteUri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
-                    if ($page -isnot [pscustomobject] -or $page.results -isnot [System.Collections.IList]) {
+                    if ($page -isnot [System.Management.Automation.PSCustomObject] -or $page.results -isnot [System.Collections.IList]) {
                         throw 'Invalid continuation response. Expected a results array.'
                     }
                     $results.AddRange([object[]]$page.results)

@@ -315,11 +315,21 @@
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/acl/all"
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/acl/all",
+    "Method": "GET",
+    "Query": "type=memory_content",
+    "Parameters": {
+      "Type": "fixed:MemoryContent"
+    }
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/folder_exclusion/all"
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/folder_exclusion/all",
+    "Method": "GET",
+    "Query": "page_size=99999&type=folder",
+    "Parameters": {
+      "Type": "fixed:Folder"
+    }
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationCustomCollectionModel",

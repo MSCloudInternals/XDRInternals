@@ -42,7 +42,7 @@
         $previousRedirectLimit = $script:session.MaximumRedirection
         try {
             $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
-            if ($result -isnot [pscustomobject] -or $result.data -isnot [pscustomobject]) {
+            if ($result -isnot [System.Management.Automation.PSCustomObject] -or $result.data -isnot [System.Management.Automation.PSCustomObject]) {
                 throw 'Invalid response. Expected an advanced settings data object.'
             }
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30

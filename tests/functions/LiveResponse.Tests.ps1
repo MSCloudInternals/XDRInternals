@@ -3,6 +3,16 @@
         Import-Module "$global:testroot\..\XDRInternals\XDRInternals.psd1" -Force
     }
 
+    BeforeEach {
+        Mock Invoke-XdrLiveResponsePollRequest {
+            # Reuse the fixture transport for polling and submission routes.
+            & (Get-Module XDRInternals) {
+                param($Uri, $WebSession, $Headers)
+                Invoke-RestMethod -Uri $Uri -Method Get -WebSession $WebSession -Headers $Headers
+            } $Uri $WebSession $Headers
+        } -ModuleName XDRInternals
+    }
+
     Describe 'Invoke-XdrRateLimitedBatch' {
         It 'does not warn when all items fit in a single batch' {
             InModuleScope XDRInternals {
@@ -110,7 +120,7 @@
                     $node.GetCommandName() -eq 'Disconnect-XdrEndpointDeviceLiveResponse'
                 }, $true)
 
-            $disconnectCalls.Count | Should -Be 3
+            $disconnectCalls.Count | Should -Be 1
             foreach ($call in $disconnectCalls) {
                 $confirm = $call.CommandElements | Where-Object {
                     $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
@@ -1225,6 +1235,266 @@
             $result.Count | Should -Be 2
             $result[0].session_id | Should -Be 'CLR100'
             $result[1].session_id | Should -Be 'CLR200'
+        }
+    }
+}
+
+Describe 'Live Response polling outcomes' {
+    BeforeAll {
+        Import-Module "$global:testroot\..\XDRInternals\XDRInternals.psd1" -Force
+    }
+
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Get-XdrRequestContextSnapshot {
+            @{ BaseUrl = 'https://security.microsoft.com'; CookieData = @(); HeadersData = @{}; UserAgent = 'XDRInternals-Test' }
+        } -ModuleName XDRInternals
+        Mock Invoke-XdrRateLimitedBatch {
+            param($Items, $ItemScript, $SharedParameters)
+            foreach ($item in $Items) {
+                try {
+                    $result = & $ItemScript -Item $item -SharedParameters $SharedParameters
+                    [pscustomobject]@{ Success = $true; Item = $item; Result = $result }
+                } catch {
+                    [pscustomobject]@{ Success = $false; Item = $item; ErrorText = $_.ToString() }
+                }
+            }
+        } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw "Unexpected transport: $Uri" } -ModuleName XDRInternals
+    }
+
+    It 'rejects <Parameter> = <Value> before submitting a command' -ForEach @(
+        @{ Parameter = 'PollIntervalSeconds'; Value = 0 }
+        @{ Parameter = 'PollIntervalSeconds'; Value = -1 }
+        @{ Parameter = 'TimeoutSeconds'; Value = 0 }
+        @{ Parameter = 'TimeoutSeconds'; Value = -1 }
+    ) {
+        $options = @{ $Parameter = $Value }
+        { Invoke-XdrEndpointDeviceLiveResponseCommand -SessionId CLR-test -Command dir @options } | Should -Throw "*$Parameter*"
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'waits for the real connect command before retrieving definitions (Status=<FirstPollStatus>)' -ForEach @(
+        @{ FirstPollStatus = 0 }
+        @{ FirstPollStatus = 130 }
+    ) {
+        Mock Start-Sleep {} -ModuleName XDRInternals
+        $calls = [System.Collections.Generic.List[string]]::new()
+        $respond = {
+            if ($Uri -like '*create_session*') {
+                return [pscustomobject]@{ session_id = 'CLR-owned' }
+            }
+            if ($Uri -like '*/sessions/CLR-owned`?*') {
+                return [pscustomobject]@{ session_status = 1 }
+            }
+            if ($Uri -like '*/sessions/CLR-owned/commands/*') {
+                $calls.Add('list')
+                return [pscustomobject]@{ command_id = 'connect'; status = 7 }
+            }
+            if ($Uri -like '*/commands/connect`?*') {
+                $calls.Add('poll')
+                $status = if (@($calls | Where-Object { $_ -eq 'poll' }).Count -eq 1) { $FirstPollStatus } else { 1 }
+                return [pscustomobject]@{ command_id = 'connect'; status = $status }
+            }
+            if ($Uri -like '*get_command_definitions*') {
+                $calls.Add('definitions')
+                return [pscustomobject]@{ command_definition_id = 'dir' }
+            }
+            throw "Unexpected transport: $Uri"
+        }
+        Mock Invoke-RestMethod $respond -ModuleName XDRInternals
+        Mock Invoke-XdrLiveResponsePollRequest $respond -ModuleName XDRInternals
+
+        $result = Connect-XdrEndpointDeviceLiveResponse -DeviceId ('a' * 40) -DeviceName fixture -LastSeen '2026-12-16T00:00:00Z' -OsPlatform Linux -NonInteractive -NoStatusTable -Confirm:$false -ErrorAction Stop
+        $result.SessionId | Should -Be 'CLR-owned'
+        $result.AvailableCommands | Should -Be 'dir'
+        $calls.ToArray() | Should -Be @('list', 'poll', 'poll', 'definitions')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Uri -like '*close_session*' }
+    }
+
+    It 'closes only the newly returned ID on connect failure (NonInteractive=<NonInteractive>)' -ForEach @(
+        @{ NonInteractive = $false }
+        @{ NonInteractive = $true }
+    ) {
+        Mock Start-Sleep {} -ModuleName XDRInternals
+        Mock Get-XdrEndpointDevice { [pscustomobject]@{ ComputerDnsName = 'fixture'; LastSeen = '2026-12-16T00:00:00Z'; OsPlatform = 'Linux' } } -ModuleName XDRInternals
+        $respond = {
+            if ($Uri -like '*create_session*') {
+                return [pscustomobject]@{ session_id = 'CLR-owned' }
+            }
+            if ($Uri -like '*/sessions/CLR-owned`?*') {
+                return [pscustomobject]@{ session_status = 1 }
+            }
+            if ($Uri -like '*/sessions/CLR-owned/commands/*') {
+                return [pscustomobject]@{ command_id = 'connect'; status = 0 }
+            }
+            if ($Uri -like '*/commands/connect`?*') {
+                return [pscustomobject]@{ command_id = 'connect'; status = 5; error_message = '<portal-link>{"id":"CLR-other-session"}</portal-link>' }
+            }
+            if ($Uri -like '*close_session*') { return }
+            throw "Unexpected transport: $Uri"
+        }
+        Mock Invoke-RestMethod $respond -ModuleName XDRInternals
+        Mock Invoke-XdrLiveResponsePollRequest $respond -ModuleName XDRInternals
+
+        {
+            Connect-XdrEndpointDeviceLiveResponse -DeviceId ('a' * 40) -DeviceName fixture -LastSeen '2026-12-16T00:00:00Z' -OsPlatform Linux -NonInteractive:$NonInteractive -NoStatusTable -Confirm:$false -ErrorAction Stop
+        } | Should -Throw '*CLR-other-session*CLR-owned*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*close_session*' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Uri -like '*close_session*' -and ($Body | ConvertFrom-Json).session_id -ceq 'CLR-owned' -and
+            $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+        }
+        Should -Invoke Invoke-XdrLiveResponsePollRequest -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Uri -like '*get_command_definitions*' }
+    }
+
+    It 'returns only completed results and preserves terminal errors without timestamps (Sessions=<Count>)' -ForEach @(
+        @{ Count = 1 }
+        @{ Count = 2 }
+    ) {
+        $respond = {
+            if ($Uri -like '*create_command*') {
+                $request = $Body | ConvertFrom-Json
+                return [pscustomobject]@{ command_id = "cmd-$($request.session_id)" }
+            }
+            if ($Uri -like '*/commands/cmd-CLR1`?*') {
+                return [pscustomobject]@{ command_id = 'cmd-CLR1'; status = 3 }
+            }
+            if ($Uri -like '*/commands/cmd-CLR2`?*') {
+                return [pscustomobject]@{ command_id = 'cmd-CLR2'; status = 1 }
+            }
+            throw "Unexpected transport: $Uri"
+        }
+        Mock Invoke-RestMethod $respond -ModuleName XDRInternals
+        Mock Invoke-XdrLiveResponsePollRequest $respond -ModuleName XDRInternals
+
+        $requests = 1..$Count | ForEach-Object { [pscustomobject]@{ SessionId = "CLR$_"; DeviceName = "fixture$_" } }
+        $result = @($requests | Invoke-XdrEndpointDeviceLiveResponseCommand -Command dir -RawCommandResult -ErrorAction SilentlyContinue -ErrorVariable pollError)
+        $result.Count | Should -Be ($Count - 1)
+        if ($Count -eq 2) { $result[0].status | Should -Be 1 }
+        $pollError[0].FullyQualifiedErrorId | Should -Match '^XdrLiveResponseCommandFailed'
+        $pollError[0].TargetObject.SessionId | Should -Be 'CLR1'
+        $pollError[0].TargetObject.CommandId | Should -Be 'cmd-CLR1'
+        $pollError[0].TargetObject.LastResponse.status | Should -Be 3
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times $Count -Exactly -ParameterFilter {
+            $Uri -like '*create_command*' -and $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+        }
+    }
+
+    It 'uses wall-clock time for <Status> and returns no pending or late results' -ForEach @(
+        @{ Status = 0; ResponseDelay = 0 }
+        @{ Status = 1; ResponseDelay = 1200 }
+    ) {
+        $respond = {
+            if ($Uri -like '*create_command*') {
+                return [pscustomobject]@{ command_id = 'cmd-poll' }
+            }
+            if ($Uri -like '*/commands/cmd-poll`?*') {
+                if ($constDelay.Milliseconds) { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $constDelay.Milliseconds }
+                return [pscustomobject]@{ command_id = 'cmd-poll'; status = $constDelay.Status }
+            }
+            throw "Unexpected transport: $Uri"
+        }
+        Mock Invoke-RestMethod $respond -ModuleName XDRInternals
+        Mock Invoke-XdrLiveResponsePollRequest $respond -ModuleName XDRInternals
+        $constDelay = @{ Milliseconds = $ResponseDelay; Status = $Status }
+
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $result = @(Invoke-XdrEndpointDeviceLiveResponseCommand -SessionId CLR-deadline -Command dir -TimeoutSeconds 1 -PollIntervalSeconds 15 -RawCommandResult -ErrorAction SilentlyContinue -ErrorVariable pollError)
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 5
+        $result.Count | Should -Be 0
+        $pollError[0].FullyQualifiedErrorId | Should -Match '^XdrLiveResponseCommandTimedOut'
+        $pollError[0].CategoryInfo.Category | Should -Be 'OperationTimeout'
+        $pollError[0].TargetObject.LastResponse.status | Should -Be $Status
+        Should -Invoke Invoke-XdrLiveResponsePollRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $Uri -like '*/commands/cmd-poll`?*' -and $RemainingSeconds -gt 0 -and $RemainingSeconds -le 1
+        }
+    }
+}
+
+Describe 'Live Response polling transport' {
+    BeforeAll {
+        Import-Module "$global:testroot\..\XDRInternals\XDRInternals.psd1" -Force
+    }
+
+    It 'cancels a trickling response while preserving the authenticated GET context' {
+        InModuleScope XDRInternals {
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $server = [powershell]::Create()
+            $operation = $null
+            $stop = [Threading.ManualResetEventSlim]::new()
+            $ready = [Threading.ManualResetEventSlim]::new()
+            try {
+                $listener.Start()
+                $uri = [uri]"http://127.0.0.1:$($listener.LocalEndpoint.Port)/poll"
+                $serve = {
+                    param($Listener, $Stop, $Ready)
+                    $Ready.Set()
+                    $client = $Listener.AcceptTcpClient()
+                    try {
+                        $stream = $client.GetStream()
+                        $stream.ReadTimeout = 4000
+                        $reader = [IO.StreamReader]::new($stream)
+                        $request = $reader.ReadLine()
+                        $headers = @{}
+                        while ($line = $reader.ReadLine()) {
+                            $name, $value = $line -split ':', 2
+                            $headers[$name] = $value.Trim()
+                        }
+                        $request
+                        $headers
+                        $body = '{"status":' + (' ' * 20) + '1}'
+                        $header = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+                        $bytes = [Text.Encoding]::ASCII.GetBytes($header)
+                        $stream.Write($bytes, 0, $bytes.Length)
+                        foreach ($byte in [Text.Encoding]::ASCII.GetBytes($body)) {
+                            if ($Stop.IsSet) { break }
+                            $stream.WriteByte($byte)
+                            if ($Stop.Wait(200)) { break }
+                        }
+                    } catch [IO.IOException] {
+                        # Expected when the client cancels before the response body is complete.
+                    } finally {
+                        $client.Dispose()
+                    }
+                }
+                $operation = $server.AddScript($serve).AddArgument($listener).AddArgument($stop).AddArgument($ready).BeginInvoke()
+                $ready.Wait(5000) | Should -BeTrue
+                $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $session.UserAgent = 'XDRInternals-Fixture/1.0'
+                $session.Headers['X-Qualification'] = 'session'
+                $session.Cookies.Add($uri, [Net.Cookie]::new('sccauth', 'synthetic', '/'))
+                $session.MaximumRedirection = 4
+                $session.MaximumRetryCount = 2
+
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                try {
+                    $null = Invoke-XdrLiveResponsePollRequest -Uri $uri -WebSession $session -Headers @{ 'X-Qualification' = 'request' } -RemainingSeconds 1
+                    $failure = $null
+                } catch {
+                    $failure = $_.Exception
+                }
+                $clock.Stop()
+                $stop.Set()
+                $operation.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+                $trace = $server.EndInvoke($operation)
+
+                $failure | Should -BeOfType ([TimeoutException])
+                $clock.Elapsed.TotalSeconds | Should -BeLessThan 3
+                $trace[0] | Should -Match '^GET /poll HTTP/'
+                $trace[1]['Cookie'] | Should -Be 'sccauth=synthetic'
+                $trace[1]['User-Agent'] | Should -Be 'XDRInternals-Fixture/1.0'
+                $trace[1]['X-Qualification'] | Should -Be 'request'
+                $session.MaximumRedirection | Should -Be 4
+                $session.MaximumRetryCount | Should -Be 2
+            } finally {
+                $stop.Set()
+                $listener.Stop()
+                if ($operation -and -not $operation.IsCompleted) { $server.Stop() }
+                $server.Dispose()
+                $stop.Dispose()
+                $ready.Dispose()
+            }
         }
     }
 }

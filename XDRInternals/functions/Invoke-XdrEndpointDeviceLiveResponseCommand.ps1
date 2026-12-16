@@ -7,6 +7,10 @@
         Submits a command to an active Live Response session and polls for the result.
         Parses the raw command line to extract the command definition ID and parameters,
         then sends the command via the Live Response API and waits for completion.
+        A terminal failure or polling timeout writes an error whose target contains
+        the session ID, command ID, and last service response. No command output is
+        emitted for that item. A polling timeout leaves the remote command running
+        if it is still active.
 
         Supports the full Live Response command syntax including:
         - Positional parameters mapped by order from the command definition
@@ -33,11 +37,12 @@
         Run the command in background mode if supported.
 
     .PARAMETER TimeoutSeconds
-        Maximum time to wait for command completion. Defaults to 300 seconds (5 minutes).
-        Automatically extended to 600s for analyze commands.
+        Time to wait for command completion after submission, in positive seconds. Defaults to 300 seconds.
+        The minimum wait budget is 600 seconds for analyze and 300 seconds for findfile.
+        On timeout, the error target contains the session ID, command ID, and last response.
 
     .PARAMETER PollIntervalSeconds
-        How often to check for command completion. Defaults to 2 seconds.
+        Time between poll requests, in positive seconds. Defaults to 2 seconds.
 
     .PARAMETER CommandDefinitions
         Array of command definition objects from the Live Response API's get_command_definitions endpoint.
@@ -60,8 +65,8 @@
 
     .PARAMETER RawCommandResult
         Returns the original command result object without default structured table expansion.
-        Useful for callers such as the interactive Live Response shell that need the raw
-        outputs, context, and error collections from the API response.
+        Includes the outputs and context from a completed command. Inspect the error
+        target's LastResponse property for a failed command.
 
     .EXAMPLE
         Invoke-XdrEndpointDeviceLiveResponseCommand -SessionId "CLR0c33ce1c-1665-4e00-9059-8fa39da9e2cb" -Command "processes"
@@ -132,9 +137,11 @@
         [switch]$BackgroundMode,
 
         [Parameter()]
+        [ValidateRange(1, [int]::MaxValue)]
         [int]$TimeoutSeconds = 300,
 
         [Parameter()]
+        [ValidateRange(1, [int]::MaxValue)]
         [int]$PollIntervalSeconds = 2,
 
         [Parameter(ValueFromPipelineByPropertyName = $true)]
@@ -158,6 +165,23 @@
 
     begin {
         Update-XdrConnectionSettings
+        # Batch workers run in isolated runspaces without the module's private functions.
+        $workerFunctions = @{
+            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
+            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
+            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
+        }
+
+        function Write-XdrLiveResponsePollingError {
+            param($Result)
+
+            $category = switch ($Result.ErrorId) {
+                'XdrLiveResponseCommandTimedOut' { 'OperationTimeout' }
+                'XdrLiveResponseCommandPollFailed' { 'ConnectionError' }
+                default { 'InvalidResult' }
+            }
+            Write-Error -Message $Result.Message -ErrorId $Result.ErrorId -Category $category -TargetObject $Result.Target
+        }
 
         function Get-XdrLiveResponseStatusText {
             param(
@@ -911,31 +935,71 @@
             } | ConvertTo-Json -Depth 10
 
             $createUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/create_command?session_id=$sessionId&useV3Api=true"
-            $createResult = Invoke-RestMethod -Uri $createUri -Method Post -ContentType 'application/json' -Body $body -WebSession $webSession -Headers $headers
+            $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
+            $createResult = & $writeRequest -Uri $createUri -Method Post -Body $body -WebSession $webSession -Headers $headers
 
             $commandGuid = $createResult.command_id
-            if (-not $commandGuid) {
-                return $createResult
+            $target = [PSCustomObject]@{
+                SessionId    = $sessionId
+                CommandId    = $commandGuid
+                LastResponse = $createResult
             }
-
-            $pollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/commands/${commandGuid}?session_id=$sessionId&useV2Api=false&useV3Api=true"
-            $elapsed = 0
-            $commandResult = $null
-
-            while ($elapsed -lt $effectiveTimeout) {
-                Start-Sleep -Seconds $pollIntervalSeconds
-                $elapsed += $pollIntervalSeconds
-
-                $commandResult = Invoke-RestMethod -Uri $pollUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
-                if ($commandResult.completed_on) {
-                    $commandResult.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceLiveResponseCommand')
-                    return $commandResult
+            if (-not $commandGuid) {
+                return @{
+                    ErrorId = 'XdrLiveResponseCommandIdMissing'
+                    Message = "Session '$sessionId' returned no Live Response command ID."
+                    Target  = $target
                 }
             }
 
-            if ($commandResult) {
-                $commandResult.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceLiveResponseCommand')
-                return $commandResult
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            $getState = [scriptblock]::Create($SharedParameters.WorkerFunctions.CommandState)
+            $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
+                'Invoke-XdrLiveResponsePollRequest'
+            } else {
+                [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
+            }
+            $pollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/commands/${commandGuid}?session_id=$sessionId&useV2Api=false&useV3Api=true"
+            do {
+                $remaining = $effectiveTimeout - $clock.Elapsed.TotalSeconds
+                try {
+                    $commandResult = & $pollRequest -Uri $pollUri -WebSession $webSession -Headers $headers -RemainingSeconds $remaining
+                } catch {
+                    if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout -or ($remaining -le 15 -and $_.Exception -is [TimeoutException])) { break }
+                    $httpError = $_.Exception.GetBaseException() -as [Net.Http.HttpRequestException]
+                    $httpStatus = [int]$httpError.StatusCode
+                    return @{
+                        ErrorId = 'XdrLiveResponseCommandPollFailed'
+                        Message = "Could not poll command '$commandGuid' in session '$sessionId'.$(if ($httpStatus) { " HTTP $httpStatus." })"
+                        Target  = $target
+                    }
+                }
+                if ($null -ne $commandResult) { $target.LastResponse = $commandResult }
+                if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout) { break }
+
+                $state = & $getState $commandResult
+                if ($state -eq 'Failed') {
+                    return @{
+                        ErrorId = 'XdrLiveResponseCommandFailed'
+                        Message = "Live Response command '$commandGuid' in session '$sessionId' failed with status $($commandResult.status)."
+                        Target  = $target
+                    }
+                }
+                if ($state -in 'Completed', 'Finished') {
+                    $commandResult.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceLiveResponseCommand')
+                    return $commandResult
+                }
+
+                $remaining = $effectiveTimeout - $clock.Elapsed.TotalSeconds
+                if ($remaining -gt 0) {
+                    Start-Sleep -Seconds ([Math]::Min($pollIntervalSeconds, $remaining))
+                }
+            } while ($clock.Elapsed.TotalSeconds -lt $effectiveTimeout)
+
+            @{
+                ErrorId = 'XdrLiveResponseCommandTimedOut'
+                Message = "Live Response command '$commandGuid' in session '$sessionId' timed out after $effectiveTimeout seconds."
+                Target  = $target
             }
         }
     }
@@ -963,29 +1027,36 @@
         if ($pendingRequests.Count -eq 1) {
             try {
                 $singleResult = & $invokeCommandScript -Item $pendingRequests[0] -SharedParameters @{
-                    WebSession  = $script:session
-                    HeadersData = $script:headers
-                }
-                if ($singleResult) {
-                    Write-XdrLiveResponseCommandOutput -CommandResult $singleResult -Request $pendingRequests[0]
+                    WebSession      = $script:session
+                    HeadersData     = $script:headers
+                    WorkerFunctions = $workerFunctions
                 }
             } catch {
                 Write-Error "Failed to execute Live Response command: $_"
+                return
+            }
+            if ($singleResult -is [hashtable] -and $singleResult.ErrorId) {
+                Write-XdrLiveResponsePollingError $singleResult
+            } elseif ($singleResult) {
+                Write-XdrLiveResponseCommandOutput -CommandResult $singleResult -Request $pendingRequests[0]
             }
             return
         }
 
         $requestContext = Get-XdrRequestContextSnapshot
         $batchResults = Invoke-XdrRateLimitedBatch -Items $pendingRequests.ToArray() -OperationName 'Invoke-XdrEndpointDeviceLiveResponseCommand' -ItemScript $invokeCommandScript -SharedParameters @{
-            BaseUrl     = $requestContext.BaseUrl
-            CookieData  = $requestContext.CookieData
-            HeadersData = $requestContext.HeadersData
-            UserAgent   = $requestContext.UserAgent
+            BaseUrl         = $requestContext.BaseUrl
+            CookieData      = $requestContext.CookieData
+            HeadersData     = $requestContext.HeadersData
+            UserAgent       = $requestContext.UserAgent
+            WorkerFunctions = $workerFunctions
         }
 
         foreach ($batchResult in @($batchResults | Sort-Object @{ Expression = { if ([string]::IsNullOrWhiteSpace($_.Item.DeviceName)) { '~' } else { $_.Item.DeviceName } } }, @{ Expression = { $_.Item.SessionId } })) {
             if ($batchResult.Success) {
-                if ($batchResult.Result) {
+                if ($batchResult.Result -is [hashtable] -and $batchResult.Result.ErrorId) {
+                    Write-XdrLiveResponsePollingError $batchResult.Result
+                } elseif ($batchResult.Result) {
                     Write-XdrLiveResponseCommandOutput -CommandResult $batchResult.Result -Request $batchResult.Item
                 }
             } else {

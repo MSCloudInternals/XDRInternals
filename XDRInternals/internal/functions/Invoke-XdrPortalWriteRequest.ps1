@@ -22,6 +22,9 @@
     .PARAMETER Headers
         Headers for the authenticated portal request.
 
+    .PARAMETER TimeoutSeconds
+        Optional timeout for the connection and response operation.
+
     .EXAMPLE
         Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
     #>
@@ -38,7 +41,10 @@
 
         [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
 
-        [System.Collections.IDictionary]$Headers
+        [System.Collections.IDictionary]$Headers,
+
+        [ValidateRange(1, [int]::MaxValue)]
+        [int]$TimeoutSeconds
     )
 
     $previousRedirectLimit = $WebSession.MaximumRedirection
@@ -51,6 +57,12 @@
         }
         $bodyArguments = @{}
         if ($PSBoundParameters.ContainsKey('Body')) { $bodyArguments.Body = $Body }
+        if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+            $bodyArguments.TimeoutSec = $TimeoutSeconds
+            if ($PSVersionTable.PSVersion -ge [version]'7.4') {
+                $bodyArguments.OperationTimeoutSeconds = $TimeoutSeconds
+            }
+        }
         Invoke-RestMethod -Uri $Uri -Method $Method @bodyArguments -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
     }
     catch {

@@ -63,6 +63,7 @@ async function loadCapture(browser) {
 }
 
 const endpoints = [
+    ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
@@ -202,10 +203,21 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
+        if (cmdlet === 'Get-XdrConfigurationAccount') {
+            cases.push(
+                ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
+                ['GET with positive Content-Length and no body text', { method: 'GET', url,
+                    headers: [{ name: 'Content-Length', value: '10' }] }]
+            );
+        }
+
         test(`${browser} ${cmdlet}${typeArgument}: plain GET uses the named getter`, async () => {
             const capture = await loadCapture(browser);
             assert.equal(capture({ method: 'GET', url }, { method: 'GET' }), getter);
             assert.equal(capture({ method: 'GET', url }, cached('POST', json)), getter);
+            assert.equal(capture({ method: 'GET', url, bodySize: 0,
+                headers: [{ name: 'Content-Length', value: '0' }] }), getter);
+            assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
         });
 
         test(`${browser} ${cmdlet}${typeArgument}: generic replay through mocked PowerShell transport`, async t => {

@@ -205,14 +205,16 @@ function processRequest(request) {
 
             if (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
+                matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
-                const hasAccountBody = matchedCmdlet === 'Get-XdrConfigurationAccount' &&
+                const hasBodyLength = (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
+                    matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion') &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
-                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response, hasAccountBody);
+                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response, hasBodyLength);
             }
 
             capturedRequests.push(requestData);
@@ -221,7 +223,7 @@ function processRequest(request) {
     );
 }
 
-function applyEndpointGetterReplay(data, apiUri, postData, response, hasAccountBody) {
+function applyEndpointGetterReplay(data, apiUri, postData, response, hasBodyLength) {
     // The background cache uses the URL as its key, so require the captured verb to match.
     const backgroundBody = response?.success && response.method === data.method ? response.body : null;
     const contentType = postData?.mimeType || data.headers['content-type'];
@@ -239,7 +241,7 @@ function applyEndpointGetterReplay(data, apiUri, postData, response, hasAccountB
     }
 
     data.body = body;
-    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null || hasAccountBody) {
+    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null || hasBodyLength) {
         data.cmdlet = 'Invoke-XdrRestMethod';
         data.parameters = null;
         data.endpointReplay = { contentType };

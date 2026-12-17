@@ -65,6 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
+    ['Get-XdrConfigurationOAuthAppExclusion', '/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
@@ -203,7 +204,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        if (cmdlet === 'Get-XdrConfigurationAccount') {
+        if (cmdlet === 'Get-XdrConfigurationAccount' || cmdlet === 'Get-XdrConfigurationOAuthAppExclusion') {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,

@@ -184,7 +184,9 @@ function processRequest(request) {
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
-                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response);
+                const hasAccountBody = matchedCmdlet === 'Get-XdrConfigurationAccount' &&
+                    (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
+                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response, hasAccountBody);
             }
 
             capturedRequests.push(requestData);
@@ -193,7 +195,7 @@ function processRequest(request) {
     );
 }
 
-function applyEndpointGetterReplay(data, apiUri, postData, response) {
+function applyEndpointGetterReplay(data, apiUri, postData, response, hasAccountBody) {
     // The background cache uses the URL as its key, so require the captured verb to match.
     const backgroundBody = response?.success && response.method === data.method ? response.body : null;
     const contentType = postData?.mimeType || data.headers['content-type'];
@@ -211,7 +213,7 @@ function applyEndpointGetterReplay(data, apiUri, postData, response) {
     }
 
     data.body = body;
-    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null) {
+    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null || hasAccountBody) {
         data.cmdlet = 'Invoke-XdrRestMethod';
         data.parameters = null;
         data.endpointReplay = { contentType };

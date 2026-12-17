@@ -50,41 +50,7 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
-    $response = Invoke-XdrIsolatedHttpRequest -Request @{
-        Uri = $uri
-        Method = 'Get'
-        WebSession = $connection.Session
-        Headers = $connection.Headers
-    } -Send {
-        param($Request)
-        # Invoke-WebRequest merges explicit headers into the supplied session.
-        $session = $Request.WebSession
-        $originalHeaders = $session.Headers
-        try {
-            $session.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
-                $originalHeaders, $originalHeaders.get_Comparer()
-            )
-            Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
-        } catch {
-            return
-        } finally {
-            $session.Headers = $originalHeaders
-        }
-    }
-
-    if ($null -eq $response) {
-        throw 'The Defender XDR advanced features request failed.'
-    }
-    if ($response.StatusCode -ne 200) {
-        throw "The Defender XDR advanced features request returned HTTP $([int]$response.StatusCode)."
-    }
-
-    $content = $response.Content
-    if ([string]::IsNullOrWhiteSpace($content) -or -not (Test-Json -Json $content -ErrorAction Ignore)) {
-        throw 'The Defender XDR advanced features response contained invalid JSON.'
-    }
-
-    $settings = ConvertFrom-Json -InputObject $content -AsHashtable -NoEnumerate -DateKind String -ErrorAction Ignore
+    $settings = Read-XdrPortalSettings -Uri $uri -Connection $connection -SettingName 'advanced features'
     if ($settings -isnot [System.Collections.IDictionary]) {
         throw 'Expected a Defender XDR advanced features settings object.'
     }

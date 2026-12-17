@@ -47,41 +47,7 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings'
-    $response = Invoke-XdrIsolatedHttpRequest -Request @{
-        Uri = $uri
-        Method = 'Get'
-        WebSession = $connection.Session
-        Headers = $connection.Headers
-    } -Send {
-        param($Request)
-        # Invoke-WebRequest merges explicit headers into the supplied session.
-        $session = $Request.WebSession
-        $originalHeaders = $session.Headers
-        try {
-            $session.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
-                $originalHeaders, $originalHeaders.get_Comparer()
-            )
-            Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
-        } catch {
-            return
-        } finally {
-            $session.Headers = $originalHeaders
-        }
-    }
-
-    if ($null -eq $response) {
-        throw 'The Defender XDR Account settings request failed.'
-    }
-    if ($response.StatusCode -ne 200) {
-        throw "The Defender XDR Account settings request returned HTTP $([int]$response.StatusCode)."
-    }
-
-    $content = $response.Content
-    if ([string]::IsNullOrWhiteSpace($content) -or -not (Test-Json -Json $content -ErrorAction Ignore)) {
-        throw 'The Defender XDR Account settings response contained invalid JSON.'
-    }
-
-    $settings = ConvertFrom-Json -InputObject $content -AsHashtable -NoEnumerate -DateKind String -ErrorAction Ignore
+    $settings = Read-XdrPortalSettings -Uri $uri -Connection $connection -SettingName 'Account settings'
     if ($settings -isnot [System.Collections.IDictionary]) {
         throw 'Expected a Defender XDR Account settings object.'
     }

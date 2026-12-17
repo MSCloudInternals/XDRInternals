@@ -29,7 +29,7 @@
 
     It 'preserves a recognized null, omitted keys, and additional values on cold, warm, and forced reads' {
         $partial = '{"Future":{"Flag":true,"flag":false,"Date":"2026-01-01T00:00:00Z"},"RetentionPolicy":null,"retentionPolicy":"extra","Keys":null}'
-        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Content = $partial } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $partial -AsHashtable -NoEnumerate -DateKind String) } } -ModuleName XDRInternals
 
         foreach ($read in 'cold', 'warm', 'forced') {
             $settings = Get-XdrConfigurationAccount -Force:($read -eq 'forced')
@@ -39,7 +39,7 @@
     }
 
     It 'sends the exact bodyless GET and emits one native object on cold and warm reads' {
-        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Content = $json } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) } } -ModuleName XDRInternals
 
         foreach ($read in 1..2) {
             $results = @(Get-XdrConfigurationAccount)
@@ -57,7 +57,7 @@
     }
 
     It 'scopes Force to the active tenant and retries after an unsuccessful refresh' {
-        $response = @{ StatusCode = 200; Content = $json }
+        $response = @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
         Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
         $tenantA = $connection
         $null = Get-XdrConfigurationAccount
@@ -68,14 +68,15 @@
             Session = $tenantA.Session
             Headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
         }
-        $response.Content = $json.Replace('"RetentionPolicy":180', '"RetentionPolicy":90')
+        $response.Settings = ConvertFrom-Json -AsHashtable -DateKind String -InputObject ($json.Replace('"RetentionPolicy":180', '"RetentionPolicy":90'))
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 90
         $response.StatusCode = 403
         { Get-XdrConfigurationAccount -Force } | Should -Throw '*HTTP 403*'
         $response.StatusCode = 200
-        $response.Content = $json
+        $response.Settings = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
+        $response.InvalidJson = $false
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 180
-        $response.Content = $json.Replace('"RetentionPolicy":180', '"RetentionPolicy":90')
+        $response.Settings = ConvertFrom-Json -AsHashtable -DateKind String -InputObject ($json.Replace('"RetentionPolicy":180', '"RetentionPolicy":90'))
         (Get-XdrConfigurationAccount -Force).RetentionPolicy | Should -Be 90
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 90
 
@@ -98,11 +99,15 @@
         @{ Label = 'an error mixed with settings'; Extra = ',"error":{"message":"ResponseFixtureMarker"}'; Expected = '*reported a failure*' }
         @{ Label = 'explicit failure mixed with settings'; Extra = ',"Success":false,"message":"ResponseFixtureMarker"'; Expected = '*reported a failure*' }
     ) {
-        $response = @{ StatusCode = 200; Content = if ($Extra) {
+        $body = if ($Extra) {
             $json.Substring(0, $json.Length - 1) + $Extra + '}'
         } else {
             $Content
-        } }
+        }
+        $response = @{ StatusCode = 200; InvalidJson = $Expected -eq '*invalid JSON*' }
+        if (-not $response.InvalidJson) {
+            $response.Settings = ConvertFrom-Json -InputObject $body -AsHashtable -NoEnumerate -DateKind String
+        }
         Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
 
         $errorsBefore = @($global:Error)
@@ -113,7 +118,8 @@
         [System.Management.Automation.PSSerializer]::Serialize($newErrors, 12) |
             Should -Not -Match '(Request|Response)FixtureMarker'
 
-        $response.Content = $json
+        $response.Settings = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
+        $response.InvalidJson = $false
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 180
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
     }
@@ -121,7 +127,7 @@
     It 'rejects a tenant change during the request' {
         Mock Invoke-XdrIsolatedHttpRequest {
             $connection.Headers['x-tid'] = 'tenant-b'
-            @{ StatusCode = 200; Content = $json }
+            @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
         } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot {
             [pscustomobject]@{
@@ -139,10 +145,16 @@
         $cache | Should -BeNullOrEmpty
     }
 
-    It 'keeps native request headers out of a later cross-origin redirect after HTTP <Status>' -ForEach @(
+    It 'isolates native HTTP <Status> <Label> and restores session state' -ForEach @(
         @{ Status = '200 OK' }
         @{ Status = '302 Found' }
         @{ Status = '403 Forbidden' }
+        @{ Status = '200 OK'; Label = 'case-distinct keys'; Body = '{"GeoRegion":null,"geoRegion":"extra"}' }
+        @{ Status = '200 OK'; Label = 'duplicate success'; Invalid = '{"GeoRegion":null,"success":false,"success":true}' }
+        @{ Status = '200 OK'; Label = 'duplicate error'; Invalid = '{"GeoRegion":null,"error":{"FixturePrivateProperty":"ResponseFixtureMarker"},"error":null}' }
+        @{ Status = '200 OK'; Label = 'duplicate nested key'; Invalid = '{"GeoRegion":null,"extra":{"FixturePrivateProperty":1,"FixturePrivateProperty":2}}' }
+        @{ Status = '200 OK'; Label = 'malformed JSON'; Invalid = '{"GeoRegion":"ResponseFixtureMarker"' }
+        @{ Status = '200 OK'; Label = 'Advanced features duplicate success'; Advanced = $true; Invalid = '{"SurfaceAlertDesc":true,"success":false,"success":true}' }
     ) {
         $source = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $destination = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -160,10 +172,16 @@
             $cookies.Add([uri]$sourceUri, [Net.Cookie]::new('fixture', 'original'))
             $webSession.MaximumRedirection = 4
 
-            $server = Start-ThreadJob -ArgumentList $source, $destination, $destinationUri, $Status, $json -ScriptBlock {
-                param($Origin, $Target, $TargetUri, $ReaderStatus, $SettingsBody)
+            $getter = if ($Advanced) { 'Get-XdrConfigurationAdvancedFeatures' } else { 'Get-XdrConfigurationAccount' }
+            $recoveryBody = if ($Advanced) { '{"SurfaceAlertDesc":true}' } else { $json }
+            $settingsBody = if ($Invalid) { $Invalid } elseif ($Body) { $Body } else { $json }
+            $server = Start-ThreadJob -ArgumentList $source, $destination, $destinationUri, $Status, $settingsBody, $recoveryBody, ([bool]$Invalid) -ScriptBlock {
+                param($Origin, $Target, $TargetUri, $ReaderStatus, $SettingsBody, $RecoveryBody, $Recover)
                 $exchanges = @(
                     @{ Listener = $Origin; Status = $ReaderStatus; Body = $SettingsBody; Location = "$TargetUri/reader-redirect" }
+                    if ($Recover) {
+                        @{ Listener = $Origin; Status = '200 OK'; Body = $RecoveryBody; Location = '' }
+                    }
                     @{ Listener = $Origin; Status = '302 Found'; Body = ''; Location = "$TargetUri/landing" }
                     @{ Listener = $Target; Status = '200 OK'; Body = ''; Location = '' }
                 )
@@ -196,8 +214,17 @@
                 & $nativeTransport -Request $Request -Send $Send
             } -ModuleName XDRInternals
 
-            if ($Status -eq '200 OK') {
-                (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 180
+            if ($Invalid) {
+                $errorsBefore = @($global:Error)
+                { & $getter } | Should -Throw '*invalid JSON*'
+                $newErrors = @($global:Error | Where-Object { $_ -notin $errorsBefore })
+                [System.Management.Automation.PSSerializer]::Serialize($newErrors, 12) |
+                    Should -Not -Match '(Request|Response)FixtureMarker|FixturePrivateProperty'
+                foreach ($read in 'recovery', 'warm') {
+                    ConvertTo-Json -InputObject (& $getter) -Compress | Should -BeExactly $recoveryBody
+                }
+            } elseif ($Status -eq '200 OK') {
+                ConvertTo-Json -InputObject (Get-XdrConfigurationAccount) -Compress | Should -BeExactly $settingsBody
             } else {
                 { Get-XdrConfigurationAccount } | Should -Throw "*HTTP $($Status.Split(' ')[0])*"
             }
@@ -205,14 +232,14 @@
             # Follow a refresh-like redirect with the same session and no request headers.
             $null = Invoke-WebRequest -Uri "$sourceUri/refresh" -WebSession $webSession -OperationTimeoutSeconds 3
             $requests = @(Receive-Job -Job $server -Wait -ErrorAction Stop)
-            $requests.Count | Should -Be 3
+            $requests.Count | Should -Be (3 + [int][bool]$Invalid)
             $requests[0]['Request-Line'] | Should -BeLike 'GET /reader HTTP/*'
             $requests[0]['Content-Length'] | Should -BeNullOrEmpty
             $requests[0]['x-tid'] | Should -BeExactly 'tenant-a'
             $requests[0]['tenant-id'] | Should -BeExactly 'tenant-a'
             $requests[0]['X-XSRF-TOKEN'] | Should -BeExactly 'RequestFixtureMarker'
-            $requests[2]['Request-Line'] | Should -BeLike 'GET /landing HTTP/*'
-            foreach ($request in $requests[1..2]) {
+            $requests[-1]['Request-Line'] | Should -BeLike 'GET /landing HTTP/*'
+            foreach ($request in $requests[-2..-1]) {
                 $request.ContainsKey('x-tid') | Should -BeFalse
                 $request.ContainsKey('tenant-id') | Should -BeFalse
                 $request.ContainsKey('X-XSRF-TOKEN') | Should -BeFalse

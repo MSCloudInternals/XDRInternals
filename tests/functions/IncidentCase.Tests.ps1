@@ -15,7 +15,7 @@
             if ($script:response -is [array]) { return ,$script:response }
             $script:response
         }
-        Mock Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals {
+        Mock Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals {
             [pscustomobject]@{ Status = 200; Response = $script:response }
         }
     }
@@ -27,24 +27,24 @@
         $result[0].id | Should -BeExactly $script:caseId
         $result[0].incidentId | Should -Be 217
         $result[0].caseStatus.displayName | Should -BeExactly 'Active'
-        Should -Invoke Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list' -and
-            $Body -ceq '{"filter":"lastModifiedDateTime ge 2026-12-08T05:06:07.456Z"}'
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $RestMethod -and $Request.Method -eq 'Post' -and $Request.Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list' -and
+            $Request.Body -ceq '{"filter":"lastModifiedDateTime ge 2026-12-08T05:06:07.456Z"}'
         }
     }
 
     It 'serializes a typed offset timestamp in UTC and includes the exact observed priority ranges only as requested' {
         $cutoff = [datetimeoffset]::Parse('2025-04-30T08:15:00.125+05:30', [System.Globalization.CultureInfo]::InvariantCulture)
         $null = Get-XdrIncidentCase -LastModifiedSince $cutoff -Prioritized -ErrorAction Stop
-        Should -Invoke Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Body -ceq '{"filter":"((priorityScore ge 86 and priorityScore le 100) or (priorityScore ge 15 and priorityScore le 85)) and lastModifiedDateTime ge 2025-04-30T02:45:00.125Z"}'
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Request.Body -ceq '{"filter":"((priorityScore ge 86 and priorityScore le 100) or (priorityScore ge 15 and priorityScore le 85)) and lastModifiedDateTime ge 2025-04-30T02:45:00.125Z"}'
         }
     }
 
     It 'emits no objects for a valid empty terminal page' {
         $script:response = [pscustomobject]@{ value = @(); nextPageLink = $null }
         @(Get-XdrIncidentCase -ErrorAction Stop) | Should -HaveCount 0
-        Should -Invoke Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'uses the separate string case ID for the observed bodyless detail path' {
@@ -72,7 +72,7 @@
         { Get-XdrIncidentCase -CaseId $Selector -ErrorAction Stop } | Should -Throw '*decimal string*'
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
-        Should -Invoke Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'emits no earlier rows when a later list member has the wrong type or shape' -ForEach @(
@@ -106,7 +106,7 @@
         $rows = [System.Collections.Generic.List[object]]::new()
         { Get-XdrIncidentCase -ErrorAction Stop | ForEach-Object { $rows.Add($_) } } | Should -Throw $ExpectedError
         $rows.Count | Should -Be 0
-        Should -Invoke Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'rejects a missing continuation field' {

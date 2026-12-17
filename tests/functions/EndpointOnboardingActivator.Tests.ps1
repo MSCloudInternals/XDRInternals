@@ -36,7 +36,7 @@
         @{ Count = 1; Json = '[{"Name":"first","name":"lower","Timestamp":"2026-01-01T00:00:00Z","Extra":{"Flag":true}}]' }
         @{ Count = 2; Json = '[{"Name":"second"},{"Name":"first"}]' }
     ) {
-        Mock Invoke-XdrOnboardingActivatorRequest {
+        Mock Invoke-XdrIsolatedPortalRequest {
             @{ StatusCode = 200; Content = $Json }
         } -ModuleName XDRInternals
 
@@ -51,15 +51,15 @@
             ($cached.Value -is [object[]]) | Should -BeTrue
             $cached.Value.Count | Should -Be $ExpectedCount
         }
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List' -and
-            $Headers['x-tid'] -eq 'tenant-a' -and $null -ne $WebSession
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Request.Method -eq 'Get' -and -not $RestMethod -and $Request.Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List' -and
+            $Request.Headers['x-tid'] -eq 'tenant-a' -and $null -ne $Request.WebSession
         }
     }
 
     It 'emits individual rows compatible with script block and property filters' {
-        Mock Invoke-XdrOnboardingActivatorRequest {
+        Mock Invoke-XdrIsolatedPortalRequest {
             @{ StatusCode = 200; Content = '[{"Name":"first"},{"Name":"second"}]' }
         } -ModuleName XDRInternals
 
@@ -74,11 +74,11 @@
     }
 
     It 'keeps both lists and tenants isolated through a failed forced refresh and retry' {
-        Mock Invoke-XdrOnboardingActivatorRequest {
-            if (([string]$Uri).EndsWith('/ListHidden')) {
+        Mock Invoke-XdrIsolatedPortalRequest {
+            if (([string]$Request.Uri).EndsWith('/ListHidden')) {
                 return @{ StatusCode = 200; Content = '[]' }
             }
-            @{ StatusCode = 200; Content = '[{"Tenant":"' + $Headers['x-tid'] + '"}]' }
+            @{ StatusCode = 200; Content = '[{"Tenant":"' + $Request.Headers['x-tid'] + '"}]' }
         } -ModuleName XDRInternals
 
         (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-a'
@@ -87,8 +87,8 @@
         (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
 
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[{"Tenant":"partial"},null]' } } -ModuleName XDRInternals -ParameterFilter {
-            $Headers['x-tid'] -eq 'tenant-b' -and ([string]$Uri).EndsWith('/List')
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[{"Tenant":"partial"},null]' } } -ModuleName XDRInternals -ParameterFilter {
+            $Request.Headers['x-tid'] -eq 'tenant-b' -and ([string]$Request.Uri).EndsWith('/List')
         }
         $emitted = [System.Collections.Generic.List[object]]::new()
         { Get-XdrEndpointOnboardingActivator -Force | ForEach-Object { $emitted.Add($_) } } | Should -Throw '*Expected an array*'
@@ -96,8 +96,8 @@
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
         { Get-XdrEndpointOnboardingActivator } | Should -Throw '*Expected an array*'
 
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[{"Tenant":"tenant-b-recovered"}]' } } -ModuleName XDRInternals -ParameterFilter {
-            $Headers['x-tid'] -eq 'tenant-b' -and ([string]$Uri).EndsWith('/List')
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[{"Tenant":"tenant-b-recovered"}]' } } -ModuleName XDRInternals -ParameterFilter {
+            $Request.Headers['x-tid'] -eq 'tenant-b' -and ([string]$Request.Uri).EndsWith('/List')
         }
         (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b-recovered'
         (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b-recovered'
@@ -105,9 +105,9 @@
         Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-a
         (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-a'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 7
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
-            $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden'
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 7
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $Request.Method -eq 'Get' -and -not $RestMethod -and $Request.Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden'
         }
     }
 
@@ -126,36 +126,36 @@
         @{ Label = 'a nested array entry'; Json = '[[]]' }
         @{ Label = 'a primitive entry'; Json = '[1]' }
     ) {
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = $Json } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = $Json } } -ModuleName XDRInternals
         $emitted = [System.Collections.Generic.List[object]]::new()
         { Get-XdrEndpointOnboardingActivator -Hidden | ForEach-Object { $emitted.Add($_) } } | Should -Throw '*Windows onboarding activator*'
         $emitted.Count | Should -Be 0
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[{"Id":3}]' } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[{"Id":3}]' } } -ModuleName XDRInternals
         (Get-XdrEndpointOnboardingActivator -Hidden)['Id'] | Should -Be 3
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'rejects an HTTP error even if the response body matches the list shape' {
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 403; Content = '[]' } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 403; Content = '[]' } } -ModuleName XDRInternals
         { Get-XdrEndpointOnboardingActivator } | Should -Throw '*HTTP 403*'
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[]' } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[]' } } -ModuleName XDRInternals
         @(Get-XdrEndpointOnboardingActivator).Count | Should -Be 0
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'refuses to use a warm cache when the active tenant headers disagree' {
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[]' } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[]' } } -ModuleName XDRInternals
         $null = Get-XdrEndpointOnboardingActivator
         InModuleScope XDRInternals { $script:headers['tenant-id'] = 'tenant-b' }
         { Get-XdrEndpointOnboardingActivator } | Should -Throw '*matching tenant headers*'
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'rejects a replaced connection on the <Path> path without emitting a row' -ForEach @(
         @{ Path = 'warm' }
         @{ Path = 'cold' }
     ) {
-        Mock Invoke-XdrOnboardingActivatorRequest { @{ StatusCode = 200; Content = '[{"Id":1}]' } } -ModuleName XDRInternals
+        Mock Invoke-XdrIsolatedPortalRequest { @{ StatusCode = 200; Content = '[{"Id":1}]' } } -ModuleName XDRInternals
         if ($Path -eq 'warm') {
             Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
             $null = Get-XdrEndpointOnboardingActivator
@@ -164,7 +164,7 @@
                 @{ NotValidAfter = (Get-Date).AddMinutes(5); Value = @(@{ Id = 1 }) }
             } -ModuleName XDRInternals -ParameterFilter { $CacheKey -eq 'GetXdrEndpointOnboardingActivatorList' }
         } else {
-            Mock Invoke-XdrOnboardingActivatorRequest {
+            Mock Invoke-XdrIsolatedPortalRequest {
                 & (Get-Module XDRInternals) { $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new() }
                 @{ StatusCode = 200; Content = '[{"Id":1}]' }
             } -ModuleName XDRInternals
@@ -172,7 +172,7 @@
         $emitted = [System.Collections.Generic.List[object]]::new()
         { Get-XdrEndpointOnboardingActivator | ForEach-Object { $emitted.Add($_) } } | Should -Throw '*connection changed*'
         $emitted.Count | Should -Be 0
-        Should -Invoke Invoke-XdrOnboardingActivatorRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         if ($Path -eq 'cold') {
             InModuleScope XDRInternals {
                 Get-XdrCache -CacheKey GetXdrEndpointOnboardingActivatorList -TenantId tenant-a | Should -BeNullOrEmpty
@@ -229,12 +229,14 @@
 
             InModuleScope XDRInternals -Parameters @{ LoopbackUri = $loopback } {
                 $script:session.MaximumRedirection = 4
-                $script:activatorTestTransport = @{ Uri = $LoopbackUri; Calls = 0; Request = (Get-Item Function:Invoke-XdrOnboardingActivatorRequest).ScriptBlock }
-                function script:Invoke-XdrOnboardingActivatorRequest {
-                    param($Uri, $WebSession, $Headers)
+                $script:activatorTestTransport = @{ Uri = $LoopbackUri; Calls = 0; Request = (Get-Item Function:Invoke-XdrIsolatedPortalRequest).ScriptBlock }
+                function script:Invoke-XdrIsolatedPortalRequest {
+                    param($Request, [switch]$RestMethod)
                     $script:activatorTestTransport.Calls++
-                    $PSBoundParameters['Uri'] = $script:activatorTestTransport.Uri
-                    & $script:activatorTestTransport.Request @PSBoundParameters -TimeoutSeconds 2
+                    $Request.Uri = $script:activatorTestTransport.Uri
+                    $Request.ConnectionTimeoutSeconds = 2
+                    $Request.OperationTimeoutSeconds = 2
+                    & $script:activatorTestTransport.Request @PSBoundParameters
                 }
             }
             if ($Failure) {
@@ -273,7 +275,7 @@
         } finally {
             InModuleScope XDRInternals {
                 if (Test-Path variable:script:activatorTestTransport) {
-                    Set-Item Function:Invoke-XdrOnboardingActivatorRequest $script:activatorTestTransport.Request
+                    Set-Item Function:Invoke-XdrIsolatedPortalRequest $script:activatorTestTransport.Request
                     Remove-Item Variable:script:activatorTestTransport
                 }
             }

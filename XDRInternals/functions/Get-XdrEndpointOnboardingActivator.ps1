@@ -66,7 +66,12 @@
             }
         }
 
-        $response = Invoke-XdrOnboardingActivatorRequest -Uri $uri -WebSession $connection.Session -Headers $connection.Headers
+        $response = Invoke-XdrIsolatedPortalRequest -Request @{
+            Uri = $uri
+            Method = 'Get'
+            WebSession = $connection.Session
+            Headers = $connection.Headers
+        }
 
         if ($null -eq $response) {
             throw 'The Windows onboarding activator list request failed.'

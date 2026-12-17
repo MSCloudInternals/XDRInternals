@@ -9,8 +9,8 @@
 
         Mock Get-Date -ModuleName XDRInternals { [datetime]::new(2026, 12, 15, 5, 6, 7, 456, [DateTimeKind]::Utc) }
         Mock Update-XdrConnectionSettings -ModuleName XDRInternals {}
-        Mock Invoke-XdrIncidentCaseListRequest -ModuleName XDRInternals {
-            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Uri; Body = $Body })
+        Mock Invoke-XdrIsolatedPortalRequest -ModuleName XDRInternals {
+            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Request.Uri; Body = $Request.Body })
             if ($script:pages.Count -eq 0) { throw 'Unexpected continuation request' }
             $page = $script:pages.Dequeue()
             if ($null -eq $page) { return }
@@ -148,7 +148,7 @@
     }
 }
 
-Describe 'Invoke-XdrIncidentCaseListRequest error isolation' {
+Describe 'Invoke-XdrIsolatedPortalRequest error isolation' {
     It 'does not add the web exception to caller error records on a refused connection' {
         InModuleScope XDRInternals {
             # A bound socket without listen reserves a local port that refuses connections.
@@ -158,7 +158,10 @@ Describe 'Invoke-XdrIncidentCaseListRequest error isolation' {
                 $uri = 'http://127.0.0.1:' + $socket.LocalEndPoint.Port
                 $captured = @()
                 $errorCount = $Error.Count
-                $result = Invoke-XdrIncidentCaseListRequest -Uri $uri -Body '{"skipToken":"synthetic-token"}' -Headers @{'X-Synthetic-Header'='synthetic-header'} -ErrorVariable captured -ErrorAction Stop
+                $result = Invoke-XdrIsolatedPortalRequest -RestMethod -Request @{
+                    Uri = $uri; Method = 'Post'; Body = '{"skipToken":"synthetic-token"}'
+                    Headers = @{'X-Synthetic-Header'='synthetic-header'}
+                } -ErrorVariable captured -ErrorAction Stop
 
                 $result | Should -BeNullOrEmpty
                 $captured | Should -HaveCount 0
@@ -166,6 +169,84 @@ Describe 'Invoke-XdrIncidentCaseListRequest error isolation' {
             } finally {
                 $socket.Dispose()
             }
+        }
+    }
+}
+
+Describe 'Isolated incident HTTP responses' {
+    It 'preserves the native incident response for <Label>' -ForEach @(
+        @{ Label = 'JSON null'; Status = 200; Json = 'null' }
+        @{ Label = 'an empty array'; Status = 200; Json = '[]' }
+        @{ Label = 'a singleton array'; Status = 200; Json = '[{"incidentId":1}]' }
+        @{ Label = 'a multi-item array'; Status = 200; Json = '[{"incidentId":1},{"incidentId":2}]' }
+        @{ Label = 'no content'; Status = 204; Json = '' }
+        @{ Label = 'a redirect'; Status = 302; Json = '{"marker":"synthetic-response"}' }
+        @{ Label = 'an HTTP error'; Status = 500; Json = '{"marker":"synthetic-response"}' }
+    ) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $job = $null
+        try {
+            $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/list"
+            $job = Start-ThreadJob -ArgumentList $listener, $Status, $Json -ScriptBlock {
+                param($Server, $Status, $Json)
+                $client = $Server.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+                try {
+                    $client.ReceiveTimeout = 4000
+                    $stream = $client.GetStream()
+                    $reader = [IO.StreamReader]::new($stream)
+                    if ($reader.ReadLine() -cnotmatch '^POST /list HTTP/1\.[01]$') { throw 'Expected a list POST.' }
+                    $headers = @{}
+                    while ($line = $reader.ReadLine()) {
+                        $name, $value = $line.Split(':', 2)
+                        $headers[$name] = $value.Trim()
+                    }
+                    $body = [char[]]::new([int]$headers['Content-Length'])
+                    $null = $reader.ReadBlock($body, 0, $body.Length)
+                    if ($headers.Cookie -ne 'fixture=original' -or (-join $body) -cne '{"skipToken":"synthetic-token"}') {
+                        throw 'Missing session cookie or request body.'
+                    }
+                    $packet = [Text.Encoding]::ASCII.GetBytes(
+                        "HTTP/1.1 $Status Synthetic`r`nLocation: /unexpected`r`nSet-Cookie: fixture=updated; Path=/`r`nContent-Type: application/json`r`nContent-Length: $($Json.Length)`r`nConnection: close`r`n`r`n$Json"
+                    )
+                    $stream.Write($packet, 0, $packet.Length)
+                } finally {
+                    $client.Dispose()
+                }
+            }
+
+            InModuleScope XDRInternals -Parameters @{ Uri = $uri; Status = $Status; Json = $Json } {
+                $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $session.MaximumRedirection = 4
+                $session.Cookies.SetCookies($Uri, 'fixture=original; Path=/')
+                $errorCount = $Error.Count
+                $result = Invoke-XdrIsolatedPortalRequest -RestMethod -Request @{
+                    Uri = $Uri; Method = 'Post'; Body = '{"skipToken":"synthetic-token"}'
+                    ContentType = 'application/json'; WebSession = $session; OperationTimeoutSeconds = 3
+                } -ErrorVariable captured -ErrorAction Stop
+
+                $captured | Should -HaveCount 0
+                $Error.Count | Should -Be $errorCount
+                $session.MaximumRedirection | Should -Be 4
+                $session.Cookies.GetCookies($Uri)['fixture'].Value | Should -BeExactly 'updated'
+                if ($Status -eq 302) {
+                    $result | Should -BeNullOrEmpty
+                } else {
+                    $result.Status | Should -Be $Status
+                    if ($Status -eq 500) {
+                        ($null -eq $result.Response) | Should -BeTrue
+                    } elseif ($Status -eq 204) {
+                        ($result.Response -is [string] -and $result.Response.Length -eq 0) | Should -BeTrue
+                    } else {
+                        ConvertTo-Json -InputObject $result.Response -Compress | Should -BeExactly $Json
+                    }
+                }
+            }
+            $null = Receive-Job -Job $job -Wait -ErrorAction Stop
+            $listener.Pending() | Should -BeFalse
+        } finally {
+            $listener.Stop()
+            if ($null -ne $job) { Remove-Job -Job $job -Force }
         }
     }
 }

@@ -94,7 +94,10 @@
                     $pageNumber++
                     $Uri = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list'
                     $body = ConvertTo-Json -InputObject $requestBody -Compress
-                    $pageResponse = Invoke-XdrIncidentCaseListRequest -Uri $Uri -Body $body -WebSession $script:session -Headers $script:headers
+                    $request = @{ Uri = $Uri; Method = 'Post'; Body = $body; ContentType = 'application/json' }
+                    if ($null -ne $script:session) { $request.WebSession = $script:session }
+                    if ($null -ne $script:headers) { $request.Headers = $script:headers }
+                    $pageResponse = Invoke-XdrIsolatedPortalRequest -Request $request -RestMethod
                     $result = $pageResponse.Response
                 }
             } catch {

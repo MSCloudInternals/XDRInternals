@@ -245,6 +245,10 @@
     }
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAccount",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationAdvancedFeatures",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting"
   },

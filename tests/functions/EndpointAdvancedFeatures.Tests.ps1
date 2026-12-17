@@ -13,10 +13,10 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
         } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationIntuneConnection { 1 } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationLiveResponse { [pscustomobject]@{} } -ModuleName XDRInternals
-        Mock Get-XdrEndpointConfigurationPotentiallyUnwantedApplications { [pscustomobject]@{} } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationPreviewFeature { [pscustomobject]@{} } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationPurviewSharing { $false } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationAuthenticatedTelemetry { $false } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw "Unexpected request to $Uri" } -ModuleName XDRInternals
     }
 
     It 'includes both optional feature toggles missing from the consolidated getter' {
@@ -33,11 +33,48 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
         $restrictedOnboarding.ConfigurableInPortal | Should -BeTrue
     }
 
-    It 'exports the portal-aligned optional features alias' {
-        $alias = Get-Alias Get-XdrEndpointConfigurationOptionalFeatures
+    It 'returns identical rows through the alias and canonical getter without the retired rows' {
+        $canonical = @(Get-XdrEndpointAdvancedFeatures -ErrorAction Stop)
+        $aliased = @(Get-XdrEndpointOptionalFeatures -ErrorAction Stop)
 
-        $alias.Definition | Should -Be 'Get-XdrEndpointConfigurationAdvancedFeatures'
-        (Get-Command Get-XdrEndpointConfigurationOptionalFeatures).CommandType | Should -Be 'Alias'
+        (ConvertTo-Json -InputObject $aliased -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $canonical -Compress)
+        $canonical.Name | Should -Not -Contain 'AlwaysRemediatePUA'
+        $canonical.Name | Should -Not -Contain 'EnableAutomaticAttackDisruption'
+        foreach ($getter in @(
+            'Get-XdrEndpointConfigurationAdvancedFeatures'
+            'Get-XdrEndpointConfigurationIntuneConnection'
+            'Get-XdrEndpointConfigurationLiveResponse'
+            'Get-XdrEndpointConfigurationPreviewFeature'
+            'Get-XdrEndpointConfigurationPurviewSharing'
+            'Get-XdrEndpointConfigurationAuthenticatedTelemetry'
+        )) {
+            Should -Invoke $getter -ModuleName XDRInternals -Exactly -Times 2
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+}
+
+Describe 'Endpoint optional features exports' -Tag 'Functions', 'Endpoint', 'ReviewRegression' {
+    It 'exports both aliases after the first default manifest import and removes the retired command' {
+        $manifestPath = Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1'
+        $probePath = Join-Path $TestDrive 'Test-EndpointExports.ps1'
+        @'
+param([string]$ManifestPath)
+$ErrorActionPreference = 'Stop'
+$module = Import-Module $ManifestPath -PassThru
+foreach ($name in 'Get-XdrEndpointOptionalFeatures', 'Get-XdrEndpointConfigurationOptionalFeatures') {
+    $alias = Get-Command $name -CommandType Alias
+    if (-not $module.ExportedAliases.ContainsKey($name)) { throw "Missing exported alias: $name" }
+    $alias.Definition
+}
+if (Get-Command Get-XdrEndpointConfigurationPotentiallyUnwantedApplications -ErrorAction SilentlyContinue) {
+    throw 'The retired getter is still discoverable.'
+}
+'@ | Set-Content -LiteralPath $probePath
+
+        $definitions = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $probePath $manifestPath
+        $LASTEXITCODE | Should -Be 0
+        ($definitions -join ',') | Should -BeExactly 'Get-XdrEndpointAdvancedFeatures,Get-XdrEndpointConfigurationAdvancedFeatures'
     }
 }
 

@@ -326,10 +326,6 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_properties"
   },
   {
-    "Cmdlet": "Get-XdrEndpointConfigurationPotentiallyUnwantedApplications",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/properties/"
-  },
-  {
     "Cmdlet": "Get-XdrEndpointConfigurationPreviewFeature",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/GetPreviewExperienceSetting"
   },

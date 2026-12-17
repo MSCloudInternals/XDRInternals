@@ -115,7 +115,6 @@
         "Get-XdrEndpointConfigurationIntuneConnection",
         "Get-XdrEndpointConfigurationIsolationAllowRule",
         "Get-XdrEndpointConfigurationLiveResponse",
-        "Get-XdrEndpointConfigurationPotentiallyUnwantedApplications",
         "Get-XdrEndpointConfigurationPreviewFeature",
         "Get-XdrEndpointConfigurationPurviewSharing",
         "Get-XdrEndpointDevice",

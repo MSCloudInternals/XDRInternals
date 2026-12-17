@@ -90,6 +90,7 @@
         @{ Label = 'an error object'; Content = '{"error":{"message":"ResponseFixtureMarker"}}'; Expected = '*reported a failure*' }
         @{ Label = 'unknown keys only'; Content = '{"Future":false}'; Expected = '*no recognized settings*' }
         @{ Label = 'an incorrectly cased key'; Content = '{"surfaceAlertDesc":false}'; Expected = '*no recognized settings*' }
+        @{ Label = 'a key with an invisible extra character'; Content = '{"SurfaceAlert\u200bDesc":false}'; Expected = '*no recognized settings*' }
         @{ Label = 'an error mixed with settings'; Extra = ',"error":{"message":"ResponseFixtureMarker"}'; Expected = '*reported a failure*' }
         @{ Label = 'explicit failure mixed with settings'; Extra = ',"Success":false,"message":"ResponseFixtureMarker"'; Expected = '*reported a failure*' }
         @{ Label = 'a string setting mixed with valid Booleans'; Replacement = '"ResponseFixtureMarker"'; Expected = '*non-Boolean*' }
@@ -155,6 +156,7 @@
             $destinationUri = "http://127.0.0.1:$($destination.LocalEndpoint.Port)"
             $webSession = $connection.Session
             $webSession.Headers['X-Original'] = 'original'
+            $webSession.Headers['Comparer'] = 'custom'
             $originalHeaders = $webSession.Headers
             $cookies = $webSession.Cookies
             $cookies.Add([uri]$sourceUri, [Net.Cookie]::new('fixture', 'original'))
@@ -218,6 +220,7 @@
             }
             foreach ($request in $requests) {
                 $request['X-Original'] | Should -BeExactly 'original'
+                $request['Comparer'] | Should -BeExactly 'custom'
                 $request['Cookie'] | Should -BeExactly 'fixture=original'
             }
             [object]::ReferenceEquals($webSession.Headers, $originalHeaders) | Should -BeTrue

@@ -61,7 +61,7 @@
         $originalHeaders = $session.Headers
         try {
             $session.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
-                $originalHeaders, $originalHeaders.Comparer
+                $originalHeaders, $originalHeaders.get_Comparer()
             )
             Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
         } catch {
@@ -95,7 +95,7 @@
         if (($key -eq 'error' -and $null -ne $value) -or ($key -eq 'success' -and $value -is [bool] -and -not $value)) {
             throw 'The Defender XDR advanced features response reported a failure.'
         }
-        if ($key -cin $knownSettings) {
+        if ($knownSettings.Contains($key)) {
             if ($value -isnot [bool]) {
                 throw 'The Defender XDR advanced features response contained a non-Boolean setting.'
             }

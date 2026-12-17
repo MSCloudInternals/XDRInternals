@@ -1,13 +1,21 @@
-﻿function Read-XdrPortalSettings {
+﻿function Read-XdrPortalSettingsObject {
     <#
     .SYNOPSIS
         Reads a Defender portal settings object with isolated HTTP and JSON diagnostics.
+
+    .DESCRIPTION
+        Reads and validates a JSON response inside the portal transport runspace.
+        Emits the parsed settings object when the response has an object at its root.
+
     .PARAMETER Uri
         The settings endpoint.
     .PARAMETER Connection
         The active portal connection snapshot.
     .PARAMETER SettingName
         The settings name used in caller-facing errors.
+
+    .EXAMPLE
+        Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
     #>
     [CmdletBinding()]
     param (
@@ -68,5 +76,7 @@
     if ($response.InvalidJson) {
         throw "The Defender XDR $SettingName response contained invalid JSON."
     }
-    return ,$response.Settings
+    if ($response.Settings -is [System.Collections.IDictionary]) {
+        return $response.Settings
+    }
 }

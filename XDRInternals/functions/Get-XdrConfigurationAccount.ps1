@@ -47,8 +47,8 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings'
-    $settings = Read-XdrPortalSettings -Uri $uri -Connection $connection -SettingName 'Account settings'
-    if ($settings -isnot [System.Collections.IDictionary]) {
+    $settings = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
+    if ($null -eq $settings) {
         throw 'Expected a Defender XDR Account settings object.'
     }
     $knownSettings = 'GeoRegion', 'RetentionPolicy', 'MinEndpoints', 'MaxEndpoints',

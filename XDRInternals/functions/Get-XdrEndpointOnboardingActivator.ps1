@@ -66,7 +66,19 @@
             }
         }
 
-        $response = Invoke-XdrOnboardingActivatorRequest -Uri $uri -WebSession $connection.Session -Headers $connection.Headers
+        $response = Invoke-XdrIsolatedHttpRequest -Request @{
+            Uri = $uri
+            Method = 'Get'
+            WebSession = $connection.Session
+            Headers = $connection.Headers
+        } -Send {
+            param($Request)
+            try {
+                Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
+            } catch {
+                return
+            }
+        }
 
         if ($null -eq $response) {
             throw 'The Windows onboarding activator list request failed.'

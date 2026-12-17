@@ -94,7 +94,22 @@
                     $pageNumber++
                     $Uri = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list'
                     $body = ConvertTo-Json -InputObject $requestBody -Compress
-                    $pageResponse = Invoke-XdrIncidentCaseListRequest -Uri $Uri -Body $body -WebSession $script:session -Headers $script:headers
+                    $request = @{ Uri = $Uri; Method = 'Post'; Body = $body; ContentType = 'application/json' }
+                    if ($null -ne $script:session) { $request.WebSession = $script:session }
+                    if ($null -ne $script:headers) { $request.Headers = $script:headers }
+                    $pageResponse = Invoke-XdrIsolatedHttpRequest -Request $request -Send {
+                        param($Request)
+                        try {
+                            $status = $null
+                            $response = Microsoft.PowerShell.Utility\Invoke-RestMethod @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Stop -StatusCodeVariable status
+                            if ($status -is [int]) {
+                                if ($status -lt 200 -or $status -ge 300) { $response = $null }
+                                [pscustomobject]@{ Status = $status; Response = $response }
+                            }
+                        } catch {
+                            return
+                        }
+                    }
                     $result = $pageResponse.Response
                 }
             } catch {

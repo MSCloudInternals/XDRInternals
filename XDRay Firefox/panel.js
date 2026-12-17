@@ -180,17 +180,20 @@ function processRequest(request) {
             if (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
+                matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
                 const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState';
-                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment) &&
+                const unifiedExclusion = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion';
+                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment || unifiedExclusion) &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
-                // An explicitly empty device containment capture must not reuse a previous URL-cached body.
-                const knownEmpty = deviceContainment && !request.request.postData &&
-                    (request.request.bodySize === 0 || (!hasBodyMetadata && headers['content-length']?.trim() === '0'));
+                // A known-empty capture must not reuse a previous same-URL request body.
+                const knownEmpty = !request.request.postData &&
+                    ((deviceContainment || unifiedExclusion) && request.request.bodySize === 0 ||
+                        deviceContainment && !hasBodyMetadata && headers['content-length']?.trim() === '0');
                 applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData,
                     knownEmpty ? null : response, hasBodyMetadata);
             }

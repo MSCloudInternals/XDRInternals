@@ -65,6 +65,8 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
+    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User"'],
+    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity/global-exclusion', '-Area "User" -Scope "Global"'],
     ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
@@ -160,7 +162,7 @@ const groupedForm = 'a=a%2Bb&a=a+b&b+%26+c=O%27Neil+%24name&empty=';
 for (const browser of ['XDRay', 'XDRay Firefox']) {
     for (const [cmdlet, path, type] of endpoints) {
         const url = 'https://security.microsoft.com/apiproxy' + path;
-        const typeArgument = type === '-Hidden' ? ' -Hidden' : type ? ` -Type "${type}"` : '';
+        const typeArgument = type?.startsWith('-') ? ` ${type}` : type ? ` -Type "${type}"` : '';
         const getter = `# ${cmdlet}\n${cmdlet}${typeArgument}`;
         const odataUrl = url + "?$filter=Name%20eq%20'O''Neil'&$select=Name&extra=a%2Bb&extra=";
         const cached = (method, body) => ({ method, requestBody: raw(body) });
@@ -204,7 +206,8 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState'].includes(cmdlet)) {
+        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState',
+            'Get-XdrConfigurationAttackDisruptionExclusion'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
@@ -219,6 +222,9 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             assert.equal(capture({ method: 'GET', url, bodySize: 0,
                 headers: [{ name: 'Content-Length', value: '0' }] }), getter);
             assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
+            if (cmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion') {
+                assert.equal(capture({ method: 'GET', url, bodySize: 0 }, cached('GET', json)), getter);
+            }
         });
 
         test(`${browser} ${cmdlet}${typeArgument}: generic replay through mocked PowerShell transport`, async t => {
@@ -293,5 +299,15 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         });
         assert.match(code, /^Invoke-XdrRestMethod /);
         assert.ok(code.includes(filter));
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} User exclusion requires the exact path`, async () => {
+        const capture = await loadCapture(browser);
+        const base = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/';
+        for (const path of ['identity', 'Identity/', '%49dentity', 'Identity/Global-Exclusion', 'Identity/global-exclusion/']) {
+            assert.match(capture({ method: 'GET', url: base + path }), /^Invoke-XdrRestMethod /);
+        }
     });
 }

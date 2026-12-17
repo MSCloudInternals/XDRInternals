@@ -95,6 +95,7 @@
         "Get-XdrCloudAppsGeneralSetting",
         "Get-XdrCloudAppsGovernance",
         "Get-XdrCloudAppsPolicy",
+        "Get-XdrConfigurationAdvancedFeatures",
         "Get-XdrConfigurationAlertServiceSetting",
         "Get-XdrConfigurationAlertTuning",
         "Get-XdrConfigurationAssetRuleManagement",

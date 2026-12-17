@@ -245,6 +245,10 @@
     }
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAdvancedFeatures",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationAlertServiceSetting",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/alertsApiService/workloads/disabled"
   },

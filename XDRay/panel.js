@@ -203,7 +203,8 @@ function processRequest(request) {
                 timestamp: new Date().toISOString()
             };
 
-            if (matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
+            if (matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
+                matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||

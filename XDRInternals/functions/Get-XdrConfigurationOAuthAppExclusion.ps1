@@ -48,10 +48,29 @@
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
     $exclusion = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions'
-    # Accept the observed bare envelope. Extra keys could signal a failure or continuation.
-    if ($null -eq $exclusion -or $exclusion.get_Count() -ne 2 -or
+    if ($null -eq $exclusion -or
         $null -eq $exclusion['ExclusionType'] -or $exclusion['Exclusions'] -isnot [array]) {
         throw 'Expected a complete Defender XDR OAuth app exclusions object with ExclusionType and an Exclusions array.'
+    }
+
+    foreach ($key in $exclusion.get_Keys()) {
+        $value = $exclusion[$key]
+        $incomplete = switch -Regex ($key) {
+            '^(nextLink|@odata\.nextLink|nextPageLink|continuation|continuationToken|skipToken|@odata\.deltaLink)$' {
+                $null -ne $value -and ($value -isnot [string] -or -not [string]::IsNullOrWhiteSpace($value))
+            }
+            '^(hasMore|isPartial)$' { $value -is [bool] -and $value }
+            '^(isComplete|success)$' { $value -is [bool] -and -not $value }
+            '^error$' { $null -ne $value }
+            '^errors$' { $null -ne $value -and ($value -isnot [array] -or $value.Length -gt 0) }
+            '^(count|totalCount|@odata\.count)$' {
+                ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and
+                    $value -ne $exclusion['Exclusions'].Length
+            }
+        }
+        if ($incomplete) {
+            throw 'The Defender XDR OAuth app exclusions response reported a failure or incomplete results.'
+        }
     }
 
     Assert-XdrPortalConnection -Connection $connection

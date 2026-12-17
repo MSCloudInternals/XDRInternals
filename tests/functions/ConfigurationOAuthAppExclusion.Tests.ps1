@@ -66,19 +66,35 @@
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 4
     }
 
+    It 'preserves benign completion metadata and unknown fields on cold and warm reads' {
+        $complete = '{"Exclusions":[{"Fixture":null}],"ExclusionType":0,"totalCount":1,"Count":1,"nextLink":null,"hasMore":false,"isPartial":false,"success":true,"errors":[],"Other":{"state":"uninterpreted"}}'
+        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        foreach ($read in 1..2) {
+            ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $complete
+        }
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'rejects <Label> before caching' -ForEach @(
         @{ Label = 'partial HTTP content'; Status = 206; Expected = '*HTTP 206*' }
         @{ Label = 'an unavailable feature'; Status = 404; Expected = '*HTTP 404*' }
         @{ Label = 'invalid JSON'; InvalidJson = $true; Expected = '*invalid JSON*' }
         @{ Label = 'an array at the root'; Body = '[{"ExclusionType":0,"Exclusions":[]}]' }
         @{ Label = 'an error envelope'; Body = '{"error":{"message":"ResponseFixtureMarker"}}' }
-        @{ Label = 'an error mixed with settings'; Body = '{"ExclusionType":0,"Exclusions":[],"error":"ResponseFixtureMarker"}' }
+        @{ Label = 'an error mixed with settings'; Body = '{"ExclusionType":0,"Exclusions":[],"error":"ResponseFixtureMarker"}'; Expected = '*failure or incomplete*' }
         @{ Label = 'a missing discriminator'; Body = '{"Exclusions":[]}' }
         @{ Label = 'a null discriminator'; Body = '{"ExclusionType":null,"Exclusions":[]}' }
         @{ Label = 'a missing array'; Body = '{"ExclusionType":0}' }
         @{ Label = 'a null array'; Body = '{"ExclusionType":0,"Exclusions":null}' }
         @{ Label = 'an object instead of an array'; Body = '{"ExclusionType":0,"Exclusions":{}}' }
-        @{ Label = 'a continuation marker'; Body = '{"ExclusionType":0,"Exclusions":[],"nextLink":"ResponseFixtureMarker"}' }
+        @{ Label = 'a continuation marker'; Body = '{"ExclusionType":0,"Exclusions":[],"nextLink":"ResponseFixtureMarker"}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'an OData continuation'; Body = '{"ExclusionType":0,"Exclusions":[],"@odata.nextLink":"ResponseFixtureMarker"}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'additional rows'; Body = '{"ExclusionType":0,"Exclusions":[],"hasMore":true}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a partial response'; Body = '{"ExclusionType":0,"Exclusions":[],"isPartial":true}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'an incomplete response'; Body = '{"ExclusionType":0,"Exclusions":[],"isComplete":false}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'an explicit failure'; Body = '{"ExclusionType":0,"Exclusions":[],"Success":false}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a populated error list'; Body = '{"ExclusionType":0,"Exclusions":[],"errors":["ResponseFixtureMarker"]}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a reported count exceeding the row count'; Body = '{"ExclusionType":0,"Exclusions":[],"totalCount":1}'; Expected = '*failure or incomplete*' }
     ) {
         if ($Status) { $response.StatusCode = $Status }
         if ($InvalidJson) { $response.InvalidJson = $true }

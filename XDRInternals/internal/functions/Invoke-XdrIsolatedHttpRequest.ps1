@@ -1,4 +1,20 @@
 ﻿function Invoke-XdrIsolatedHttpRequest {
+    <#
+    .SYNOPSIS
+        Runs a native HTTP request with isolated diagnostics.
+
+    .DESCRIPTION
+        Returns the single result from the request script and restores the supplied session's redirect limit.
+
+    .PARAMETER Request
+        The native request arguments passed to the script.
+
+    .PARAMETER Send
+        The script that sends the request and chooses which result to return.
+
+    .EXAMPLE
+        Invoke-XdrIsolatedHttpRequest -Request $request -Send $send
+    #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]

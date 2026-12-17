@@ -6,8 +6,9 @@
     .DESCRIPTION
         Reads the settings shown under Microsoft Defender XDR > Advanced features
         in the Defender portal. Returns one object with the original JSON keys and values,
-        including additional fields returned by the service. The settings are cached per
-        tenant for 30 minutes.
+        including additional fields returned by the service. The response must contain
+        at least one recognized Boolean setting. The settings are cached per tenant
+        for 30 minutes.
 
     .PARAMETER Force
         Refreshes the advanced feature settings cache for the active tenant.
@@ -55,10 +56,18 @@
         Headers = $connection.Headers
     } -Send {
         param($Request)
+        # Invoke-WebRequest merges explicit headers into the supplied session.
+        $session = $Request.WebSession
+        $originalHeaders = $session.Headers
         try {
+            $session.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
+                $originalHeaders, $originalHeaders.Comparer
+            )
             Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
         } catch {
             return
+        } finally {
+            $session.Headers = $originalHeaders
         }
     }
 
@@ -78,10 +87,23 @@
     if ($settings -isnot [System.Collections.IDictionary]) {
         throw 'Expected a Defender XDR advanced features settings object.'
     }
-    foreach ($key in 'RedirectAlertsToAttackStory', 'IsEnhancedTelemetryEnabled', 'ExcludeSentinelAlertsFromXDRCorrelation', 'SurfaceAlertDesc', 'UseCasesOverIncidents') {
-        if (-not $settings.Contains($key)) {
-            throw 'The Defender XDR advanced features settings object is incomplete.'
+    $knownSettings = 'RedirectAlertsToAttackStory', 'IsEnhancedTelemetryEnabled',
+        'ExcludeSentinelAlertsFromXDRCorrelation', 'SurfaceAlertDesc', 'UseCasesOverIncidents'
+    $hasKnownSetting = $false
+    foreach ($key in $settings.get_Keys()) {
+        $value = $settings[$key]
+        if (($key -eq 'error' -and $null -ne $value) -or ($key -eq 'success' -and $value -is [bool] -and -not $value)) {
+            throw 'The Defender XDR advanced features response reported a failure.'
         }
+        if ($key -cin $knownSettings) {
+            if ($value -isnot [bool]) {
+                throw 'The Defender XDR advanced features response contained a non-Boolean setting.'
+            }
+            $hasKnownSetting = $true
+        }
+    }
+    if (-not $hasKnownSetting) {
+        throw 'The Defender XDR advanced features response contained no recognized settings.'
     }
 
     Assert-XdrPortalConnection -Connection $connection

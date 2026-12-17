@@ -2,6 +2,15 @@
     BeforeAll {
         $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
         $json = '{"RedirectAlertsToAttackStory":false,"IsEnhancedTelemetryEnabled":true,"ExcludeSentinelAlertsFromXDRCorrelation":false,"SurfaceAlertDesc":true,"UseCasesOverIncidents":false,"Future":{"Flag":true,"flag":false,"Date":"2026-01-01T00:00:00Z"}}'
+        $nativeTransport = & (Get-Module XDRInternals) { (Get-Command Invoke-XdrIsolatedHttpRequest).ScriptBlock }
+    }
+
+    It 'accepts a single recognized false value and preserves unknown keys and omissions' {
+        $partial = '{"Count":0,"SurfaceAlertDesc":false,"surfaceAlertDesc":"future","Keys":null}'
+        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Content = $partial } } -ModuleName XDRInternals
+        ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
+        ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     BeforeEach {
@@ -78,12 +87,20 @@
         @{ Label = 'truncated JSON'; Content = '{"a":"ResponseFixtureMarker"'; Expected = '*invalid JSON*' }
         @{ Label = 'an array'; Content = '[{"a":"ResponseFixtureMarker"}]'; Expected = '*settings object*' }
         @{ Label = 'null'; Content = 'null'; Expected = '*settings object*' }
-        @{ Label = 'an error object'; Content = '{"message":"ResponseFixtureMarker"}'; Expected = '*incomplete*' }
-        @{ Label = 'a partial settings object'; Content = '{"SurfaceAlertDesc":false}'; Expected = '*incomplete*' }
-        @{ Label = 'an incorrectly cased key'; Content = 'wrong case fixture'; Expected = '*incomplete*' }
+        @{ Label = 'an error object'; Content = '{"error":{"message":"ResponseFixtureMarker"}}'; Expected = '*reported a failure*' }
+        @{ Label = 'unknown keys only'; Content = '{"Future":false}'; Expected = '*no recognized settings*' }
+        @{ Label = 'an incorrectly cased key'; Content = '{"surfaceAlertDesc":false}'; Expected = '*no recognized settings*' }
+        @{ Label = 'an error mixed with settings'; Extra = ',"error":{"message":"ResponseFixtureMarker"}'; Expected = '*reported a failure*' }
+        @{ Label = 'explicit failure mixed with settings'; Extra = ',"Success":false,"message":"ResponseFixtureMarker"'; Expected = '*reported a failure*' }
+        @{ Label = 'a string setting mixed with valid Booleans'; Replacement = '"ResponseFixtureMarker"'; Expected = '*non-Boolean*' }
+        @{ Label = 'an object setting mixed with valid Booleans'; Replacement = '{"message":"ResponseFixtureMarker"}'; Expected = '*non-Boolean*' }
+        @{ Label = 'a numeric setting mixed with valid Booleans'; Replacement = '0'; Expected = '*non-Boolean*' }
+        @{ Label = 'a null setting mixed with valid Booleans'; Replacement = 'null'; Expected = '*non-Boolean*' }
     ) {
-        $response = @{ StatusCode = 200; Content = if ($Content -eq 'wrong case fixture') {
-            $json.Replace('"SurfaceAlertDesc"', '"surfaceAlertDesc"')
+        $response = @{ StatusCode = 200; Content = if ($Extra) {
+            $json.Substring(0, $json.Length - 1) + $Extra + '}'
+        } elseif ($Replacement) {
+            $json.Replace('"SurfaceAlertDesc":true', '"SurfaceAlertDesc":' + $Replacement)
         } else {
             $Content
         } }
@@ -121,5 +138,95 @@
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
         $cache = & (Get-Module XDRInternals) { Get-XdrCache -CacheKey GetXdrConfigurationAdvancedFeatures -TenantId tenant-a }
         $cache | Should -BeNullOrEmpty
+    }
+
+    It 'keeps native request headers out of a later cross-origin redirect after HTTP <Status>' -ForEach @(
+        @{ Status = '200 OK' }
+        @{ Status = '302 Found' }
+        @{ Status = '403 Forbidden' }
+    ) {
+        $source = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $destination = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $server = $null
+        try {
+            $source.Start()
+            $destination.Start()
+            $sourceUri = "http://127.0.0.1:$($source.LocalEndpoint.Port)"
+            $destinationUri = "http://127.0.0.1:$($destination.LocalEndpoint.Port)"
+            $webSession = $connection.Session
+            $webSession.Headers['X-Original'] = 'original'
+            $originalHeaders = $webSession.Headers
+            $cookies = $webSession.Cookies
+            $cookies.Add([uri]$sourceUri, [Net.Cookie]::new('fixture', 'original'))
+            $webSession.MaximumRedirection = 4
+
+            $server = Start-ThreadJob -ArgumentList $source, $destination, $destinationUri, $Status, $json -ScriptBlock {
+                param($Origin, $Target, $TargetUri, $ReaderStatus, $SettingsBody)
+                $exchanges = @(
+                    @{ Listener = $Origin; Status = $ReaderStatus; Body = $SettingsBody; Location = "$TargetUri/reader-redirect" }
+                    @{ Listener = $Origin; Status = '302 Found'; Body = ''; Location = "$TargetUri/landing" }
+                    @{ Listener = $Target; Status = '200 OK'; Body = ''; Location = '' }
+                )
+                foreach ($exchange in $exchanges) {
+                    $client = $exchange.Listener.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+                    try {
+                        $client.ReceiveTimeout = 4000
+                        $stream = $client.GetStream()
+                        $reader = [IO.StreamReader]::new($stream)
+                        $requestLine = $reader.ReadLine()
+                        $headers = @{}
+                        while ($line = $reader.ReadLine()) {
+                            $name, $value = $line -split ':', 2
+                            $headers[$name] = $value.Trim()
+                        }
+                        $headers['Request-Line'] = $requestLine
+                        $headers
+                        $packet = "HTTP/1.1 $($exchange.Status)`r`nLocation: $($exchange.Location)`r`nContent-Type: application/json`r`nContent-Length: $($exchange.Body.Length)`r`nConnection: close`r`n`r`n$($exchange.Body)"
+                        $stream.Write([Text.Encoding]::ASCII.GetBytes($packet))
+                    } finally {
+                        $client.Dispose()
+                    }
+                }
+            }
+
+            Mock Invoke-XdrIsolatedHttpRequest {
+                $Request.Uri = "$sourceUri/reader"
+                $Request.ConnectionTimeoutSeconds = 3
+                $Request.OperationTimeoutSeconds = 3
+                & $nativeTransport -Request $Request -Send $Send
+            } -ModuleName XDRInternals
+
+            if ($Status -eq '200 OK') {
+                (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeTrue
+            } else {
+                { Get-XdrConfigurationAdvancedFeatures } | Should -Throw "*HTTP $($Status.Split(' ')[0])*"
+            }
+
+            # Follow a refresh-like redirect with the same session and no request headers.
+            $null = Invoke-WebRequest -Uri "$sourceUri/refresh" -WebSession $webSession -OperationTimeoutSeconds 3
+            $requests = @(Receive-Job -Job $server -Wait -ErrorAction Stop)
+            $requests.Count | Should -Be 3
+            $requests[0]['Request-Line'] | Should -BeLike 'GET /reader HTTP/*'
+            $requests[0]['x-tid'] | Should -BeExactly 'tenant-a'
+            $requests[0]['tenant-id'] | Should -BeExactly 'tenant-a'
+            $requests[0]['X-XSRF-TOKEN'] | Should -BeExactly 'RequestFixtureMarker'
+            $requests[2]['Request-Line'] | Should -BeLike 'GET /landing HTTP/*'
+            foreach ($request in $requests[1..2]) {
+                $request.ContainsKey('x-tid') | Should -BeFalse
+                $request.ContainsKey('tenant-id') | Should -BeFalse
+                $request.ContainsKey('X-XSRF-TOKEN') | Should -BeFalse
+            }
+            foreach ($request in $requests) {
+                $request['X-Original'] | Should -BeExactly 'original'
+                $request['Cookie'] | Should -BeExactly 'fixture=original'
+            }
+            [object]::ReferenceEquals($webSession.Headers, $originalHeaders) | Should -BeTrue
+            [object]::ReferenceEquals($webSession.Cookies, $cookies) | Should -BeTrue
+            $webSession.MaximumRedirection | Should -Be 4
+        } finally {
+            $source.Stop()
+            $destination.Stop()
+            if ($server) { Remove-Job -Job $server -Force }
+        }
     }
 }

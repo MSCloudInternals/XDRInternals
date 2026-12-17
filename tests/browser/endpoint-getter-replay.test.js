@@ -63,6 +63,8 @@ async function loadCapture(browser) {
 }
 
 const endpoints = [
+    ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
+    ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
     ['Get-XdrEndpointWebContentFilteringPolicy', '/mtp/userRequests/webcategory/policies'],
     ['Get-XdrEndpointConfigurationCustomCollectionModel', '/mtp/mdeCustomCollection/model'],
@@ -155,7 +157,7 @@ const groupedForm = 'a=a%2Bb&a=a+b&b+%26+c=O%27Neil+%24name&empty=';
 for (const browser of ['XDRay', 'XDRay Firefox']) {
     for (const [cmdlet, path, type] of endpoints) {
         const url = 'https://security.microsoft.com/apiproxy' + path;
-        const typeArgument = type ? ` -Type "${type}"` : '';
+        const typeArgument = type === '-Hidden' ? ' -Hidden' : type ? ` -Type "${type}"` : '';
         const getter = `# ${cmdlet}\n${cmdlet}${typeArgument}`;
         const odataUrl = url + "?$filter=Name%20eq%20'O''Neil'&$select=Name&extra=a%2Bb&extra=";
         const cached = (method, body) => ({ method, requestBody: raw(body) });
@@ -232,6 +234,14 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 }
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} only exact activator list URLs use the getter`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator';
+        for (const suffix of ['/list', '/ListHidden/', '/%4Cist', '/Download']) {
+            assert.match(capture({ method: 'GET', url: root + suffix }), /^Invoke-XdrRestMethod /);
+        }
+    });
+
     test(`${browser} incident case detail preserves the decimal string CaseId`, async () => {
         const capture = await loadCapture(browser);
         const root = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents';

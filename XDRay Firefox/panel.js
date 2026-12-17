@@ -177,7 +177,8 @@ function processRequest(request) {
                 body,
                 timestamp: new Date().toISOString()
             };
-            if (matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
+            if (matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
+                matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
@@ -371,6 +372,10 @@ function generatePowerShellCode(data) {
         code += `${data.cmdlet}`;
         if (data.parameters) {
             for (const [paramName, sourcePath] of Object.entries(data.parameters)) {
+                if (data.cmdlet === 'Get-XdrEndpointOnboardingActivator' && paramName === 'Hidden' && sourcePath === 'fixed:true') {
+                    code += ' -Hidden';
+                    continue;
+                }
                 const value = resolveValue(data, sourcePath);
                 if (value !== undefined && value !== null) {
                     const escapedValue = escapeForPowerShell(value);

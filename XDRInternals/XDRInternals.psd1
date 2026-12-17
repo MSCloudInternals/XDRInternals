@@ -132,6 +132,7 @@
         "Get-XdrEndpointDeviceVendor",
         "Get-XdrEndpointDeviceWindowsReleaseVersion",
         "Get-XdrEndpointLicenseReport",
+        "Get-XdrEndpointOnboardingActivator",
         "Get-XdrEndpointOnboardingStatus",
         "Get-XdrEndpointWebContentFilteringPolicy",
         "Get-XdrExposureManagementRecommendations",

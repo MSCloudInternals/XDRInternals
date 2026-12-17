@@ -406,6 +406,17 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
   },
   {
+    "Cmdlet": "Get-XdrEndpointOnboardingActivator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointOnboardingActivator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden",
+    "Parameters": {
+      "Hidden": "fixed:true"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrEndpointOnboardingStatus",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/EndpointOnboardingStatus"
   },

@@ -406,6 +406,10 @@ function Get-ScopedApiParameterMapping {
         return @{}
     }
 
+    if ($CmdletName -eq 'Get-XdrEndpointOnboardingActivator' -and $Uri.EndsWith('/ListHidden')) {
+        return @{ Hidden = 'fixed:true' }
+    }
+
     if ($CmdletName -eq 'Get-XdrEndpointConfigurationAttackDisruptionExclusion' -and $AvailableParameters -contains 'Type') {
         switch -Regex ($Uri) {
             '/exclusionsApi/exclusions/IP$' { return @{ Type = 'fixed:IP' } }

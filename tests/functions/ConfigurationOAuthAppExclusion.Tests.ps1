@@ -75,6 +75,18 @@
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'preserves a lower reported count represented as <Label>' -ForEach @(
+        @{ Label = 'a number'; CountJson = '0' }
+        @{ Label = 'a numeric string'; CountJson = '"0"' }
+    ) {
+        $complete = '{"ExclusionType":0,"Exclusions":[{"Fixture":null}],"totalCount":' + $CountJson + '}'
+        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        foreach ($read in 1..2) {
+            ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $complete
+        }
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'rejects <Label> before caching' -ForEach @(
         @{ Label = 'partial HTTP content'; Status = 206; Expected = '*HTTP 206*' }
         @{ Label = 'an unavailable feature'; Status = 404; Expected = '*HTTP 404*' }

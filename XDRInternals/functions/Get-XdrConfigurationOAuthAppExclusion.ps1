@@ -71,7 +71,7 @@
                     [bigint]::TryParse($value, [System.Globalization.NumberStyles]::Integer,
                         [System.Globalization.CultureInfo]::InvariantCulture, [ref]$reportedCount) -and $reportedCount -gt $rowCount
                 } else {
-                    ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and $value -ne $rowCount
+                    ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and $value -gt $rowCount
                 }
             }
         }

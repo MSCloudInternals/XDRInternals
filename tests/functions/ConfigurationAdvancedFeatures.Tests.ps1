@@ -13,6 +13,22 @@
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
+    It 'preserves the <Label> nullable settings shape on cold, warm, and forced reads' -ForEach @(
+        @{ Label = 'ShareMyLabs'; BooleanCount = 2; NullCount = 3; Content = '{"RedirectAlertsToAttackStory":null,"IsEnhancedTelemetryEnabled":false,"ExcludeSentinelAlertsFromXDRCorrelation":null,"SurfaceAlertDesc":true,"UseCasesOverIncidents":null}' }
+        @{ Label = 'LAB2'; BooleanCount = 1; NullCount = 4; Content = '{"RedirectAlertsToAttackStory":null,"IsEnhancedTelemetryEnabled":null,"ExcludeSentinelAlertsFromXDRCorrelation":null,"SurfaceAlertDesc":false,"UseCasesOverIncidents":null}' }
+        @{ Label = 'all-null subset'; BooleanCount = 0; NullCount = 1; Content = '{"SurfaceAlertDesc":null}' }
+    ) {
+        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Content = $Content } } -ModuleName XDRInternals
+
+        foreach ($read in 'cold', 'warm', 'forced') {
+            $settings = Get-XdrConfigurationAdvancedFeatures -Force:($read -eq 'forced')
+            @($settings.get_Values() | Where-Object { $_ -is [bool] }).Count | Should -Be $BooleanCount
+            @($settings.get_Values() | Where-Object { $null -eq $_ }).Count | Should -Be $NullCount
+            ConvertTo-Json -InputObject $settings -Compress | Should -BeExactly $Content
+        }
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+    }
+
     BeforeEach {
         $originalCache = & (Get-Module XDRInternals) {
             $original = $script:XdrCacheStore
@@ -93,10 +109,9 @@
         @{ Label = 'a key with an invisible extra character'; Content = '{"SurfaceAlert\u200bDesc":false}'; Expected = '*no recognized settings*' }
         @{ Label = 'an error mixed with settings'; Extra = ',"error":{"message":"ResponseFixtureMarker"}'; Expected = '*reported a failure*' }
         @{ Label = 'explicit failure mixed with settings'; Extra = ',"Success":false,"message":"ResponseFixtureMarker"'; Expected = '*reported a failure*' }
-        @{ Label = 'a string setting mixed with valid Booleans'; Replacement = '"ResponseFixtureMarker"'; Expected = '*non-Boolean*' }
-        @{ Label = 'an object setting mixed with valid Booleans'; Replacement = '{"message":"ResponseFixtureMarker"}'; Expected = '*non-Boolean*' }
-        @{ Label = 'a numeric setting mixed with valid Booleans'; Replacement = '0'; Expected = '*non-Boolean*' }
-        @{ Label = 'a null setting mixed with valid Booleans'; Replacement = 'null'; Expected = '*non-Boolean*' }
+        @{ Label = 'a string setting mixed with valid Booleans'; Replacement = '"ResponseFixtureMarker"'; Expected = '*neither Boolean nor null*' }
+        @{ Label = 'an object setting mixed with valid Booleans'; Replacement = '{"message":"ResponseFixtureMarker"}'; Expected = '*neither Boolean nor null*' }
+        @{ Label = 'a numeric setting mixed with valid Booleans'; Replacement = '0'; Expected = '*neither Boolean nor null*' }
     ) {
         $response = @{ StatusCode = 200; Content = if ($Extra) {
             $json.Substring(0, $json.Length - 1) + $Extra + '}'

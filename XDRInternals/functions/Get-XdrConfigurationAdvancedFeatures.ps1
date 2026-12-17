@@ -7,8 +7,9 @@
         Reads the settings shown under Microsoft Defender XDR > Advanced features
         in the Defender portal. Returns one object with the original JSON keys and values,
         including additional fields returned by the service. The response must contain
-        at least one recognized Boolean setting. The settings are cached per tenant
-        for 30 minutes.
+        at least one recognized setting. Recognized values can be Boolean or null.
+        Explicit null values and omitted keys are preserved. Settings are cached per
+        tenant for 30 minutes.
 
     .PARAMETER Force
         Refreshes the advanced feature settings cache for the active tenant.
@@ -96,8 +97,8 @@
             throw 'The Defender XDR advanced features response reported a failure.'
         }
         if ($knownSettings.Contains($key)) {
-            if ($value -isnot [bool]) {
-                throw 'The Defender XDR advanced features response contained a non-Boolean setting.'
+            if ($null -ne $value -and $value -isnot [bool]) {
+                throw 'The Defender XDR advanced features response contained a setting that was neither Boolean nor null.'
             }
             $hasKnownSetting = $true
         }

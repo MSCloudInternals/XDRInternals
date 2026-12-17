@@ -1,4 +1,4 @@
-Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
+﻿Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
         $originalCache = & (Get-Module XDRInternals) {
             $original = $script:XdrCacheStore

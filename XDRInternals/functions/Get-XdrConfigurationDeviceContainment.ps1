@@ -1,4 +1,4 @@
-function Get-XdrConfigurationDeviceContainment {
+﻿function Get-XdrConfigurationDeviceContainment {
     <#
     .SYNOPSIS
         Retrieves the Defender XDR automated device containment setting.

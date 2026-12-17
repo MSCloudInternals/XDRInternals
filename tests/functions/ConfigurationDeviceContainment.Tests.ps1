@@ -1,0 +1,101 @@
+Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
+    BeforeEach {
+        $originalCache = & (Get-Module XDRInternals) {
+            $original = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            $original
+        }
+        $connection = [pscustomobject]@{
+            TenantId = 'tenant-a'
+            TenantHeader = 'tenant-a'
+            Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            Headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Get-XdrPortalConnectionSnapshot { $connection.PSObject.Copy() } -ModuleName XDRInternals
+    }
+
+    AfterEach {
+        & (Get-Module XDRInternals) { $script:XdrCacheStore = $originalCache }
+    }
+
+    It 'returns the native object for <Json> on an exact bodyless GET' -ForEach @(
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":true}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":false,"FutureSetting":null}' }
+    ) {
+        Mock Invoke-XdrIsolatedHttpRequest {
+            @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $Json -AsHashtable) }
+        } -ModuleName XDRInternals
+
+        foreach ($force in $false, $false, $true) {
+            $result = @(Get-XdrConfigurationDeviceContainment -Force:$force)
+            $result.Count | Should -Be 1
+            $result[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            ConvertTo-Json -InputObject $result[0] -Compress | Should -BeExactly $Json
+        }
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $Request.Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment' -and
+            $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body') -and
+            [object]::ReferenceEquals($Request.WebSession, $connection.Session) -and
+            [object]::ReferenceEquals($Request.Headers, $connection.Headers)
+        }
+    }
+
+    It 'rejects a malformed or unrelated response <Json>' -ForEach @(
+        @{ Json = '[]' }
+        @{ Json = '{"ExclusionType":"IP","Exclusions":[]}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":"false"}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":null}' }
+        @{ Json = '{"isAutomatedIrContainDeviceEnabled":false}' }
+    ) {
+        Mock Invoke-XdrIsolatedHttpRequest {
+            @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate) }
+        } -ModuleName XDRInternals
+
+        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*Boolean IsAutomatedIrContainDeviceEnabled*'
+    }
+
+    It 'refreshes only the active tenant and retries after a denied forced refresh' {
+        $transport = @{ Status = 200; Enabled = $true }
+        Mock Invoke-XdrIsolatedHttpRequest {
+            @{
+                StatusCode = $transport.Status
+                Settings = [System.Management.Automation.OrderedHashtable]@{
+                    IsAutomatedIrContainDeviceEnabled = $transport.Enabled
+                }
+            }
+        } -ModuleName XDRInternals
+
+        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
+        $connection.TenantId = $connection.TenantHeader = 'tenant-b'
+        $transport.Enabled = $false
+        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+
+        $transport.Status = 403
+        { Get-XdrConfigurationDeviceContainment -Force } | Should -Throw '*HTTP 403*'
+        $transport.Status = 200
+        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+
+        $connection.TenantId = $connection.TenantHeader = 'tenant-a'
+        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 4
+    }
+
+    It 'reports denied access through the shared HTTP handling' {
+        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 403 } } -ModuleName XDRInternals
+        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*HTTP 403*'
+    }
+
+    It 'discards the response if the active tenant changes during the read' {
+        Mock Invoke-XdrIsolatedHttpRequest {
+            $connection.TenantId = 'tenant-b'
+            @{
+                StatusCode = 200
+                Settings = (ConvertFrom-Json -InputObject '{"IsAutomatedIrContainDeviceEnabled":true}' -AsHashtable)
+            }
+        } -ModuleName XDRInternals
+
+        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*connection changed*'
+    }
+}

@@ -273,6 +273,10 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/querybuilder/schema"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationDeviceContainment",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationServiceAccountClassification",
     "ApiUri": "https://security.microsoft.com/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
   },

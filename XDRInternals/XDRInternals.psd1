@@ -102,6 +102,7 @@
         "Get-XdrConfigurationAssetRuleManagement",
         "Get-XdrConfigurationCriticalAssetManagementClassification",
         "Get-XdrConfigurationCriticalAssetManagementClassificationSchema",
+        "Get-XdrConfigurationDeviceContainment",
         "Get-XdrConfigurationPreviewFeatures",
         "Get-XdrConfigurationServiceAccountClassification",
         "Get-XdrConfigurationUnifiedRBACWorkload",

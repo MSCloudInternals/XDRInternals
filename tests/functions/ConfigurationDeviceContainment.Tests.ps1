@@ -21,7 +21,7 @@ Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
 
     It 'returns the native object for <Json> on an exact bodyless GET' -ForEach @(
         @{ Json = '{"IsAutomatedIrContainDeviceEnabled":true}' }
-        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":false,"FutureSetting":null}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":false,"FutureSetting":null,"error":null,"success":true}' }
     ) {
         Mock Invoke-XdrIsolatedHttpRequest {
             @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $Json -AsHashtable) }
@@ -85,6 +85,22 @@ Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
     It 'reports denied access through the shared HTTP handling' {
         Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 403 } } -ModuleName XDRInternals
         { Get-XdrConfigurationDeviceContainment } | Should -Throw '*HTTP 403*'
+    }
+
+    It 'rejects <Json> without caching the Boolean' -ForEach @(
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":false,"Success":false}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":true,"success":"false"}' }
+        @{ Json = '{"IsAutomatedIrContainDeviceEnabled":true,"Error":{"code":"Denied"}}' }
+    ) {
+        $payload = @{ Json = $Json }
+        Mock Invoke-XdrIsolatedHttpRequest {
+            @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $payload.Json -AsHashtable) }
+        } -ModuleName XDRInternals
+
+        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*response reported a failure*'
+        $payload.Json = '{"IsAutomatedIrContainDeviceEnabled":false}'
+        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'discards the response if the active tenant changes during the read' {

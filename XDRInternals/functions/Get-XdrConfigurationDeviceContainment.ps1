@@ -50,6 +50,15 @@ function Get-XdrConfigurationDeviceContainment {
         throw 'Expected a Defender XDR device containment settings object with a Boolean IsAutomatedIrContainDeviceEnabled property.'
     }
 
+    foreach ($key in $settings.get_Keys()) {
+        $value = $settings[$key]
+        if (($key -eq 'error' -and $null -ne $value) -or
+            ($key -eq 'success' -and (($value -is [bool] -and -not $value) -or
+                ($value -is [string] -and $value -eq 'false')))) {
+            throw 'The Defender XDR device containment response reported a failure.'
+        }
+    }
+
     Assert-XdrPortalConnection -Connection $connection
     Set-XdrCache -CacheKey $cacheKey -Value $settings -TTLMinutes 30 -TenantId $tenantId
     return $settings

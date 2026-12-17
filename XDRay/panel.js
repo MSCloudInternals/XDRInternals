@@ -205,14 +205,20 @@ function processRequest(request) {
 
             if (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
+                matchedCmdlet === 'Get-XdrConfigurationDeviceContainment' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
-                const hasAccountBody = matchedCmdlet === 'Get-XdrConfigurationAccount' &&
+                const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationDeviceContainment';
+                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment) &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
-                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData, response, hasAccountBody);
+                // An explicitly empty device containment capture must not reuse a previous URL-cached body.
+                const knownEmpty = deviceContainment && !request.request.postData &&
+                    (request.request.bodySize === 0 || (!hasBodyMetadata && headers['content-length']?.trim() === '0'));
+                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData,
+                    knownEmpty ? null : response, hasBodyMetadata);
             }
 
             capturedRequests.push(requestData);
@@ -221,7 +227,7 @@ function processRequest(request) {
     );
 }
 
-function applyEndpointGetterReplay(data, apiUri, postData, response, hasAccountBody) {
+function applyEndpointGetterReplay(data, apiUri, postData, response, hasBodyMetadata) {
     // The background cache uses the URL as its key, so require the captured verb to match.
     const backgroundBody = response?.success && response.method === data.method ? response.body : null;
     const contentType = postData?.mimeType || data.headers['content-type'];
@@ -239,7 +245,7 @@ function applyEndpointGetterReplay(data, apiUri, postData, response, hasAccountB
     }
 
     data.body = body;
-    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null || hasAccountBody) {
+    if (data.method !== 'GET' || data.url !== apiUri || postData || body != null || hasBodyMetadata) {
         data.cmdlet = 'Invoke-XdrRestMethod';
         data.parameters = null;
         data.endpointReplay = { contentType };

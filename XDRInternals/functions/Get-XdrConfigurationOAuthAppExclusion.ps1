@@ -56,16 +56,23 @@
     foreach ($key in $exclusion.get_Keys()) {
         $value = $exclusion[$key]
         $incomplete = switch -Regex ($key) {
-            '^(nextLink|@odata\.nextLink|nextPageLink|continuation|continuationToken|skipToken|@odata\.deltaLink)$' {
-                $null -ne $value -and ($value -isnot [string] -or -not [string]::IsNullOrWhiteSpace($value))
+            '^(nextLink|@odata\.nextLink|nextPageLink|continuation|continuationToken|skipToken)$' {
+                $null -ne $value -and -not ($value -is [bool] -and -not $value) -and
+                    ($value -isnot [string] -or -not [string]::IsNullOrWhiteSpace($value))
             }
-            '^(hasMore|isPartial)$' { $value -is [bool] -and $value }
-            '^(isComplete|success)$' { $value -is [bool] -and -not $value }
+            '^(hasMore|isPartial)$' { ($value -is [bool] -and $value) -or ($value -is [string] -and $value -eq 'true') }
+            '^(isComplete|success)$' { ($value -is [bool] -and -not $value) -or ($value -is [string] -and $value -eq 'false') }
             '^error$' { $null -ne $value }
             '^errors$' { $null -ne $value -and ($value -isnot [array] -or $value.Length -gt 0) }
             '^(count|totalCount|@odata\.count)$' {
-                ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and
-                    $value -ne $exclusion['Exclusions'].Length
+                $rowCount = $exclusion['Exclusions'].Length
+                if ($value -is [string]) {
+                    $reportedCount = [bigint]::Zero
+                    [bigint]::TryParse($value, [System.Globalization.NumberStyles]::Integer,
+                        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$reportedCount) -and $reportedCount -gt $rowCount
+                } else {
+                    ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and $value -ne $rowCount
+                }
             }
         }
         if ($incomplete) {

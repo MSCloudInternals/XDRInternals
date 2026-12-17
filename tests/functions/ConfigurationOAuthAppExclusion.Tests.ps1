@@ -67,7 +67,7 @@
     }
 
     It 'preserves benign completion metadata and unknown fields on cold and warm reads' {
-        $complete = '{"Exclusions":[{"Fixture":null}],"ExclusionType":0,"totalCount":1,"Count":1,"nextLink":null,"hasMore":false,"isPartial":false,"success":true,"errors":[],"Other":{"state":"uninterpreted"}}'
+        $complete = '{"Exclusions":[{"Fixture":null}],"ExclusionType":0,"totalCount":1,"Count":"1","nextLink":null,"continuation":false,"@odata.deltaLink":"checkpoint","hasMore":false,"isPartial":false,"success":true,"errors":[],"Other":{"state":"uninterpreted"}}'
         $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
         foreach ($read in 1..2) {
             ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $complete
@@ -94,6 +94,9 @@
         @{ Label = 'an incomplete response'; Body = '{"ExclusionType":0,"Exclusions":[],"isComplete":false}'; Expected = '*failure or incomplete*' }
         @{ Label = 'an explicit failure'; Body = '{"ExclusionType":0,"Exclusions":[],"Success":false}'; Expected = '*failure or incomplete*' }
         @{ Label = 'a populated error list'; Body = '{"ExclusionType":0,"Exclusions":[],"errors":["ResponseFixtureMarker"]}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a string indicating additional rows'; Body = '{"ExclusionType":0,"Exclusions":[],"hasMore":"true"}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a string indicating failure'; Body = '{"ExclusionType":0,"Exclusions":[],"success":"false"}'; Expected = '*failure or incomplete*' }
+        @{ Label = 'a numeric-string total exceeding the row count'; Body = '{"ExclusionType":0,"Exclusions":[],"totalCount":"1"}'; Expected = '*failure or incomplete*' }
         @{ Label = 'a reported count exceeding the row count'; Body = '{"ExclusionType":0,"Exclusions":[],"totalCount":1}'; Expected = '*failure or incomplete*' }
     ) {
         if ($Status) { $response.StatusCode = $Status }

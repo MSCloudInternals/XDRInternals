@@ -66,11 +66,18 @@
             }
         }
 
-        $response = Invoke-XdrIsolatedPortalRequest -Request @{
+        $response = Invoke-XdrIsolatedHttpRequest -Request @{
             Uri = $uri
             Method = 'Get'
             WebSession = $connection.Session
             Headers = $connection.Headers
+        } -Send {
+            param($Request)
+            try {
+                Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Ignore
+            } catch {
+                return
+            }
         }
 
         if ($null -eq $response) {

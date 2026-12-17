@@ -1,10 +1,33 @@
 ﻿function Invoke-XdrOnboardingActivatorRequest {
+    <#
+    .SYNOPSIS
+        Sends an authenticated onboarding activator list GET request.
+
+    .DESCRIPTION
+        Uses a separate PowerShell runspace to contain native request diagnostics.
+        Returns the HTTP response when available and restores the session redirect limit.
+
+    .PARAMETER Uri
+        The Defender portal list endpoint.
+
+    .PARAMETER WebSession
+        The authenticated portal session.
+
+    .PARAMETER Headers
+        The headers from the active portal connection.
+
+    .PARAMETER TimeoutSeconds
+        An optional connection and read timeout in seconds. Zero uses the native defaults.
+
+    .EXAMPLE
+        Invoke-XdrOnboardingActivatorRequest -Uri $uri -WebSession $session -Headers $headers
+    #>
     [CmdletBinding()]
     param (
         [uri]$Uri,
         [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
         [System.Collections.IDictionary]$Headers,
-        [int]$TimeoutSeconds
+        [Int32]$TimeoutSeconds
     )
 
     # Native web cmdlets can add terminating errors to the runspace's error history
@@ -30,7 +53,7 @@
             try {
                 Microsoft.PowerShell.Utility\Invoke-WebRequest @Request
             } catch {
-                # The caller supplies a sanitized error when no response is returned.
+                return
             }
         }.ToString(), $true).AddArgument($request)
         $transport.Invoke()

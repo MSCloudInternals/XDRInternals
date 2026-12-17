@@ -1,10 +1,13 @@
 ﻿Describe 'Get-XdrEndpointOnboardingActivator' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
         $originalState = InModuleScope XDRInternals {
-            $state = @{}
-            foreach ($name in 'XdrCacheStore', 'session', 'headers', 'XdrRetainedBrowserProfilePath') {
-                $state[$name] = Get-Variable -Scope Script -Name $name -ErrorAction Ignore
-                if ($null -ne $state[$name]) { $state[$name] = @{ Value = $state[$name].Value } }
+            $state = @{
+                XdrCacheStore = $script:XdrCacheStore
+                session = $script:session
+                headers = $script:headers
+                XdrRetainedBrowserProfilePath = $script:XdrRetainedBrowserProfilePath
+                Existing = @('XdrCacheStore', 'session', 'headers', 'XdrRetainedBrowserProfilePath' |
+                    Where-Object { Test-Path "Variable:script:$_" })
             }
             $script:XdrCacheStore = @{}
             $script:session = $null
@@ -16,11 +19,13 @@
 
     AfterEach {
         InModuleScope XDRInternals -Parameters @{ OriginalState = $originalState } {
-            foreach ($name in $OriginalState.Keys) {
-                if ($null -eq $OriginalState[$name]) {
-                    Remove-Variable -Scope Script -Name $name -ErrorAction Ignore
-                } else {
-                    Set-Variable -Scope Script -Name $name -Value $OriginalState[$name].Value
+            $script:XdrCacheStore = $OriginalState.XdrCacheStore
+            $script:session = $OriginalState.session
+            $script:headers = $OriginalState.headers
+            $script:XdrRetainedBrowserProfilePath = $OriginalState.XdrRetainedBrowserProfilePath
+            foreach ($name in 'XdrCacheStore', 'session', 'headers', 'XdrRetainedBrowserProfilePath') {
+                if ($name -notin $OriginalState.Existing) {
+                    Remove-Item "Variable:script:$name"
                 }
             }
         }
@@ -269,7 +274,7 @@
             InModuleScope XDRInternals {
                 if (Test-Path variable:script:activatorTestTransport) {
                     Set-Item Function:Invoke-XdrOnboardingActivatorRequest $script:activatorTestTransport.Request
-                    Remove-Variable -Scope Script -Name activatorTestTransport
+                    Remove-Item Variable:script:activatorTestTransport
                 }
             }
             $listener.Stop()

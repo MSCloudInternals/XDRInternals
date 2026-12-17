@@ -1307,7 +1307,7 @@
             }
         }
 
-        It 'omits SkipHttpErrorCheck when Invoke-WebRequest does not support it' {
+        It 'omits unsupported SkipHttpErrorCheck and reads Location from BaseResponse' {
             Mock Get-Command {
                 [pscustomobject]@{
                     Parameters = @{}
@@ -1318,7 +1318,7 @@
 
             Mock Invoke-WebRequest {
                 [pscustomobject]@{
-                    Headers      = @{ Location = 'msauth.com.msauth.unsignedapp://auth?code=auth-code' }
+                    Headers      = @{}
                     BaseResponse = [pscustomobject]@{
                         ResponseUri = [uri]'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize'
                         Headers     = @{ Location = 'msauth.com.msauth.unsignedapp://auth?code=auth-code' }

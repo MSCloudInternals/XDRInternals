@@ -1,86 +1,4 @@
-﻿function Invoke-XdrRedirectCaptureWebRequest {
-    [OutputType([object])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [string]$Uri,
-
-        [Parameter(Mandatory)]
-        [ValidateSet('Get', 'Post')]
-        [string]$Method,
-
-        [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
-
-        $Body,
-
-        $Headers,
-
-        [string]$ContentType
-    )
-
-    $requestParams = @{
-        Uri                = $Uri
-        Method             = $Method
-        UseBasicParsing    = $true
-        MaximumRedirection = 0
-        Verbose            = $false
-        ErrorAction        = 'SilentlyContinue'
-    }
-
-    if ((Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')) {
-        $requestParams['SkipHttpErrorCheck'] = $true
-    }
-
-    if ($PSBoundParameters.ContainsKey('Session')) {
-        $requestParams['WebSession'] = $Session
-    }
-
-    if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
-        $requestParams['Body'] = $Body
-    }
-
-    if ($PSBoundParameters.ContainsKey('Headers') -and $null -ne $Headers) {
-        $requestParams['Headers'] = $Headers
-    }
-
-    if ($PSBoundParameters.ContainsKey('ContentType') -and -not [string]::IsNullOrWhiteSpace($ContentType)) {
-        $requestParams['ContentType'] = $ContentType
-    }
-
-    $redirectErrors = @()
-    $response = Invoke-WebRequest @requestParams -ErrorVariable +redirectErrors
-    if ($null -ne $response) {
-        return $response
-    }
-
-    foreach ($errorRecord in $redirectErrors) {
-        $redirectResponse = if ($errorRecord.Exception) { $errorRecord.Exception.Response } else { $null }
-        $redirectLocation = if ($redirectResponse.Headers -and $redirectResponse.Headers.Location) {
-            [string]$redirectResponse.Headers.Location
-        }
-        elseif ($redirectResponse.BaseResponse -and $redirectResponse.BaseResponse.Headers -and $redirectResponse.BaseResponse.Headers['Location']) {
-            [string]$redirectResponse.BaseResponse.Headers['Location']
-        }
-        else {
-            $null
-        }
-
-        if ($null -ne $redirectResponse -and $redirectLocation) {
-            return $redirectResponse
-        }
-
-        if ($errorRecord.Exception -and $errorRecord.Exception.Message -match 'maximum redirection count has been exceeded') {
-            Write-Verbose "Captured redirect response from $Method $Uri after PowerShell reported the redirection limit."
-            continue
-        }
-
-        throw $errorRecord
-    }
-
-    throw "Web request to '$Uri' did not return a usable response."
-}
-
-function ConvertFrom-XdrUriParameterString {
+﻿function ConvertFrom-XdrUriParameterString {
     [OutputType([hashtable])]
     [CmdletBinding()]
     param(
@@ -132,7 +50,7 @@ function Get-XdrEstsAuthorizationCode {
     )
 
     try {
-        $currentResponse = Invoke-XdrRedirectCaptureWebRequest -Uri $AuthorizeUri -Method Get -Session $Session
+        $currentResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $AuthorizeUri -Method Get -Session $Session
         $callbackUri = $null
         $expectedRedirectPath = if ([string]::IsNullOrWhiteSpace($ExpectedRedirectUri)) {
             $null
@@ -142,15 +60,7 @@ function Get-XdrEstsAuthorizationCode {
         }
 
         for ($redirectCount = 0; $redirectCount -lt 10 -and $null -ne $currentResponse; $redirectCount++) {
-            $location = if ($currentResponse.Headers -and $currentResponse.Headers.Location) {
-                [string]$currentResponse.Headers.Location
-            }
-            elseif ($currentResponse.BaseResponse -and $currentResponse.BaseResponse.Headers -and $currentResponse.BaseResponse.Headers['Location']) {
-                [string]$currentResponse.BaseResponse.Headers['Location']
-            }
-            else {
-                $null
-            }
+            $location = Get-XdrResponseLocation -Response $currentResponse
 
             if (-not $location) {
                 break
@@ -174,7 +84,7 @@ function Get-XdrEstsAuthorizationCode {
                 break
             }
 
-            $currentResponse = Invoke-XdrRedirectCaptureWebRequest -Uri $nextUri.AbsoluteUri -Method Get -Session $Session
+            $currentResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $nextUri.AbsoluteUri -Method Get -Session $Session
         }
 
         if (-not $callbackUri) {

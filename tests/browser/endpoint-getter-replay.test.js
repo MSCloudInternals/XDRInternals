@@ -65,7 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
-    ['Get-XdrConfigurationDeviceContainment', '/mtp/exclusionsApi/exclusions/device-containment'],
+    ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
@@ -204,7 +204,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationDeviceContainment'].includes(cmdlet)) {
+        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
@@ -258,7 +258,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 
         const stale = { method: 'GET', requestBody: raw(json) };
         assert.equal(capture({ method: 'GET', url, bodySize: 0 }, stale),
-            '# Get-XdrConfigurationDeviceContainment\nGet-XdrConfigurationDeviceContainment');
+            '# Get-XdrConfigurationAttackDisruptionDeviceState\nGet-XdrConfigurationAttackDisruptionDeviceState');
         assert.match(capture({ method: 'GET', url, bodySize: 0,
             headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
     });

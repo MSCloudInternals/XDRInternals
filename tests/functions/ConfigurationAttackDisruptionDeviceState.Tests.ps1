@@ -1,4 +1,4 @@
-﻿Describe 'Get-XdrConfigurationDeviceContainment' -Tag 'Functions', 'Endpoint' {
+﻿Describe 'Get-XdrConfigurationAttackDisruptionDeviceState' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
         $originalCache = & (Get-Module XDRInternals) {
             $original = $script:XdrCacheStore
@@ -28,7 +28,7 @@
         } -ModuleName XDRInternals
 
         foreach ($force in $false, $false, $true) {
-            $result = @(Get-XdrConfigurationDeviceContainment -Force:$force)
+            $result = @(Get-XdrConfigurationAttackDisruptionDeviceState -Force:$force)
             $result.Count | Should -Be 1
             $result[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
             ConvertTo-Json -InputObject $result[0] -Compress | Should -BeExactly $Json
@@ -53,7 +53,7 @@
             @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate) }
         } -ModuleName XDRInternals
 
-        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*Boolean IsAutomatedIrContainDeviceEnabled*'
+        { Get-XdrConfigurationAttackDisruptionDeviceState } | Should -Throw '*Boolean IsAutomatedIrContainDeviceEnabled*'
     }
 
     It 'refreshes only the active tenant and retries after a denied forced refresh' {
@@ -67,24 +67,24 @@
             }
         } -ModuleName XDRInternals
 
-        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
+        (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
         $connection.TenantId = $connection.TenantHeader = 'tenant-b'
         $transport.Enabled = $false
-        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+        (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
 
         $transport.Status = 403
-        { Get-XdrConfigurationDeviceContainment -Force } | Should -Throw '*HTTP 403*'
+        { Get-XdrConfigurationAttackDisruptionDeviceState -Force } | Should -Throw '*HTTP 403*'
         $transport.Status = 200
-        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+        (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
 
         $connection.TenantId = $connection.TenantHeader = 'tenant-a'
-        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
+        (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 4
     }
 
     It 'reports denied access through the shared HTTP handling' {
         Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 403 } } -ModuleName XDRInternals
-        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*HTTP 403*'
+        { Get-XdrConfigurationAttackDisruptionDeviceState } | Should -Throw '*HTTP 403*'
     }
 
     It 'rejects <Json> without caching the Boolean' -ForEach @(
@@ -97,9 +97,9 @@
             @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $payload.Json -AsHashtable) }
         } -ModuleName XDRInternals
 
-        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*response reported a failure*'
+        { Get-XdrConfigurationAttackDisruptionDeviceState } | Should -Throw '*response reported a failure*'
         $payload.Json = '{"IsAutomatedIrContainDeviceEnabled":false}'
-        (Get-XdrConfigurationDeviceContainment).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
+        (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
@@ -112,6 +112,6 @@
             }
         } -ModuleName XDRInternals
 
-        { Get-XdrConfigurationDeviceContainment } | Should -Throw '*connection changed*'
+        { Get-XdrConfigurationAttackDisruptionDeviceState } | Should -Throw '*connection changed*'
     }
 }

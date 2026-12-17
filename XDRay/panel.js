@@ -205,13 +205,13 @@ function processRequest(request) {
 
             if (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
-                matchedCmdlet === 'Get-XdrConfigurationDeviceContainment' ||
+                matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingStatus' ||
                 matchedCmdlet === 'Get-XdrEndpointWebContentFilteringPolicy' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationCustomCollectionModel' ||
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
-                const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationDeviceContainment';
+                const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState';
                 const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment) &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
                 // An explicitly empty device containment capture must not reuse a previous URL-cached body.

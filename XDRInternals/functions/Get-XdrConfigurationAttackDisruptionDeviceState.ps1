@@ -1,4 +1,4 @@
-﻿function Get-XdrConfigurationDeviceContainment {
+﻿function Get-XdrConfigurationAttackDisruptionDeviceState {
     <#
     .SYNOPSIS
         Retrieves the Defender XDR automated device containment setting.
@@ -13,7 +13,7 @@
         Refreshes the device containment settings cache for the active tenant.
 
     .EXAMPLE
-        Get-XdrConfigurationDeviceContainment
+        Get-XdrConfigurationAttackDisruptionDeviceState
 
     .OUTPUTS
         System.Management.Automation.OrderedHashtable

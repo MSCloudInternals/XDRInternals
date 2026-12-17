@@ -65,6 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
+    ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
@@ -203,7 +204,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        if (cmdlet === 'Get-XdrConfigurationAccount') {
+        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
@@ -247,6 +248,21 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 }
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} device containment requires the exact route and ignores stale bodies for a known empty request`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment';
+        for (const variant of [url.replace('device-containment', 'Device-Containment'), url + '/',
+            url.replace('device-containment', '%64evice-containment')]) {
+            assert.match(capture({ method: 'GET', url: variant }), /^Invoke-XdrRestMethod /);
+        }
+
+        const stale = { method: 'GET', requestBody: raw(json) };
+        assert.equal(capture({ method: 'GET', url, bodySize: 0 }, stale),
+            '# Get-XdrConfigurationAttackDisruptionDeviceState\nGet-XdrConfigurationAttackDisruptionDeviceState');
+        assert.match(capture({ method: 'GET', url, bodySize: 0,
+            headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
+    });
+
     test(`${browser} only exact activator list URLs use the getter`, async () => {
         const capture = await loadCapture(browser);
         const root = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator';

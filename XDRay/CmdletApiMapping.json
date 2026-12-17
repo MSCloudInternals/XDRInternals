@@ -265,6 +265,10 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionDeviceState",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationCriticalAssetManagementClassification",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules"
   },

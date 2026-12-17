@@ -1,4 +1,4 @@
-function Get-XdrEndpointOnboardingActivator {
+﻿function Get-XdrEndpointOnboardingActivator {
     <#
     .SYNOPSIS
         Lists Defender for Endpoint Windows onboarding activator metadata.

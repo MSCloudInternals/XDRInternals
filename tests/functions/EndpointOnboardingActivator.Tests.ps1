@@ -1,4 +1,4 @@
-Describe 'Get-XdrEndpointOnboardingActivator' -Tag 'Functions', 'Endpoint' {
+﻿Describe 'Get-XdrEndpointOnboardingActivator' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
         InModuleScope XDRInternals {
             $script:XdrCacheStore = @{}

@@ -192,6 +192,7 @@
         "New-XdrAdvancedHuntingFunction",
         "New-XdrConfigurationCriticalAssetManagementClassification",
         "New-XdrEndpointConfigurationCustomCollectionRule",
+        "New-XdrEndpointConfigurationIsolationAllowRule",
         "New-XdrEndpointDeviceLiveResponseLibraryFile",
         "New-XdrEndpointDeviceRbacGroup",
         "New-XdrIdentityConfigurationRemediationActionAccount",

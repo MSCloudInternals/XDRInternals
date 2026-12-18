@@ -15,6 +15,8 @@
         If provided without CacheKey, clears all cache entries for that tenant.
         This enables multi-tenant caching support.
     
+    .PARAMETER ExactTenant
+        For a named cache key, uses the supplied tenant exactly. An empty TenantId selects the unscoped key.
     .EXAMPLE
         Clear-XdrCache -CacheKey "XdrEndpointDeviceModels"
         Clears only the cached device models for the current tenant.
@@ -37,7 +39,9 @@
         [string]$CacheKey,
         
         [Parameter()]
-        [string]$TenantId
+        [string]$TenantId,
+
+        [switch]$ExactTenant
     )
     
     process {
@@ -48,7 +52,7 @@
         
         if ($CacheKey) {
             # Get current tenant ID if not provided and cache key is not XdrTenantId itself
-            if (-not $TenantId -and $CacheKey -ne "XdrTenantId") {
+            if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne "XdrTenantId") {
                 $cachedTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
                 if ($cachedTenantId) {
                     $TenantId = $cachedTenantId.Value

@@ -171,5 +171,7 @@
     }
 
     Assert-XdrPortalConnection -Connection $connection
-    return $results
+    foreach ($result in $results) {
+        $result
+    }
 }

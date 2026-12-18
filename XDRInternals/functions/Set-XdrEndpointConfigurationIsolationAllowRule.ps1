@@ -160,6 +160,7 @@
         if ($PSBoundParameters.ContainsKey('Direction')) {
             $changes['direction'] = if ($Direction -eq 'Inbound') { 'In' } else { 'Out' }
         }
+        $editsMatchers = $changes.Count -gt 0
         if (-not ($setName -or $setDescription -or $changes.Count)) {
             throw 'Specify at least one editable isolation rule property.'
         }
@@ -311,7 +312,7 @@
         $snapshot = ConvertTo-IsolationRuleJson $InputObject
         $ruleId = $InputObject.id
         $expectedAllowRule = ConvertTo-ComparableIsolationRuleValue $InputObject.allowRule
-        $nativeMatcherFields = if ($windowsEdit -or $setAddress) {
+        $nativeMatcherFields = if ($editsMatchers) {
             @($matcherFields.Values) + @('remoteIpAddress', 'direction')
         } else {
             @($changes.psbase.Keys)
@@ -323,7 +324,7 @@
                 }
             }
         }
-        if ($windowsEdit -or $setAddress) {
+        if ($editsMatchers) {
             Assert-IsolationRuleAddressList $InputObject.allowRule.remoteIpAddress
             foreach ($field in $matcherFields.Values) {
                 $value = $expectedAllowRule[$field]
@@ -332,7 +333,7 @@
                 }
             }
         }
-        if ($changes.Contains('direction') -and
+        if ($editsMatchers -and
             -not ((Test-IsolationRuleStringEqual $expectedAllowRule['direction'] 'In') -or
                 (Test-IsolationRuleStringEqual $expectedAllowRule['direction'] 'Out'))) {
             throw 'The existing direction matcher has an unsupported value.'
@@ -348,7 +349,7 @@
             }
             $expectedAllowRule[$field] = $value
         }
-        if ($windowsEdit -or $setAddress) {
+        if ($editsMatchers) {
             $remoteAddresses = $expectedAllowRule['remoteIpAddress']
             if ($platform -eq 'MacOs' -and $remoteAddresses.Count -eq 0) {
                 throw 'RemoteIpAddress is required for macOS.'

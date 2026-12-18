@@ -378,6 +378,39 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'rejects a direction-only edit for <Platform> with <Label>' -ForEach @(
+        @{ Platform = 'Windows'; Label = 'no address or text matcher'; Addresses = @(); Failure = '*Keep at least one*' }
+        @{ Platform = 'Windows'; Label = 'a null address row'; Addresses = ,$null; Failure = '*unsupported shape*' }
+        @{ Platform = 'MacOs'; Label = 'no remote address'; Addresses = @(); Failure = '*RemoteIpAddress is required for macOS*' }
+        @{ Platform = 'MacOs'; Label = 'a null address row'; Addresses = ,$null; Failure = '*unsupported shape*' }
+    ) {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.supportedOs = $Platform
+        $snapshot.allowRule.remoteIpAddress = $Addresses
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Direction Inbound } | Should -Throw $Failure
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'preserves a valid Windows text-only rule when editing only direction' {
+        $rule = $global:__xdrIsolationSetterTest.Rule
+        $rule.allowRule.serviceName = 'FixtureService'
+        $rule.allowRule.remoteIpAddress = @()
+        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Direction Inbound -PassThru
+        $result.allowRule.direction | Should -BeExactly 'In'
+        $result.allowRule.serviceName | Should -BeExactly 'FixtureService'
+        $result.allowRule.remoteIpAddress.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Method -eq 'Put' }
+    }
+
+    It 'rejects an invalid stored direction when replacing another matcher' {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.allowRule.direction = 'Unknown'
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' } |
+            Should -Throw '*direction matcher has an unsupported value*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'rejects a valid target accompanied by <Label> before PUT' -ForEach @(
         @{ Label = 'a null row'; Change = $null; Failure = '*non-object row*' }
         @{ Label = 'an array ID'; Change = @{ id = @('aaaaaaaa-1111-2222-3333-444444444444') }; Failure = '*invalid rule ID*' }

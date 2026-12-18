@@ -4,38 +4,51 @@
         Retrieves Defender for Identity detections or their excluded entities.
 
     .DESCRIPTION
-        Reads the current detection catalog or lists entities excluded from one
-        detection. Entity reads verify that the requested type is supported by
-        the selected detection in the current catalog. All pages must validate
-        before the command returns any results.
+        Without DetectionName, returns the current detection catalog, optionally
+        filtered by ExclusionType. With DetectionName, reads exclusions only for
+        that exact catalog entry. If ExclusionType is omitted, reads all types
+        advertised by the detection, in catalog order. A detection that advertises
+        no types returns zero groups. An explicit unsupported type raises an error.
+        All selected pages must validate before output.
 
         Exclusions are specific to the Defender for Identity detection engine.
         Microsoft documents that they stop applying when a detection migrates.
 
     .PARAMETER ListDetections
-        Returns current detection metadata. Use ExclusionType to filter the catalog.
+        Explicitly selects the default catalog mode. Use ExclusionType to filter it.
 
     .PARAMETER DetectionName
-        The exact SecurityAlertTypeName from ListDetections.
+        The exact, case-sensitive SecurityAlertTypeName from the catalog.
 
     .PARAMETER ExclusionType
         The entity type. User identifies users, Computer identifies devices,
         DomainName identifies domains, and Subnet identifies IP addresses or subnets.
 
     .EXAMPLE
-        Get-XdrIdentityDetectionExclusion -ListDetections -ExclusionType Subnet
+        Get-XdrIdentityDetectionExclusion
+
+    .EXAMPLE
+        Get-XdrIdentityDetectionExclusion -ExclusionType Subnet
+
+    .EXAMPLE
+        Get-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName
 
     .EXAMPLE
         Get-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -ExclusionType Subnet
 
     .OUTPUTS
-        System.Object[]
-        Returns detection metadata or excluded entities as an array.
+        Object
+        Catalog mode returns the native detection metadata array as a single
+        pipeline object, including SecurityAlertTypeName and ExclusionTypes.
+        With both selectors, returns the native entities array the same way.
+        With DetectionName alone, emits one group per supported type with Scope
+        (Detection), DetectionName, ExclusionType, and Payload (the entities array).
+        Catalog and entity arrays can be empty.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Catalog')]
-    [OutputType([object[]])]
+    [OutputType([pscustomobject], [object[]])]
     param (
-        [Parameter(Mandatory, ParameterSetName = 'Catalog')]
+        [Parameter(ParameterSetName = 'Catalog')]
         [switch]$ListDetections,
 
         [Parameter(Mandatory, ParameterSetName = 'Detection')]
@@ -43,12 +56,13 @@
         [string]$DetectionName,
 
         [Parameter(ParameterSetName = 'Catalog')]
-        [Parameter(Mandatory, ParameterSetName = 'Detection')]
+        [Parameter(ParameterSetName = 'Detection')]
+        [ValidateNotNullOrEmpty()]
         [ArgumentCompletions('User', 'Computer', 'DomainName', 'Subnet')]
         [string]$ExclusionType
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Catalog' -and -not $ListDetections) {
+    if ($PSBoundParameters.ContainsKey('ListDetections') -and -not $ListDetections) {
         throw 'Specify ListDetections to request the detection catalog.'
     }
     if ($PSCmdlet.ParameterSetName -eq 'Detection' -and
@@ -60,27 +74,53 @@
         Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
     }
 
-    Update-XdrConnectionSettings
-    $catalog = Get-XdrIdentityExclusionPageSet -Catalog
+    $connection = Initialize-XdrCollectionReadConnection
+    $catalog = Get-XdrIdentityExclusionPageSet -Connection $connection -Catalog
     if ($PSCmdlet.ParameterSetName -eq 'Catalog') {
         if ($wireType) {
-            $catalog = @($catalog | Where-Object {
-                [Array]::IndexOf([string[]]($_.ExclusionTypes -split ', ?'), $wireType) -ge 0
+            $typePattern = "(?:\A|, ?)$wireType(?:,|\z)"
+            $catalog = @(foreach ($entry in $catalog) {
+                if ($entry.ExclusionTypes -cmatch $typePattern) {
+                    $entry
+                }
             })
         }
         return ,$catalog
     }
 
-    $detection = @($catalog | Where-Object {
-        [string]::Equals($_.SecurityAlertTypeName, $DetectionName, [StringComparison]::Ordinal)
-    })
-    if ($detection.Count -ne 1) {
+    $detection = $null
+    foreach ($entry in $catalog) {
+        if ([string]::Equals($entry.SecurityAlertTypeName, $DetectionName, [StringComparison]::Ordinal)) {
+            $detection = $entry
+            break
+        }
+    }
+    if ($null -eq $detection) {
         throw 'DetectionName did not identify an exact entry in the current identity exclusion catalog.'
     }
-    if ([Array]::IndexOf([string[]]($detection[0].ExclusionTypes -split ', ?'), $wireType) -lt 0) {
-        throw 'The current identity exclusion catalog does not advertise that type for this detection.'
+    $types = $detection.ExclusionTypes -split ', ?'
+    if ($wireType) {
+        if ([Array]::IndexOf($types, $wireType) -lt 0) {
+            throw 'The current identity exclusion catalog does not advertise that type for this detection.'
+        }
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $DetectionName -ExclusionType $wireType
+        return ,$entities
     }
 
-    $entities = Get-XdrIdentityExclusionPageSet -Scope $DetectionName -ExclusionType $wireType
-    return ,$entities
+    if ($detection.ExclusionTypes -ceq 'None') {
+        return
+    }
+    $groups = [System.Collections.Generic.List[object]]::new($types.Count)
+    foreach ($type in $types) {
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $DetectionName -ExclusionType $type
+        $groups.Add([pscustomobject]@{
+            Scope = 'Detection'
+            DetectionName = $DetectionName
+            ExclusionType = $type
+            Payload = $entities
+        })
+    }
+    foreach ($group in $groups) {
+        $group
+    }
 }

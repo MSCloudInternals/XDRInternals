@@ -58,6 +58,12 @@ function findReportMapping(url, method, body) {
 function processRequest(request) {
     const url = new URL(request.request.url);
     const method = request.request.method;
+    // Replay these collection reads exactly, including platform selectors and OData pagination.
+    const rawCollectionReplay = method === 'GET' &&
+        ((url.pathname === '/apiproxy/mtp/customizationApi/' &&
+            url.searchParams.getAll('customizationType').length === 1 &&
+            url.searchParams.get('customizationType') === 'IsolationAllowRules') ||
+            /^\/apiproxy\/aatp\/odata\/(?:SecurityAlertExclusionDatas\/?|ExclusionEntityDatas\/[A-Za-z][A-Za-z0-9_]{0,127})$/.test(url.pathname));
     const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
     const path = url.pathname + url.search;
 
@@ -203,7 +209,7 @@ function processRequest(request) {
                 timestamp: new Date().toISOString()
             };
 
-            if (matchedCmdlet === 'Get-XdrConfigurationAccount' ||
+            if (rawCollectionReplay || matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion' ||
@@ -220,7 +226,7 @@ function processRequest(request) {
                 const knownEmpty = !request.request.postData &&
                     ((deviceContainment || unifiedExclusion) && request.request.bodySize === 0 ||
                         deviceContainment && !hasBodyMetadata && headers['content-length']?.trim() === '0');
-                applyEndpointGetterReplay(requestData, matchedApiUri, request.request.postData,
+                applyEndpointGetterReplay(requestData, rawCollectionReplay ? null : matchedApiUri, request.request.postData,
                     knownEmpty ? null : response, hasBodyMetadata);
             }
 

@@ -8,8 +8,8 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         Mock Clear-XdrCache {} -ModuleName XDRInternals
         $global:__xdrIsolationSetterTest = @{ Rule = $null; Body = $null; Behavior = 'success' }
         InModuleScope XDRInternals {
-            $script:session = $null
-            $script:headers = @{}
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:headers = @{ 'x-tid' = 'tenant-fixture'; 'tenant-id' = 'tenant-fixture' }
             $global:__xdrIsolationSetterTest.Rule = [pscustomobject][ordered]@{
                 allowRule = [pscustomobject][ordered]@{
                     applicationPath = $null

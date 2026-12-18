@@ -170,7 +170,15 @@
             @{ Field = 'Name'; Value = ' ' }
             @{ Field = 'Description'; Value = '' }
             @{ Field = 'OsPlatform'; Value = 'Linux' }
-            foreach ($address in @('::1', '192.0.2.07', '192.0.2.7/32', '192.0.2.256', '192.0.2', '0xc0000207', ' 192.0.2.7', "192.0.2.7`n", '192.0.2.7,192.0.2.8')) {
+            @{ Field = 'Name'; Value = ('n' * 257) }
+            @{ Field = 'Direction'; Value = 'Both' }
+            @{ Field = 'ProcessPath'; Value = 'C:\fixture\*.exe' }
+            @{ Field = 'ProcessPath'; Value = '%CUSTOM%\fixture.exe' }
+            @{ Field = 'ServiceName'; Value = 'with spaces' }
+            @{ Field = 'ServiceName'; Value = 'fixture*' }
+            @{ Field = 'PackageFamilyName'; Value = 'Fixture_iiiiiiiiiiiii' }
+            foreach ($address in @('192.0.2.07', '192.0.2.7/33', '2001:db8::1/129', 'fe80::1%1', '192.0.2.256', '192.0.2', '0xc0000207', '192.0.2.7,',
+                    '192.0.2.7/', '192.0.2.7/-1', '192.0.2.7/0', '192.0.2.7/024', '2001:db8::1/0', ('192.0.2.7,' * 20 + '192.0.2.7'))) {
                 @{ Field = 'RemoteIpAddress'; Value = $address }
             }
         ) {
@@ -179,6 +187,91 @@
             $params[$Field] = $Value
             { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw
             Should -Invoke Get-XdrPortalConnectionSnapshot -Exactly -Times 0
+        }
+
+        It 'rejects <Label> before using the connection' -ForEach @(
+            @{ Label = 'Windows without a matcher'; Platform = 'Windows'; Extra = @{} }
+            @{ Label = 'macOS without a remote IP'; Platform = 'MacOs'; Extra = @{} }
+            @{ Label = 'a Windows matcher on macOS'; Platform = 'MacOs'; Extra = @{ ProcessPath = 'fixture.exe'; RemoteIpAddress = '192.0.2.7' } }
+            @{ Label = 'both a service and a package'; Platform = 'Windows'; Extra = @{ ServiceName = 'fixture'; PackageFamilyName = 'fixture_123456789abcd' } }
+        ) {
+            Mock Get-XdrPortalConnectionSnapshot { throw 'Unexpected snapshot' }
+            { New-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform -Name 'Fixture' -Description 'Probe' @Extra -Confirm:$false } |
+                Should -Throw
+            Should -Invoke Get-XdrPortalConnectionSnapshot -Exactly -Times 0
+        }
+
+        It 'sends the intercepted Windows inbound matcher shape and rejects changed readback matchers' {
+            $params = $script:argsForNew
+            $params.Direction = 'Inbound'
+            $params.ProcessPath = 'C:\fixture\probe.exe'
+            $params.ServiceName = 'NoSuchFixtureService'
+            $params.RemoteIpAddress = @('192.0.2.153/24, 2001:0db8::1', '198.51.100.2')
+            $script:stored.allowRule = $script:postReply.allowRule = [pscustomobject]@{
+                direction = 'In'
+                applicationPath = $params.ProcessPath
+                serviceName = $params.ServiceName
+                packageFamilyName = $null
+                remoteIpAddress = @(
+                    [pscustomobject]@{ address = '192.0.2.153'; prefix = 24; ipVersion = 4 }
+                    [pscustomobject]@{ address = '2001:0db8::1'; prefix = $null; ipVersion = 6 }
+                    [pscustomobject]@{ address = '198.51.100.2'; prefix = $null; ipVersion = 4 }
+                )
+            }
+            (New-XdrEndpointConfigurationIsolationAllowRule @params).id | Should -BeExactly $script:stored.id
+            $payload = ConvertFrom-Json -InputObject $script:sentBody
+            ($payload.allowRule.PSObject.Properties.Name | Sort-Object) -join ',' |
+                Should -BeExactly 'applicationPath,direction,ipProtocolNumber,remoteIpAddress,serviceName'
+            $payload.allowRule.direction | Should -BeExactly 'In'
+            $payload.allowRule.applicationPath | Should -BeExactly $params.ProcessPath
+            $payload.allowRule.serviceName | Should -BeExactly $params.ServiceName
+            ($payload.allowRule.remoteIpAddress | ForEach-Object { $_.address }) -join ',' |
+                Should -BeExactly '192.0.2.153,2001:0db8::1,198.51.100.2'
+            $payload.allowRule.remoteIpAddress[0].prefix | Should -Be 24
+            $payload.allowRule.remoteIpAddress[1].ipVersion | Should -Be 6
+            $script:dispatched = $false
+            $script:stored.allowRule = $script:postReply.allowRule.PSObject.Copy()
+            $script:stored.allowRule.serviceName = 'UnexpectedService'
+            { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw '*could not be verified*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 2
+        }
+
+        It 'can create a Windows package rule without a remote IP condition' {
+            $params = $script:argsForNew
+            $params.Remove('RemoteIpAddress')
+            $params.PackageFamilyName = 'Fixture_123456789abcd'
+            $script:stored.allowRule.remoteIpAddress = $null
+            $script:stored.allowRule.packageFamilyName = $params.PackageFamilyName
+            (New-XdrEndpointConfigurationIsolationAllowRule @params).id | Should -BeExactly $script:stored.id
+            $payload = ConvertFrom-Json -InputObject $script:sentBody -AsHashtable
+            ($payload.allowRule.Keys | Sort-Object) -join ',' | Should -BeExactly 'direction,ipProtocolNumber,packageFamilyName,remoteIpAddress'
+            $payload.allowRule.packageFamilyName | Should -BeExactly $params.PackageFamilyName
+            ($payload.allowRule.remoteIpAddress -is [array]) | Should -BeTrue
+            $payload.allowRule.remoteIpAddress.Length | Should -Be 0
+        }
+
+        It 'sends the intercepted macOS inbound host and CIDR list shape' {
+            $params = $script:argsForNew
+            $params.OsPlatform = 'MacOs'
+            $params.Direction = 'Inbound'
+            $params.RemoteIpAddress = '2001:db8::abcd/64, 192.0.2.3, 198.51.100.4/25'
+            $script:stored.supportedOs = $script:postReply.supportedOs = 'MacOs'
+            $script:stored.allowRule = $script:postReply.allowRule = [pscustomobject]@{
+                direction = 'In'
+                remoteIpAddress = @(
+                    [pscustomobject]@{ address = '2001:db8::abcd'; prefix = 64; ipVersion = 6 }
+                    [pscustomobject]@{ address = '192.0.2.3'; prefix = $null; ipVersion = 4 }
+                    [pscustomobject]@{ address = '198.51.100.4'; prefix = 25; ipVersion = 4 }
+                )
+            }
+            (New-XdrEndpointConfigurationIsolationAllowRule @params).id | Should -BeExactly $script:stored.id
+            $payload = ConvertFrom-Json -InputObject $script:sentBody
+            ($payload.allowRule.PSObject.Properties.Name | Sort-Object) -join ',' |
+                Should -BeExactly 'direction,ipProtocolNumber,remoteIpAddress'
+            $payload.allowRule.direction | Should -BeExactly 'In'
+            $payload.allowRule.remoteIpAddress[0].prefix | Should -Be 64
+            $payload.allowRule.remoteIpAddress[0].ipVersion | Should -Be 6
+            $payload.allowRule.remoteIpAddress[2].prefix | Should -Be 25
         }
 
         It 'rejects piped input before taking a connection snapshot' {
@@ -278,6 +371,7 @@
             @{ Phase = 'preflight'; Indicator = 'a continuation token'; Status = 200; Response = @{ 'x-ms-continuation-token' = 'fixture' } }
             @{ Phase = 'readback'; Indicator = 'Content-Range'; Status = 200; Response = @{ 'Content-Range' = 'items 0-0/2' } }
             @{ Phase = 'readback'; Indicator = 'a next link'; Status = 200; Response = @{ Link = @('<https://example.invalid/next>; rel="next"') } }
+            @{ Phase = 'readback'; Indicator = 'a multi-relation next link'; Status = 200; Response = @{ Link = @('<https://example.invalid/prev>; rel=prev, <https://example.invalid/next>; rel="alternate next"') } }
         ) {
             Mock Invoke-RestMethod {
                 if ($script:dispatched -eq ($Phase -eq 'readback')) {
@@ -298,6 +392,19 @@
                 Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
                 Should -Invoke Clear-XdrCache -Exactly -Times 1
             }
+        }
+
+        It 'allows a complete collection with next-like text inside a Link URI or title' {
+            Mock Invoke-RestMethod {
+                $ExecutionContext.SessionState.PSVariable.Get($StatusCodeVariable).Value = 200
+                $ExecutionContext.SessionState.PSVariable.Get($ResponseHeadersVariable).Value = @{
+                    Link = @('<https://example.invalid/prev;rel=next>; rel=prev; title="previous; rel=next; page"')
+                }
+                if ($script:dispatched) { return ,$script:later }
+                return ,$script:prior
+            }
+            $params = $script:argsForNew
+            (New-XdrEndpointConfigurationIsolationAllowRule @params).id | Should -BeExactly $script:stored.id
         }
 
         It 'fails closed for <Problem> with a single protected dispatch and no success output' -ForEach @(

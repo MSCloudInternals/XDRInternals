@@ -4,7 +4,10 @@
         Creates one Defender for Endpoint device isolation allow rule.
 
     .DESCRIPTION
-        Creates one outbound rule for a single IPv4 host on Windows or macOS.
+        Creates one inbound or outbound rule on Windows or macOS. Windows
+        requires at least one of ProcessPath, ServiceName, PackageFamilyName,
+        or RemoteIpAddress. ServiceName and PackageFamilyName are mutually
+        exclusive. macOS requires RemoteIpAddress.
         A name already present on the selected platform blocks creation. The
         command prompts by default, sends one create request, and returns the
         verified rule from a fresh read on the original tenant. Coordinate
@@ -14,24 +17,45 @@
         The platform for the new rule. Specify Windows or MacOs.
 
     .PARAMETER Name
-        The nonblank name of the new rule.
+        The nonblank name of the new rule, up to 256 characters.
         Timestamp strings that PowerShell parses as dates are unsupported.
 
     .PARAMETER Description
-        The nonblank description of the new rule.
+        The nonblank description of the new rule, up to 256 characters.
         Timestamp strings that PowerShell parses as dates are unsupported.
 
     .PARAMETER RemoteIpAddress
-        The outbound destination as a canonical dotted-decimal IPv4 host address.
+        One or more remote IPv4 or IPv6 host addresses or CIDR ranges. Supply
+        an array of strings or a comma-separated string, up to 20 entries.
+        The remote endpoint is the destination for outbound rules and the
+        source for inbound rules. Use unscoped addresses and nonzero CIDR
+        prefixes. Defender's form serializes a zero prefix as a host.
+
+    .PARAMETER Direction
+        The traffic direction, Outbound (default) or Inbound.
+
+    .PARAMETER ProcessPath
+        The Windows executable path, up to 260 characters. Use an absolute
+        drive path or start with %WINDIR%, %SystemRoot%, %ProgramFiles%,
+        %ProgramFiles(x86)%, or %ProgramData%. Wildcards are unsupported.
+
+    .PARAMETER ServiceName
+        The Windows service short name, up to 256 characters.
+
+    .PARAMETER PackageFamilyName
+        The Windows package family name, up to 256 characters.
 
     .PARAMETER WhatIf
-        Shows the target tenant, platform, name, and destination without contacting the portal.
+        Shows the target tenant, platform, name, direction, and match conditions without contacting the portal.
 
     .PARAMETER Confirm
         Prompts for confirmation before contacting the portal.
 
     .EXAMPLE
         New-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Name 'Remote support' -Description 'Approved support destination' -RemoteIpAddress '192.0.2.10' -WhatIf
+
+    .EXAMPLE
+        New-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs -Name 'Inbound support' -Description 'Approved support sources' -Direction Inbound -RemoteIpAddress '192.0.2.10', '2001:db8:1::/64' -WhatIf
 
     .OUTPUTS
         System.Management.Automation.PSCustomObject
@@ -45,36 +69,128 @@
         [string]$OsPlatform,
 
         [Parameter(Mandatory)]
+        [ValidateLength(1, 256)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
         [string]$Name,
 
         [Parameter(Mandatory)]
+        [ValidateLength(1, 256)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
         [string]$Description,
 
-        [Parameter(Mandatory)]
-        [ValidateScript({
-            $address = $null
-            [System.Net.IPAddress]::TryParse($_, [ref]$address) -and
-            $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and
-            [string]::Equals($address.ToString(), $_, [StringComparison]::Ordinal)
-        })]
-        [string]$RemoteIpAddress
+        [ValidateNotNullOrEmpty()]
+        [string[]]$RemoteIpAddress,
+
+        [ValidateSet('Outbound', 'Inbound')]
+        [string]$Direction = 'Outbound',
+
+        [ValidateLength(1, 260)]
+        [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
+        [string]$ProcessPath,
+
+        [ValidateLength(1, 256)]
+        [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
+        [string]$ServiceName,
+
+        [ValidateLength(1, 256)]
+        [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
+        [string]$PackageFamilyName
     )
 
     begin {
         if ($PSCmdlet.MyInvocation.ExpectingInput) {
-            throw 'Pipeline input is unsupported. Invoke the command directly with OsPlatform, Name, Description, and RemoteIpAddress.'
+            throw 'Pipeline input is unsupported. Invoke the command directly with the rule settings.'
+        }
+        $platform = if ($OsPlatform -eq 'Windows') { 'Windows' } else { 'MacOs' }
+        $hasWindowsMatcher = $ProcessPath -or $ServiceName -or $PackageFamilyName
+        if ($platform -eq 'MacOs' -and $hasWindowsMatcher) {
+            throw 'ProcessPath, ServiceName, and PackageFamilyName require Windows.'
+        }
+        if ($ServiceName -and $PackageFamilyName) {
+            throw 'Specify either ServiceName or PackageFamilyName.'
+        }
+        if (-not ($RemoteIpAddress -or $hasWindowsMatcher)) {
+            if ($platform -eq 'MacOs') { throw 'RemoteIpAddress is required for macOS.' }
+            throw 'Specify at least one of RemoteIpAddress, ProcessPath, ServiceName, or PackageFamilyName.'
+        }
+        if ($ProcessPath -and $ProcessPath -notmatch '\A(?:[a-z]:\\|%(?:windir|systemroot|programfiles(?:\(x86\))?|programdata)%)[^<>:"/|?*\p{Cc}]+\.exe\z') {
+            throw 'ProcessPath must be an absolute Windows executable path with a drive or supported environment variable and no wildcards.'
+        }
+        if ($ServiceName -match '[*\s\p{Cc}]') {
+            throw 'ServiceName must be a Windows service short name without whitespace or an asterisk.'
+        }
+        if ($PackageFamilyName -and $PackageFamilyName -cnotmatch '\A[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}\z') {
+            throw 'PackageFamilyName must have the Defender package family format, for example MSTeams_8wekyb3d8bbwe.'
+        }
+
+        $allowSettings = @{
+            direction = if ($Direction -eq 'Inbound') { 'In' } else { 'Out' }
+            ipProtocolNumber = $null
+            remoteIpAddress = @()
+        }
+        $matchSummary = @()
+        if ($PSBoundParameters.ContainsKey('RemoteIpAddress')) {
+            $addresses = @($RemoteIpAddress -split ',')
+            if ($addresses.Count -gt 20) {
+                throw 'RemoteIpAddress accepts at most 20 addresses or CIDR ranges.'
+            }
+            $allowSettings.remoteIpAddress = @(
+                foreach ($entry in $addresses) {
+                    $addressText, $prefixText = $entry.Trim() -split '/', 2
+                    $addressText = $addressText.Trim()
+                    $address = $null
+                    if ($addressText.Contains('%') -or -not [System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
+                        throw "Invalid RemoteIpAddress '$entry'. Specify an IPv4 or IPv6 address without a scope ID."
+                    }
+                    $ipv4 = $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
+                    if ($ipv4 -and -not [string]::Equals($address.ToString(), $addressText, [StringComparison]::Ordinal)) {
+                        throw "Invalid RemoteIpAddress '$entry'. Use canonical dotted-decimal IPv4 notation."
+                    }
+                    $prefix = $null
+                    if ($null -ne $prefixText) {
+                        $prefixText = $prefixText.Trim()
+                        $maxPrefix = if ($ipv4) { 32 } else { 128 }
+                        $number = 0
+                        if ($prefixText -cnotmatch '\A[1-9][0-9]*\z' -or -not [int]::TryParse($prefixText, [ref]$number) -or $number -gt $maxPrefix) {
+                            throw "Invalid RemoteIpAddress '$entry'. Use a prefix between 1 and $maxPrefix. Defender's form serializes a zero prefix as a host."
+                        }
+                        $prefix = $number
+                    }
+                    @{
+                        address = $addressText
+                        ipVersion = if ($ipv4) { 4 } else { 6 }
+                        prefix = $prefix
+                    }
+                }
+            )
+            $matchSummary += "RemoteIpAddress '$($addresses -join ', ')'"
+        }
+        foreach ($matcher in @(
+            @{ Parameter = 'ProcessPath'; Field = 'applicationPath' }
+            @{ Parameter = 'ServiceName'; Field = 'serviceName' }
+            @{ Parameter = 'PackageFamilyName'; Field = 'packageFamilyName' }
+        )) {
+            if ($PSBoundParameters.ContainsKey($matcher.Parameter)) {
+                $value = $PSBoundParameters[$matcher.Parameter]
+                $allowSettings[$matcher.Field] = $value
+                $matchSummary += "$($matcher.Parameter) '$value'"
+            }
         }
         # Get and Set use PowerShell's default REST parser. Once it converts a
         # JSON string to a date, the original name or description cannot be verified.
-        $text = ConvertTo-Json -InputObject @{ Name = $Name; Description = $Description } -Compress
+        $textFields = @{ Name = $Name; Description = $Description }
+        foreach ($field in @('ProcessPath', 'ServiceName', 'PackageFamilyName')) {
+            if ($PSBoundParameters.ContainsKey($field)) {
+                $textFields[$field] = $PSBoundParameters[$field]
+            }
+        }
+        $text = ConvertTo-Json -InputObject $textFields -Compress
         $dateParsing = @{}
         if ($PSVersionTable.PSVersion -ge [version]'7.5') {
             $dateParsing.DateKind = 'Default'
         }
         $parsedText = ConvertFrom-Json -InputObject $text @dateParsing -ErrorAction Stop
-        foreach ($field in @('Name', 'Description')) {
+        foreach ($field in $textFields.Keys) {
             if ($parsedText.$field -isnot [string]) {
                 throw "$field must be text that PowerShell preserves as a JSON string. Use wording other than a standalone timestamp."
             }
@@ -82,10 +198,9 @@
     }
 
     end {
-        $platform = if ($OsPlatform -eq 'Windows') { 'Windows' } else { 'MacOs' }
         $connection = Get-XdrPortalConnectionSnapshot
         $tenantId = $connection.TenantId
-        if (-not $PSCmdlet.ShouldProcess("$platform outbound isolation allow rule '$Name' to $RemoteIpAddress in tenant $tenantId", 'Create rule')) {
+        if (-not $PSCmdlet.ShouldProcess("$platform $Direction isolation allow rule '$Name' in tenant $tenantId ($($matchSummary -join ', '))", 'Create rule')) {
             return
         }
 
@@ -121,10 +236,17 @@
                 $connection.Session.MaximumRedirection = $redirectLimit
             }
             Assert-XdrPortalConnection -Connection $connection
+            # Consume URI references and quoted parameters as units so that
+            # text inside them cannot be mistaken for a relation parameter.
+            $linkPattern = '<[^>]*>|"(?:\\.|[^"\\])*"|;\s*rel\s*=\s*(?:"(?<relation>[^"]*)"|(?<relation>[^,;\s]+))'
+            $nextLinks = if ($responseHeaders) {
+                [regex]::Matches(($responseHeaders['Link'] -join ','), $linkPattern, 'IgnoreCase') |
+                    Where-Object { ($_.Groups['relation'].Value -split '\s+') -contains 'next' }
+            }
             if ($statusCode -eq 206 -or
                 ($responseHeaders -and
                     ($responseHeaders.Keys -match '^(content-range|x-ms-continuation(?:token|-token)?|continuation(?:token|-token)?|x-ms-next-page)$' -or
-                        $responseHeaders['Link'] -match ';\s*rel\s*=\s*(?:"(?:[^"\s]+\s+)*next(?:\s+[^"\s]+)*"|next\s*(?:[,;]|$))'))) {
+                        $nextLinks))) {
                 throw 'The isolation allow-rule collection advertised partial results.'
             }
             if ($rules -isnot [array]) {
@@ -181,11 +303,40 @@
                 return $false
             }
             $allowRule = $Rule.allowRule
-            if (-not (Test-IsolationRuleShape $allowRule @('direction', 'remoteIpAddress') -AllowNullExtensions) -or
-                $allowRule.direction -isnot [string] -or
-                -not [string]::Equals($allowRule.direction, 'Out', [StringComparison]::Ordinal) -or
-                $allowRule.remoteIpAddress -isnot [array] -or $allowRule.remoteIpAddress.Length -ne 1) {
+            $requiredSettings = @($allowSettings.Keys | Where-Object { $null -ne $allowSettings[$_] -and $_ -ne 'remoteIpAddress' })
+            $actualAddresses = $allowRule.remoteIpAddress
+            $expectedAddresses = $allowSettings.remoteIpAddress
+            $addressFields = if ($expectedAddresses.Length -gt 0 -or $null -ne $actualAddresses) {
+                $requiredSettings + 'remoteIpAddress'
+            } else {
+                $requiredSettings
+            }
+            if (-not (Test-IsolationRuleShape $allowRule $addressFields -AllowNullExtensions)) {
                 return $false
+            }
+            foreach ($field in $requiredSettings) {
+                if ($allowRule.$field -isnot [string] -or
+                    -not [string]::Equals($allowRule.$field, $allowSettings[$field], [StringComparison]::Ordinal)) {
+                    return $false
+                }
+            }
+            if ($expectedAddresses.Length -gt 0 -or $null -ne $actualAddresses) {
+                if ($actualAddresses -isnot [array] -or $actualAddresses.Length -ne $expectedAddresses.Length) {
+                    return $false
+                }
+                for ($index = 0; $index -lt $expectedAddresses.Length; $index++) {
+                    $actual = $actualAddresses[$index]
+                    $expected = $expectedAddresses[$index]
+                    if (-not (Test-IsolationRuleShape $actual @('address', 'ipVersion', 'prefix') -AllowNullExtensions) -or
+                        $actual.address -isnot [string] -or
+                        -not [string]::Equals($actual.address, $expected.address, [StringComparison]::Ordinal) -or
+                        ($actual.ipVersion -isnot [int] -and $actual.ipVersion -isnot [long]) -or
+                        $actual.ipVersion -ne $expected.ipVersion -or
+                        ($null -ne $actual.prefix -and $actual.prefix -isnot [int] -and $actual.prefix -isnot [long]) -or
+                        $actual.prefix -ne $expected.prefix) {
+                        return $false
+                    }
+                }
             }
             foreach ($field in @('createdBy', 'modifiedBy', 'profileId')) {
                 if ($null -ne $Rule.$field -and $Rule.$field -isnot [string]) { return $false }
@@ -199,12 +350,7 @@
                     return $false
                 }
             }
-            $hostAddress = $allowRule.remoteIpAddress[0]
             return (
-                (Test-IsolationRuleShape $hostAddress @('address', 'ipVersion', 'prefix') -AllowNullExtensions) -and
-                $null -eq $hostAddress.prefix -and ($hostAddress.ipVersion -is [int] -or $hostAddress.ipVersion -is [long]) -and
-                $hostAddress.ipVersion -eq 4 -and $hostAddress.address -is [string] -and
-                [string]::Equals($hostAddress.address, $RemoteIpAddress, [StringComparison]::Ordinal) -and
                 $Rule.name -is [string] -and [string]::Equals($Rule.name, $Name, [StringComparison]::Ordinal) -and
                 $Rule.description -is [string] -and [string]::Equals($Rule.description, $Description, [StringComparison]::Ordinal) -and
                 $Rule.supportedOs -is [string] -and [string]::Equals($Rule.supportedOs, $platform, [StringComparison]::Ordinal) -and
@@ -225,11 +371,7 @@
         # The native create sends a client UUID. Defender assigns the persistent rule ID in the response.
         $requestId = [guid]::NewGuid()
         $body = @{
-            allowRule = @{
-                direction = 'Out'
-                ipProtocolNumber = $null
-                remoteIpAddress = @(@{ address = $RemoteIpAddress; ipVersion = 4; prefix = $null })
-            }
+            allowRule = $allowSettings
             customizationType = 'IsolationAllowRules'
             description = $Description
             id = $requestId.ToString('D')

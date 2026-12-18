@@ -9,6 +9,9 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
                 LicenseEnabled                             = $true
                 EnableCustomAsrAdvancedProcessTermination = $true
                 EnableHVAOnboardingOptions                 = $false
+                MobileDeactivationPeriodInDays             = 30
+                BilbaoApproved                             = $true
+                BilbaoEnabled                              = $false
             }
         } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationIntuneConnection { 1 } -ModuleName XDRInternals
@@ -31,6 +34,33 @@ Describe 'Endpoint advanced features' -Tag 'Functions', 'Endpoint', 'ReviewRegre
         $restrictedOnboarding.Value | Should -BeFalse
         $restrictedOnboarding.Description | Should -Match '^Provides the option to restrict security operations'
         $restrictedOnboarding.ConfigurableInPortal | Should -BeTrue
+    }
+
+    It 'includes the native mobile deactivation period and preserves legacy notification values' {
+        $features = @(Get-XdrEndpointAdvancedFeatures)
+        $mobile = $features | Where-Object Name -EQ 'MobileDeactivationPeriodInDays'
+        $approved = $features | Where-Object Name -EQ 'EndpointAttackNotificationsApproved'
+        $enabled = $features | Where-Object Name -EQ 'EndpointAttackNotificationsEnabled'
+
+        $mobile.Value | Should -Be 30
+        $mobile.ConfigurableInPortal | Should -BeFalse
+        $approved.Value | Should -BeTrue
+        $approved.ConfigurableInPortal | Should -BeFalse
+        $enabled.Value | Should -BeFalse
+        $enabled.ConfigurableInPortal | Should -BeFalse
+    }
+
+    It 'preserves unavailable native settings without reporting an onboarding switch' {
+        Mock Get-XdrEndpointConfigurationAdvancedFeatures {
+            [pscustomobject]@{ LicenseEnabled = $false; MobileDeactivationPeriodInDays = $null }
+        } -ModuleName XDRInternals
+        $features = @(Get-XdrEndpointOptionalFeatures)
+        $onboarding = $features | Where-Object Name -EQ 'AllowRestrictedSecurityOperationsDuringOnboarding'
+        $mobile = $features | Where-Object Name -EQ 'MobileDeactivationPeriodInDays'
+        $onboarding.Value | Should -BeNullOrEmpty
+        $onboarding.ConfigurableInPortal | Should -BeFalse
+        $mobile.Value | Should -BeNullOrEmpty
+        $mobile.ConfigurableInPortal | Should -BeFalse
     }
 
     It 'returns identical rows through the alias and canonical getter without the retired rows' {

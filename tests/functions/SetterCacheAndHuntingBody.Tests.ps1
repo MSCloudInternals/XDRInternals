@@ -231,6 +231,14 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                 Expected = '[{"Id":1,"Name":"arg","CslType":"string"}]'
             }
             @{
+                Label = 'mixed case JSON definitions'
+                Arguments = @{
+                    InputParameters = '[{"name":"arg","cslType":"string"},{"NAME":"rows","CSLTYPE":null,"columns":[]}]' |
+                        ConvertFrom-Json -AsHashtable
+                }
+                Expected = '[{"NAME":"rows","CSLTYPE":null,"columns":[]},{"name":"arg","cslType":"string"}]'
+            }
+            @{
                 Label = 'mixed tabular and scalar definitions'
                 Arguments = @{
                     InputParameters = @(
@@ -308,6 +316,16 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                 Label = 'non-string scalar CslType'
                 Value = @{ Name = 'arg'; CslType = 42 }
                 Message = '*must have a nonempty string CslType*'
+            }
+            @{
+                Label = 'non-string lowercase scalar CslType in JSON'
+                Value = '{"Name":"arg","cslType":42,"Columns":[]}' | ConvertFrom-Json -AsHashtable
+                Message = '*must have a nonempty string CslType*'
+            }
+            @{
+                Label = 'duplicate case variants of CslType in JSON'
+                Value = '{"Name":"arg","CslType":"string","cslType":null,"Columns":[]}' | ConvertFrom-Json -AsHashtable
+                Message = '*contains ambiguous variants of the ''cslType'' field*'
             }
             @{
                 Label = 'non-array tabular Columns'

@@ -128,32 +128,52 @@
                 $normalizedPath = ""
             }
 
-            foreach ($definition in $InputParameters) {
-                if ($definition -isnot [System.Collections.IDictionary] -and
+            $knownFields = [System.Collections.Generic.HashSet[string]]::new(
+                [string[]]@('Name', 'CslType', 'Columns'), [StringComparer]::OrdinalIgnoreCase
+            )
+            $validatedParameters = foreach ($definition in $InputParameters) {
+                $isDictionary = $definition -is [System.Collections.IDictionary]
+                if (-not $isDictionary -and
                     $definition -isnot [System.Management.Automation.PSCustomObject]) {
                     throw 'InputParameters must contain parameter objects or dictionaries.'
                 }
-                $fields = if ($definition -is [System.Collections.IDictionary]) {
+                $fields = if ($isDictionary) {
                     $definition.psbase.Keys
                 } else {
                     $definition.PSObject.Properties.Name
                 }
-                $fieldNames = [System.Collections.Generic.HashSet[string]]::new(
-                    [string[]]@($fields), [StringComparer]::OrdinalIgnoreCase
+                $values = [System.Collections.Generic.Dictionary[string, object]]::new(
+                    [StringComparer]::OrdinalIgnoreCase
                 )
-                if (-not $fieldNames.Contains('Name') -or -not $fieldNames.Contains('CslType') -or
-                    $definition.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($definition.Name)) {
+                foreach ($field in $fields) {
+                    if (-not $knownFields.Contains($field)) { continue }
+                    if ($isDictionary) {
+                        $value = $definition[$field]
+                    } else {
+                        $value = $definition.PSObject.Properties[$field].Value
+                    }
+                    if (-not $values.TryAdd($field, $value)) {
+                        throw "InputParameters contains ambiguous variants of the '$field' field."
+                    }
+                }
+
+                $parameterName = $values['Name']
+                if ($parameterName -isnot [string] -or [string]::IsNullOrWhiteSpace($parameterName) -or
+                    -not $values.ContainsKey('CslType')) {
                     throw 'Each InputParameters definition must have a nonempty Name and a CslType field.'
                 }
-                if ($null -eq $definition.CslType) {
-                    if (-not $fieldNames.Contains('Columns') -or $definition.Columns -isnot [System.Collections.IList]) {
-                        throw 'A tabular InputParameters definition must have a Columns array.'
-                    }
-                } elseif ($definition.CslType -isnot [string] -or [string]::IsNullOrWhiteSpace($definition.CslType)) {
+                $parameterType = $values['CslType']
+                $isScalar = $null -ne $parameterType
+                if ($isScalar -and ($parameterType -isnot [string] -or [string]::IsNullOrWhiteSpace($parameterType))) {
                     throw 'A scalar InputParameters definition must have a nonempty string CslType.'
                 }
+                if (-not $isScalar -and $values['Columns'] -isnot [System.Collections.IList]) {
+                    throw 'A tabular InputParameters definition must have a Columns array.'
+                }
+                [pscustomobject]@{ IsScalar = $isScalar; Definition = $definition }
             }
-            $functionInputParameters = @($InputParameters | Sort-Object -Stable -Property { [bool]$_.CslType })
+            $functionInputParameters = @($validatedParameters | Sort-Object -Stable -Property IsScalar |
+                ForEach-Object { $_.Definition })
 
             # Build API request body
             $body = @{

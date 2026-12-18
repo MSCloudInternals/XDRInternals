@@ -435,6 +435,7 @@ function Get-ScopedApiParameterMapping {
                     ActiveIncidentResponse = 'body.DartDataCollection'
                     AggregatedReporting = 'body.EnableAggregatedReporting'
                     AllowOrBlockFile = 'body.BlockListEnabled'
+                    AllowRestrictedSecurityOperationsDuringOnboarding = 'body.EnableHVAOnboardingOptions'
                     ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud = 'body.UseSimplifiedConnectivityViaApi'
                     AutomaticallyResolveAlerts = 'body.AutoResolveInvestigatedAlerts'
                     AzureInformationProtection = 'body.EnableAipIntegration'

@@ -1,10 +1,12 @@
 ﻿Describe 'Remove-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'Endpoint' {
     InModuleScope XDRInternals {
         BeforeEach {
+            $savedSession = $script:session
+            $savedHeaders = $script:headers
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:headers = @{ 'x-tid' = 'tenant-fixture'; 'tenant-id' = 'tenant-fixture' }
-            $script:originalSession = $script:session
-            $script:originalHeaders = $script:headers
+            $originalSession = $script:session
+            $originalHeaders = $script:headers
             $script:ruleId = '55555555-aaaa-2222-3333-444444444444'
             $script:rule = [pscustomobject]@{
                 id = $script:ruleId
@@ -23,11 +25,17 @@
             Mock Invoke-XdrPortalWriteRequest { $script:rules = @($script:unrelated); 'ignored write response' }
         }
 
+        AfterEach {
+            $script:session = $savedSession
+            $script:headers = $savedHeaders
+        }
+
         It 'sends a bodyless item DELETE and verifies absence for <Platform>' -ForEach @(
             @{ Platform = 'Windows'; PlatformArgument = 'windows' }
             @{ Platform = 'MacOs'; PlatformArgument = 'macos' }
         ) {
             $script:rule.supportedOs = $Platform
+            $script:unrelated.supportedOs = $Platform
             $script:rule.id = $script:ruleId.ToUpperInvariant()
             $output = Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $PlatformArgument -Id $script:ruleId -Confirm:$false
             $output | Should -BeNullOrEmpty
@@ -35,14 +43,14 @@
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
                 $Method -eq 'Delete' -and
                 $Uri.AbsoluteUri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($script:rule.id)" -and
-                -not $Body -and [object]::ReferenceEquals($WebSession, $script:originalSession) -and
-                [object]::ReferenceEquals($Headers, $script:originalHeaders)
+                -not $Body -and [object]::ReferenceEquals($WebSession, $originalSession) -and
+                [object]::ReferenceEquals($Headers, $originalHeaders)
             }
             Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
                 $Method -eq 'Get' -and
                 $Uri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$Platform" -and
-                [object]::ReferenceEquals($WebSession, $script:originalSession) -and
-                [object]::ReferenceEquals($Headers, $script:originalHeaders)
+                [object]::ReferenceEquals($WebSession, $originalSession) -and
+                [object]::ReferenceEquals($Headers, $originalHeaders)
             }
             Should -Invoke Clear-XdrCache -Exactly -Times 1 -ParameterFilter {
                 $CacheKey -ceq "GetXdrEndpointConfigurationIsolationAllowRule$Platform" -and $TenantId -eq 'tenant-fixture'
@@ -57,9 +65,18 @@
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
 
+        It 'accepts an empty collection after removing the last rule on the selected platform' {
+            $script:rules = @($script:rule)
+            Mock Invoke-XdrPortalWriteRequest { $script:rules = @() }
+            Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false |
+                Should -BeNullOrEmpty
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
+        }
+
         It 'rejects <Scenario> before dispatch' -ForEach @(
             @{ Scenario = 'a missing ID'; Problem = 'missing'; Message = '*exactly one*' }
-            @{ Scenario = 'case-variant duplicate IDs'; Problem = 'duplicate'; Message = '*exactly one*' }
+            @{ Scenario = 'case-variant duplicate IDs'; Problem = 'duplicate'; Message = '*duplicate rule ID*' }
             @{ Scenario = 'an invalid ID in the collection'; Problem = 'invalid'; Message = '*invalid rule ID*' }
             @{ Scenario = 'the wrong platform'; Problem = 'platform'; Message = '*does not match*' }
             @{ Scenario = 'the wrong tenant'; Problem = 'tenant'; Message = '*does not match*' }
@@ -79,6 +96,75 @@
                 Should -Throw $Message
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
+        }
+
+        It 'rejects <Scenario> before taking a connection snapshot' -ForEach @(
+            @{ Scenario = 'an empty pipeline'; PipelineInput = @() }
+            @{ Scenario = 'an incompatible pipeline object'; PipelineInput = @([pscustomobject]@{ Unknown = 'value' }) }
+        ) {
+            Mock Get-XdrPortalConnectionSnapshot { throw 'Unexpected connection snapshot' }
+            { $PipelineInput | Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId } |
+                Should -Throw '*Pipeline input is unsupported*'
+            Should -Invoke Get-XdrPortalConnectionSnapshot -Exactly -Times 0
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+            Should -Invoke Clear-XdrCache -Exactly -Times 0
+        }
+
+        It 'rejects <Problem> in the <Phase> collection' -ForEach @(
+            foreach ($phase in 'initial', 'verification') {
+                foreach ($problem in 'null row', 'array row', 'scalar row', 'ID-only object',
+                    'ID array', 'whitespace-padded ID', 'newline-suffixed ID', 'nil ID',
+                    'platform array', 'incorrect platform', 'incorrect platform casing',
+                    'type array', 'incorrect type casing', 'tenant array', 'incorrect tenant',
+                    'duplicate unrelated ID') {
+                    @{ Phase = $phase; Problem = $problem }
+                }
+            }
+        ) {
+            $row = $script:unrelated.PSObject.Copy()
+            switch ($Problem) {
+                'null row' { $row = $null }
+                'array row' { $row = @($script:unrelated) }
+                'scalar row' { $row = $script:unrelated.id }
+                'ID-only object' { $row = [pscustomobject]@{ id = $row.id } }
+                'ID array' { $row.id = @($row.id) }
+                'whitespace-padded ID' { $row.id = " $($row.id) " }
+                'newline-suffixed ID' { $row.id = "$($row.id)`n" }
+                'nil ID' { $row.id = [guid]::Empty.ToString() }
+                'platform array' { $row.supportedOs = @('Windows') }
+                'incorrect platform' { $row.supportedOs = 'MacOs' }
+                'incorrect platform casing' { $row.supportedOs = 'windows' }
+                'type array' { $row.customizationType = @('IsolationAllowRules') }
+                'incorrect type casing' { $row.customizationType = 'isolationallowrules' }
+                'tenant array' { $row.orgId = @('tenant-fixture') }
+                'incorrect tenant' { $row.orgId = 'another-tenant' }
+                'duplicate unrelated ID' { $row.id = $row.id.ToUpperInvariant() }
+            }
+            $script:invalidCollection = @($script:unrelated, $row)
+            $invokeRemoval = { Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false }
+
+            if ($Phase -eq 'initial') {
+                # The target occurs before the bad row and still must not be deleted.
+                $script:rules = @($script:rule) + $script:invalidCollection
+                $invokeRemoval | Should -Throw '*collection contains*'
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1
+                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+                Should -Invoke Clear-XdrCache -Exactly -Times 0
+            } else {
+                Mock Invoke-XdrPortalWriteRequest { $script:rules = $script:invalidCollection }
+                $invokeRemoval | Should -Throw '*could not be verified*'
+                Should -Invoke Invoke-RestMethod -Exactly -Times 2
+                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
+                Should -Invoke Clear-XdrCache -Exactly -Times 1 -ParameterFilter { $TenantId -eq 'tenant-fixture' }
+            }
+        }
+
+        It 'rejects a whitespace-padded matching ID before it can be used in the DELETE URI' {
+            $script:rule.id = " $($script:ruleId) "
+            { Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false } |
+                Should -Throw '*invalid rule ID*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
         }
 
         It 'rejects a replacement connection during the lookup' {

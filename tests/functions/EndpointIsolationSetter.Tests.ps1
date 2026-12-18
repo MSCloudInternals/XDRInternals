@@ -6,7 +6,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         Mock Get-XdrCache { $null } -ModuleName XDRInternals
         Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Clear-XdrCache {} -ModuleName XDRInternals
-        $global:__xdrIsolationSetterTest = @{ Rule = $null; Body = $null; Behavior = 'success' }
+        $global:__xdrIsolationSetterTest = @{ Rule = $null; Body = $null; Behavior = 'success'; ExtraRows = @(); Tenant = 'tenant-fixture'; Org = '77777777-1111-2222-3333-444444444444' }
         InModuleScope XDRInternals {
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:headers = @{ 'x-tid' = 'tenant-fixture'; 'tenant-id' = 'tenant-fixture' }
@@ -36,14 +36,22 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
                 lastModificationTime = '2026-01-02T00:00:00Z'
                 modifiedBy = 'editor'
                 name = 'Original name'
-                orgId = 'tenant-fixture'
+                orgId = $global:__xdrIsolationSetterTest.Org
                 profileId = 'profile-fixture'
                 supportedOs = 'Windows'
             }
         }
+        Mock Read-XdrPortalSettingsObject {
+            @{
+                AuthInfo = @{ TenantId = $global:__xdrIsolationSetterTest.Tenant }
+                OrgId = $global:__xdrIsolationSetterTest.Org
+            }
+        } -ModuleName XDRInternals
         Mock Invoke-RestMethod {
             if ($Method -eq 'Get') {
-                return ,@(($global:__xdrIsolationSetterTest.Rule | ConvertTo-Json -Depth 20 | ConvertFrom-Json))
+                if ($global:__xdrIsolationSetterTest.Behavior -eq 'no rows') { return ,@() }
+                $row = $global:__xdrIsolationSetterTest.Rule | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+                return ,(@($row) + $global:__xdrIsolationSetterTest.ExtraRows)
             }
             $global:__xdrIsolationSetterTest.Body = ConvertFrom-Json -InputObject $Body -AsHashtable
             if ($global:__xdrIsolationSetterTest.Behavior -eq 'uncertain') {
@@ -86,6 +94,9 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
                 }
                 if ($global:__xdrIsolationSetterTest.Behavior -eq 'readback empty description') {
                     $global:__xdrIsolationSetterTest.Rule.description = ''
+                }
+                if ($global:__xdrIsolationSetterTest.Behavior -eq 'readback malformed extra row') {
+                    $global:__xdrIsolationSetterTest.ExtraRows = @([pscustomobject]@{ id = @('aaaaaaaa-1111-2222-3333-444444444444') })
                 }
             }
             $result
@@ -316,7 +327,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $result.allowRule.applicationPath | Should -BeExactly '%WINDIR%\Fixture.exe'
         $body = $global:__xdrIsolationSetterTest.Body
         $body.allowRule.Contains('serviceName') | Should -BeTrue
-        $body.allowRule.serviceName | Should -BeNullOrEmpty
+        ($null -eq $body.allowRule.serviceName) | Should -BeTrue
         $body.allowRule.remoteIpAddress.GetType().IsArray | Should -BeTrue
         $body.allowRule.remoteIpAddress.Count | Should -Be 0
     }
@@ -339,6 +350,87 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $snapshot.id = " $($snapshot.id) "
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
             Should -Throw '*complete Windows or MacOs*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects an ignorable Unicode character in place of the native prefix key before replacing or clearing an entry' {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.allowRule.serviceName = 'FixtureService'
+        $wire = [ordered]@{ address = '192.0.2.4'; ipVersion = 4 }
+        $wire["pre$([char]0x200B)fix"] = $null
+        $snapshot.allowRule.remoteIpAddress = @([pscustomobject]$wire)
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' } |
+            Should -Throw '*unsupported shape*'
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress @() } |
+            Should -Throw '*unsupported shape*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects <Label> before replacing or clearing its matcher' -ForEach @(
+        @{ Label = 'a null address row'; Field = 'remoteIpAddress'; Invalid = [object[]]@(,$null); Change = @{ ServiceName = '' } }
+        @{ Label = 'a scalar address row'; Field = 'remoteIpAddress'; Invalid = @('192.0.2.4'); Change = @{ ServiceName = '' } }
+        @{ Label = 'an array-valued service'; Field = 'serviceName'; Invalid = @('FixtureService'); Change = @{ ServiceName = 'AnotherService' } }
+    ) {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.allowRule.serviceName = 'FixtureService'
+        $snapshot.allowRule.$Field = $Invalid
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @Change } | Should -Throw '*unsupported shape*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects a valid target accompanied by <Label> before PUT' -ForEach @(
+        @{ Label = 'a null row'; Change = $null; Failure = '*non-object row*' }
+        @{ Label = 'an array ID'; Change = @{ id = @('aaaaaaaa-1111-2222-3333-444444444444') }; Failure = '*invalid rule ID*' }
+        @{ Label = 'an array organization'; Change = @{ orgId = @('77777777-1111-2222-3333-444444444444') }; Failure = '*Defender organization*' }
+        @{ Label = 'a foreign organization'; Change = @{ orgId = '88888888-1111-2222-3333-444444444444' }; Failure = '*Defender organization*' }
+        @{ Label = 'a foreign platform'; Change = @{ supportedOs = 'MacOs' }; Failure = '*selected platform*' }
+        @{ Label = 'an array rule type'; Change = @{ customizationType = @('IsolationAllowRules') }; Failure = '*rule type*' }
+        @{ Label = 'a duplicate rule ID'; Change = @{ id = '55555555-1111-2222-3333-444444444444' }; Failure = '*duplicate rule ID*' }
+    ) {
+        $fixture = $global:__xdrIsolationSetterTest
+        $snapshot = $fixture.Rule
+        $row = if ($null -ne $Change) {
+            $other = $snapshot | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $other.id = 'aaaaaaaa-1111-2222-3333-444444444444'
+            foreach ($field in $Change.Keys) { $other.$field = $Change[$field] }
+            $other
+        }
+        $fixture.ExtraRows = ,$row
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'New name' } | Should -Throw $Failure
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
+    }
+
+    It 'rejects <Label> even for an unchanged requested value' -ForEach @(
+        @{ Label = 'a different signed-in tenant'; Tenant = 'other-tenant'; Org = '77777777-1111-2222-3333-444444444444'; Failure = '*original connection*' }
+        @{ Label = 'a mismatched Defender organization'; Tenant = 'tenant-fixture'; Org = '88888888-1111-2222-3333-444444444444'; Failure = '*verified Defender organization*' }
+        @{ Label = 'an invalid organization identifier'; Tenant = 'tenant-fixture'; Org = 'arbitrary'; Failure = '*original connection*' }
+    ) {
+        $fixture = $global:__xdrIsolationSetterTest
+        $fixture.Tenant = $Tenant
+        $fixture.Org = $Org
+        { $fixture.Rule | Set-XdrEndpointConfigurationIsolationAllowRule -Name $fixture.Rule.name } | Should -Throw $Failure
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'treats an absent matcher clear as a verified no-op and an empty native list as a missing rule' {
+        $fixture = $global:__xdrIsolationSetterTest
+        $fixture.Rule.allowRule.PSObject.Properties.Remove('serviceName')
+        $verified = $fixture.Rule | Set-XdrEndpointConfigurationIsolationAllowRule -ServiceName '' -PassThru
+        $verified.id | Should -BeExactly $fixture.Rule.id
+        ($null -eq $verified.allowRule.PSObject.Properties['serviceName']) | Should -BeTrue
+        $fixture.Behavior = 'no rows'
+        { $fixture.Rule | Set-XdrEndpointConfigurationIsolationAllowRule -ServiceName '' } | Should -Throw '*exactly one canonical item*'
+        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Method -eq 'Get' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
+    }
+
+    It 'binds 256-character names and descriptions without contacting Defender under WhatIf' {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name ('n' * 256) -Description ('d' * 256) -WhatIf
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name ('n' * 257) } | Should -Throw
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Description ('d' * 257) } | Should -Throw
+        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
 
@@ -376,6 +468,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     It 'invalidates only the attempted platform on <Behavior> and never retries PUT' -ForEach @(
         @{ Behavior = 'uncertain'; Clears = 2 }
         @{ Behavior = 'mismatch'; Clears = 3 }
+        @{ Behavior = 'readback malformed extra row'; Clears = 3 }
         @{ Behavior = 'unexpected field'; Clears = 3 }
         @{ Behavior = 'duplicate response'; Clears = 2 }
         @{ Behavior = 'empty metadata'; Clears = 3 }

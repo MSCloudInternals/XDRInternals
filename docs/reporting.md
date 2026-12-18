@@ -89,6 +89,12 @@ Fresh native Defender context checks matched each approved operator and tenant f
 | AttackSimulation | Both documented report pages loaded HTTP 200 with Training efficacy, User coverage, Training completion, and Repeat offenders cards. Chart transport and row data were unconfirmed in the bounded pass. |
 | EndpointLicense | Historical Endpoint SKU usage read. Current data and eligibility were unconfirmed. |
 
+### Web Content Filtering query verification
+
+In a verified ShareMyLabs browser session, direct 30-day Top Parent Categories GETs with the flag omitted, set to `false`, and set to `true` each returned HTTP 200 and five entries. The returned rows differed across the sampled forms. The cmdlet sends the requested form and returns the service payload.
+
+Direct CategoryReports, DomainReports, and MachineList GETs with omitted and explicitly empty `rbacGroupIds` returned matching populated arrays on each route. Single and comma-separated selections using existing device groups returned HTTP 200 and empty arrays in the sampled scope. A nonnumeric selector returned HTTP 500 on all three routes. These calls verified empty filtered results in that scope.
+
 ### Other visible and documented surfaces
 
 - **Email list and job surfaces**. Manage schedules returned HTTP 200 and an empty list in both labs. Reports for download showed an empty list in ShareMyLabs. The Lab2 page rendered, with no verified list response shape. No existing eligible file was available for validation.

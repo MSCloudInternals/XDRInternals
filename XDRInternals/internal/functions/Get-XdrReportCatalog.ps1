@@ -38,7 +38,7 @@
             if ($group.Family -eq 'WebThreat' -and $reportName -eq 'webThreatHealthStatus') { $query.lookBackInDays = '{LookbackInDays}' }
             if ($group.Family -eq 'WebContentFiltering' -and $reportName -ne 'CategoryLookup') {
                 $query.lookBackInDays = '{LookbackInDays}'
-                if ($reportName -eq 'TopParentCategories') { $query.includeActivityChange = 'true' } else {
+                if ($reportName -eq 'TopParentCategories') { $query.includeActivityChange = $null } else {
                     $query.rbacGroupIds = $null
                     if ($reportName -ne 'MachineList') { $query.parentCategory = $null; $query.activityType = $null }
                 }

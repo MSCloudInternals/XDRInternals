@@ -7,19 +7,22 @@
             $script:headers = @{ 'x-tid' = 'tenant-fixture'; 'tenant-id' = 'tenant-fixture' }
             $originalSession = $script:session
             $originalHeaders = $script:headers
+            $script:defenderOrg = '88888888-aaaa-2222-3333-444444444444'
+            $script:tenantContext = @{ OrgId = $script:defenderOrg; AuthInfo = @{ TenantId = 'tenant-fixture' } }
             $script:ruleId = '55555555-aaaa-2222-3333-444444444444'
             $script:rule = [pscustomobject]@{
                 id = $script:ruleId
                 name = 'Same name'
                 supportedOs = 'Windows'
                 customizationType = 'IsolationAllowRules'
-                orgId = 'tenant-fixture'
+                orgId = $script:defenderOrg
             }
             $script:unrelated = $script:rule.PSObject.Copy()
             $script:unrelated.id = '55555555-aaaa-2222-3333-444444444445'
             $script:rules = @($script:unrelated, $script:rule)
             Mock Update-XdrConnectionSettings {}
             Mock Get-XdrCache { $null }
+            Mock Read-XdrPortalSettingsObject { $script:tenantContext }
             Mock Clear-XdrCache {}
             Mock Invoke-RestMethod { return ,$script:rules }
             Mock Invoke-XdrPortalWriteRequest { $script:rules = @($script:unrelated); 'ignored write response' }
@@ -30,7 +33,7 @@
             $script:headers = $savedHeaders
         }
 
-        It 'sends a bodyless item DELETE and verifies absence for <Platform>' -ForEach @(
+        It 'sends the native item DELETE and verifies absence for <Platform>' -ForEach @(
             @{ Platform = 'Windows'; PlatformArgument = 'windows' }
             @{ Platform = 'MacOs'; PlatformArgument = 'macos' }
         ) {
@@ -42,9 +45,15 @@
             $script:rules[0].id | Should -Be $script:unrelated.id
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
                 $Method -eq 'Delete' -and
-                $Uri.AbsoluteUri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($script:rule.id)" -and
-                -not $Body -and [object]::ReferenceEquals($WebSession, $originalSession) -and
+                $Uri.AbsoluteUri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($script:rule.id)?customizationType=IsolationAllowRules" -and
+                $Body -ceq '{}' -and [object]::ReferenceEquals($WebSession, $originalSession) -and
                 [object]::ReferenceEquals($Headers, $originalHeaders)
+            }
+            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 1 -ParameterFilter {
+                $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
+                $Connection.TenantId -eq 'tenant-fixture' -and
+                [object]::ReferenceEquals($Connection.Session, $originalSession) -and
+                [object]::ReferenceEquals($Connection.Headers, $originalHeaders)
             }
             Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
                 $Method -eq 'Get' -and
@@ -60,6 +69,7 @@
         It 'makes no HTTP requests or cache changes under WhatIf' {
             Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -WhatIf
             Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
+            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 0
             Should -Invoke Invoke-RestMethod -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
@@ -79,7 +89,7 @@
             @{ Scenario = 'case-variant duplicate IDs'; Problem = 'duplicate'; Message = '*duplicate rule ID*' }
             @{ Scenario = 'an invalid ID in the collection'; Problem = 'invalid'; Message = '*invalid rule ID*' }
             @{ Scenario = 'the wrong platform'; Problem = 'platform'; Message = '*does not match*' }
-            @{ Scenario = 'the wrong tenant'; Problem = 'tenant'; Message = '*does not match*' }
+            @{ Scenario = 'the wrong Defender organization'; Problem = 'organization'; Message = '*does not match*' }
             @{ Scenario = 'the wrong customization type'; Problem = 'type'; Message = '*does not match*' }
             @{ Scenario = 'a malformed response'; Problem = 'shape'; Message = '*Expected an array*' }
         ) {
@@ -88,7 +98,7 @@
                 duplicate { $script:unrelated.id = $script:ruleId.ToUpperInvariant() }
                 invalid { $script:unrelated.id = 'invalid' }
                 platform { $script:rule.supportedOs = 'MacOs' }
-                tenant { $script:rule.orgId = 'another-tenant' }
+                organization { $script:rule.orgId = '99999999-aaaa-2222-3333-444444444444' }
                 type { $script:rule.customizationType = 'Unknown' }
                 shape { $script:rules = $script:rule }
             }
@@ -116,7 +126,7 @@
                 foreach ($problem in 'null row', 'array row', 'scalar row', 'ID-only object',
                     'ID array', 'whitespace-padded ID', 'newline-suffixed ID', 'nil ID',
                     'platform array', 'incorrect platform', 'incorrect platform casing',
-                    'type array', 'incorrect type casing', 'tenant array', 'incorrect tenant',
+                    'type array', 'incorrect type casing', 'organization array', 'incorrect organization', 'row org equals Entra tenant',
                     'duplicate unrelated ID') {
                     @{ Phase = $phase; Problem = $problem }
                 }
@@ -137,8 +147,9 @@
                 'incorrect platform casing' { $row.supportedOs = 'windows' }
                 'type array' { $row.customizationType = @('IsolationAllowRules') }
                 'incorrect type casing' { $row.customizationType = 'isolationallowrules' }
-                'tenant array' { $row.orgId = @('tenant-fixture') }
-                'incorrect tenant' { $row.orgId = 'another-tenant' }
+                'organization array' { $row.orgId = @($script:defenderOrg) }
+                'incorrect organization' { $row.orgId = '99999999-aaaa-2222-3333-444444444444' }
+                'row org equals Entra tenant' { $row.orgId = 'tenant-fixture' }
                 'duplicate unrelated ID' { $row.id = $row.id.ToUpperInvariant() }
             }
             $script:invalidCollection = @($script:unrelated, $row)
@@ -164,6 +175,39 @@
             $script:rule.id = " $($script:ruleId) "
             { Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false } |
                 Should -Throw '*invalid rule ID*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'fails closed when the fresh tenant context has <Problem>' -ForEach @(
+            @{ Problem = 'the wrong Entra tenant' }
+            @{ Problem = 'an array-valued Entra tenant' }
+            @{ Problem = 'array-valued authentication information' }
+            @{ Problem = 'no Defender organization' }
+            @{ Problem = 'the nil Defender organization ID' }
+            @{ Problem = 'an array-valued Defender organization' }
+        ) {
+            switch ($Problem) {
+                'the wrong Entra tenant' { $script:tenantContext.AuthInfo.TenantId = 'another-tenant' }
+                'an array-valued Entra tenant' { $script:tenantContext.AuthInfo.TenantId = @('tenant-fixture') }
+                'array-valued authentication information' { $script:tenantContext.AuthInfo = @($script:tenantContext.AuthInfo) }
+                'no Defender organization' { $script:tenantContext.Remove('OrgId') }
+                'the nil Defender organization ID' { $script:tenantContext.OrgId = [guid]::Empty.ToString() }
+                'an array-valued Defender organization' { $script:tenantContext.OrgId = @($script:defenderOrg) }
+            }
+            { Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false } |
+                Should -Throw '*original connection*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'rejects a connection switch during the Defender organization lookup' {
+            Mock Read-XdrPortalSettingsObject {
+                $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
+                $script:tenantContext
+            }
+            { Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -Confirm:$false } |
+                Should -Throw '*connection changed*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
         }
 

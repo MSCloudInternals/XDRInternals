@@ -54,6 +54,22 @@
 
         Assert-XdrPortalConnection -Connection $connection
         $null = Initialize-XdrCollectionReadConnection
+        Assert-XdrPortalConnection -Connection $connection
+
+        # Defender's rule ownership uses OrgId, while the portal connection uses the Entra tenant ID.
+        $tenantContext = Read-XdrPortalSettingsObject -Uri 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' `
+            -Connection $connection -SettingName 'tenant context' -ErrorAction Stop
+        Assert-XdrPortalConnection -Connection $connection
+        $guidPattern = '\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\z'
+        $orgId = $tenantContext.OrgId
+        $contextTenantId = $tenantContext.AuthInfo.TenantId
+        $organization = [guid]::Empty
+        if ($tenantContext.AuthInfo -isnot [System.Collections.IDictionary] -or
+            $contextTenantId -isnot [string] -or -not [string]::Equals($contextTenantId, $tenantId, [StringComparison]::OrdinalIgnoreCase) -or
+            $orgId -isnot [string] -or $orgId -cnotmatch $guidPattern -or
+            -not [guid]::TryParseExact($orgId, 'D', [ref]$organization) -or $organization -eq [guid]::Empty) {
+            throw 'The Defender tenant context did not identify the organization on the original connection.'
+        }
 
         function Find-IsolationAllowRule {
             Assert-XdrPortalConnection -Connection $connection
@@ -71,14 +87,14 @@
                 }
                 $entryId = [guid]::Empty
                 if ($entry.id -isnot [string] -or
-                    $entry.id -cnotmatch '\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\z' -or
+                    $entry.id -cnotmatch $guidPattern -or
                     -not [guid]::TryParseExact($entry.id, 'D', [ref]$entryId) -or $entryId -eq [guid]::Empty) {
                     throw 'The isolation allow-rule collection contains an invalid rule ID.'
                 }
                 if ($entry.supportedOs -isnot [string] -or -not [string]::Equals($entry.supportedOs, $platform, [StringComparison]::Ordinal) -or
                     $entry.customizationType -isnot [string] -or -not [string]::Equals($entry.customizationType, 'IsolationAllowRules', [StringComparison]::Ordinal) -or
-                    $entry.orgId -isnot [string] -or -not [string]::Equals($entry.orgId, $tenantId, [StringComparison]::OrdinalIgnoreCase)) {
-                    throw 'The isolation allow-rule collection contains a row that does not match the selected platform, rule type, and tenant.'
+                    $entry.orgId -isnot [string] -or -not [string]::Equals($entry.orgId, $orgId, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'The isolation allow-rule collection contains a row that does not match the selected platform, rule type, and Defender organization.'
                 }
                 if (-not $seenIds.Add($entryId)) {
                     throw 'The isolation allow-rule collection contains a duplicate rule ID.'
@@ -95,11 +111,11 @@
         }
         $rule = $matchingRules[0]
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($rule.id)"
+        $Uri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($rule.id)?customizationType=IsolationAllowRules"
         $cacheKey = "GetXdrEndpointConfigurationIsolationAllowRule$platform"
         Assert-XdrPortalConnection -Connection $connection
         try {
-            $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Delete -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+            $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Delete -Body '{}' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
             if (@(Find-IsolationAllowRule).Count -ne 0) {
                 throw 'The rule is still present in the fresh isolation allow-rule collection.'
             }

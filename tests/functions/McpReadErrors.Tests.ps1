@@ -5,6 +5,8 @@
     }
 
     BeforeEach {
+        Mock Initialize-XdrCollectionReadConnection { [pscustomobject]@{ TenantId = 'fixture-tenant'; Session = $null } } -ModuleName XDRInternals
+        Mock Assert-XdrPortalConnection {} -ModuleName XDRInternals
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrCache { $null } -ModuleName XDRInternals

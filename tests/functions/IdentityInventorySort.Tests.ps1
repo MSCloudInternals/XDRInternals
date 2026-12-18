@@ -1,5 +1,6 @@
 ﻿Describe 'Identity inventory sort direction contract' {
     BeforeEach {
+        Mock Initialize-XdrCollectionReadConnection { Get-XdrPortalConnectionSnapshot } -ModuleName XDRInternals
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrCache { $null } -ModuleName XDRInternals
@@ -11,7 +12,11 @@
             if ($request.SortBy.Direction -notin @('Asc', 'Desc')) {
                 throw 'Invalid API SortDirectionType'
             }
-            [pscustomobject]@{ data = @([pscustomobject]@{ displayName = 'Synthetic identity' }) }
+            $data = @()
+            if ($request.Skip -eq 0) {
+                $data = @([pscustomobject]@{ displayName = 'Synthetic identity'; ids = @{ aad = 'fixture' } })
+            }
+            [pscustomobject]@{ data = $data }
         } -ModuleName XDRInternals
     }
 
@@ -31,7 +36,8 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $Uri -eq 'https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities' -and
             ($Body | ConvertFrom-Json).SortBy.Field -eq 'CreatedDateTime' -and
-            ($Body | ConvertFrom-Json).SortBy.Direction -eq $Expected
+            ($Body | ConvertFrom-Json).SortBy.Direction -eq $Expected -and
+            ($Body | ConvertFrom-Json).Skip -eq 0
         }
     }
 }

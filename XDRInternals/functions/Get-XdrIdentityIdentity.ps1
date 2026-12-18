@@ -17,7 +17,7 @@
         Default is "Asc".
 
     .PARAMETER PageSize
-        The number of identities to retrieve per page. Default is 20. Maximum is 100.
+        The number of identities to retrieve per page. Default is 20. Maximum is 500.
 
     .PARAMETER Skip
         The number of identities to skip. Used for pagination. Default is 0.
@@ -134,8 +134,27 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
-        $mdiHeaders = Get-XdrIdentityHeaders
+        function Assert-IdentityInventoryPage ($Response, [int]$RequestedSize) {
+            if ($Response -isnot [System.Management.Automation.PSCustomObject] -or $Response.data -isnot [array] -or $Response.data.Length -gt $RequestedSize) {
+                throw 'Invalid identity page. Expected a bounded data array.'
+            }
+            if ($null -ne $Response.error -or
+                ($null -ne $Response.errors -and ($Response.errors -isnot [array] -or $Response.errors.Length -gt 0)) -or
+                ($null -ne $Response.success -and ($Response.success -isnot [bool] -or -not $Response.success))) {
+                throw 'The service returned an error envelope for the identity page.'
+            }
+            foreach ($identity in $Response.data) {
+                if ($identity -isnot [System.Management.Automation.PSCustomObject] -or
+                    ($null -ne $identity.ids -and $identity.ids -isnot [System.Management.Automation.PSCustomObject] -and $identity.ids -isnot [System.Collections.IDictionary])) {
+                    throw 'Invalid identity page member.'
+                }
+            }
+        }
+
+        $connection = Initialize-XdrCollectionReadConnection
+        $tenantId = $connection.TenantId
+        $mdiHeaders = Get-XdrIdentityHeaders -IncludeTenantId:$false
+        Assert-XdrPortalConnection -Connection $connection
         # Keep the public Dsc spelling while using the API's SortDirectionType value.
         $apiSortDirection = if ($SortDirection -eq 'Dsc') { 'Desc' } else { 'Asc' }
     }
@@ -183,43 +202,50 @@
             } else {
                 'All'
             }
-            $cacheKeySuffix = "All-$SortByField-$SortDirection-$SearchText-$identityProviderKey-$primaryIdentityProviderKey"
+            # Earlier inventory entries may have been cached before all offsets were read.
+            $cacheKeySuffix = "All-v3-$SortByField-$SortDirection-$SearchText-$identityProviderKey-$primaryIdentityProviderKey"
             $cacheKey = "XdrIdentityIdentity-$cacheKeySuffix"
 
-            # Check cache first
-            $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
+            $currentCacheValue = $null
+            if (-not $Force) {
+                Assert-XdrPortalConnection -Connection $connection
+                $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
+                Assert-XdrPortalConnection -Connection $connection
+            }
             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
                 Write-Verbose "Using cached XDR identities (All)"
                 return $currentCacheValue.Value
-            } elseif ($Force) {
-                Write-Verbose "Force parameter specified, bypassing cache"
-                Clear-XdrCache -CacheKey $cacheKey
-            } else {
-                Write-Verbose "XDR identities cache (All) is missing or expired"
             }
 
-            # Get the total count
-            $totalCount = Get-XdrIdentityIdentityCount -Filters $filters -SearchText $SearchText
+            Assert-XdrPortalConnection -Connection $connection
+            $totalCount = Get-XdrIdentityIdentityCount -Filters $filters -SearchText $SearchText -Headers $mdiHeaders -WebSession $connection.Session
+            Assert-XdrPortalConnection -Connection $connection
             Write-Verbose "Total identities to retrieve: $totalCount"
-
             if ($totalCount -eq 0) {
-                Write-Verbose "No identities found matching the criteria"
                 $emptyResult = @()
-                Set-XdrCache -CacheKey $cacheKey -Value $emptyResult -TTLMinutes 5
+                Set-XdrCache -CacheKey $cacheKey -TenantId $tenantId -Value $emptyResult -TTLMinutes 5
+                Assert-XdrPortalConnection -Connection $connection
                 return $emptyResult
             }
 
-            # Use maximum page size for efficiency
+            # The service accepts a maximum request size of 500 but can return fewer rows.
             $pageSizeForAll = 500
             $allResults = [System.Collections.Generic.List[object]]::new()
-            $currentSkip = 0
+            $seenAliases = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+            $aliasKeys = [System.Collections.Generic.List[string]]::new(5)
+            $scalarAliases = @('aad', 'ad', 'sid', 'cloudSid')
+            $rowIndex = 0
 
-            while ($currentSkip -lt $totalCount) {
-                Write-Verbose "Retrieving page: Skip=$currentSkip, PageSize=$pageSizeForAll"
+            # Every data page advances the offset. Confirm the end of a nonempty scan once.
+            while ($true) {
+                $currentSkip = $allResults.Count
+                $remaining = $totalCount - $currentSkip
+                $requestSize = if ($remaining -eq 0) { 1 } else { $pageSizeForAll }
+                Write-Verbose "Retrieving page: Skip=$currentSkip, PageSize=$requestSize"
 
                 # Build the request body for this page
                 $body = @{
-                    PageSize   = $pageSizeForAll
+                    PageSize   = $requestSize
                     Skip       = $currentSkip
                     SortBy     = @{
                         Field     = $SortByField
@@ -231,8 +257,68 @@
 
                 try {
                     $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities"
-                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $mdiHeaders
-                    $pageData = $result | Select-Object -ExpandProperty data
+                    Assert-XdrPortalConnection -Connection $connection
+                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
+                    Assert-XdrPortalConnection -Connection $connection
+                    Assert-IdentityInventoryPage $result $requestSize
+                    $pageData = $result.data
+                    if ($pageData.Count -gt $remaining -or ($pageData.Count -eq 0 -and $remaining -gt 0)) {
+                        throw "Identity page at offset $currentSkip is inconsistent with the declared total of $totalCount."
+                    }
+                    if ($remaining -eq 0) { break }
+
+                    foreach ($identity in $pageData) {
+                        $ids = $identity.ids
+                        $aliasKeys.Clear()
+                        foreach ($name in $scalarAliases) {
+                            $alias = $ids.$name
+                            if ($null -eq $alias) { continue }
+                            if ($alias -isnot [string]) { throw "Invalid $name identifier at offset $currentSkip." }
+                            if ([string]::IsNullOrWhiteSpace($alias)) { continue }
+                            $alias = $alias.ToLowerInvariant()
+                            if ($name -eq 'cloudSid') {
+                                $aliasKeys.Add("sid:$alias")
+                            } else {
+                                $aliasKeys.Add("${name}:$alias")
+                            }
+                        }
+                        $complex = $ids.complexId
+                        if ($null -ne $complex) {
+                            $saas = 0
+                            $instance = 0
+                            if (($complex -isnot [System.Management.Automation.PSCustomObject] -and $complex -isnot [System.Collections.IDictionary]) -or
+                                $complex.id -isnot [string] -or [string]::IsNullOrWhiteSpace($complex.id) -or
+                                ($complex.saas -isnot [int] -and $complex.saas -isnot [long] -and $complex.saas -isnot [string]) -or
+                                ($complex.inst -isnot [int] -and $complex.inst -isnot [long] -and $complex.inst -isnot [string]) -or
+                                -not [int]::TryParse([string]$complex.saas, [ref]$saas) -or $saas -lt 0 -or
+                                -not [int]::TryParse([string]$complex.inst, [ref]$instance) -or $instance -lt 0) {
+                                throw "Invalid complex identifier at offset $currentSkip."
+                            }
+                            # The identity lookup helper uses SaaS 11161, instance 0 for Entra object IDs.
+                            if ($saas -eq 11161 -and $instance -eq 0) {
+                                $aliasKeys.Add("aad:$($complex.id.ToLowerInvariant())")
+                            } else {
+                                $aliasKeys.Add("complex:${saas}:${instance}:$($complex.id)")
+                            }
+                        }
+                        # Some inventory rows have none of these aliases. Keep those rows
+                        # in service order and check for overlaps only on known aliases.
+                        if ($aliasKeys.Count -eq 0 -and
+                            ($identity.type -isnot [string] -or [string]::IsNullOrWhiteSpace($identity.type) -or
+                                $identity.representableName -isnot [string] -or [string]::IsNullOrWhiteSpace($identity.representableName))) {
+                            throw "Invalid identity page member without a stable identifier at offset $currentSkip."
+                        }
+                        foreach ($aliasKey in $aliasKeys) {
+                            if ($seenAliases.ContainsKey($aliasKey)) {
+                                if ($seenAliases[$aliasKey] -ne $rowIndex) {
+                                    throw "Identity page at offset $currentSkip contains a duplicate identity."
+                                }
+                            } else {
+                                $seenAliases.Add($aliasKey, $rowIndex)
+                            }
+                        }
+                        $rowIndex++
+                    }
                 } catch {
                     Write-Error -Exception $_.Exception `
                         -ErrorId 'XdrIdentityIdentityRequestFailed' `
@@ -242,18 +328,8 @@
                     return
                 }
 
-                if ($null -ne $pageData -and $pageData.Count -gt 0) {
-                    $allResults.AddRange([array]$pageData)
-                    Write-Verbose "Retrieved $($pageData.Count) identities (Total so far: $($allResults.Count))"
-                }
-
-                $currentSkip += $pageSizeForAll
-
-                # Safety check to prevent infinite loops
-                if ($pageData.Count -eq 0) {
-                    Write-Verbose "No more data returned, stopping pagination"
-                    break
-                }
+                $allResults.AddRange($pageData)
+                Write-Verbose "Retrieved $($pageData.Count) identities (Total so far: $($allResults.Count))"
             }
 
             Write-Verbose "Completed retrieving all identities: $($allResults.Count) total"
@@ -265,7 +341,9 @@
 
             # Cache the complete result
             $finalResult = $allResults.ToArray()
-            Set-XdrCache -CacheKey $cacheKey -Value $finalResult -TTLMinutes 30
+            Assert-XdrPortalConnection -Connection $connection
+            Set-XdrCache -CacheKey $cacheKey -TenantId $tenantId -Value $finalResult -TTLMinutes 30
+            Assert-XdrPortalConnection -Connection $connection
 
             return $finalResult
         }
@@ -285,13 +363,15 @@
         $cacheKeySuffix = "$SortByField-$SortDirection-$PageSize-$Skip-$SearchText-$identityProviderKey-$primaryIdentityProviderKey"
         $cacheKey = "XdrIdentityIdentity-$cacheKeySuffix"
 
-        $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
+        Assert-XdrPortalConnection -Connection $connection
+        $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
+        Assert-XdrPortalConnection -Connection $connection
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XDR identities"
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey $cacheKey
+            Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
         } else {
             Write-Verbose "XDR identities cache is missing or expired"
         }
@@ -311,14 +391,10 @@
         try {
             $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities"
             Write-Verbose "Retrieving XDR identities (SortBy: $SortByField $SortDirection, PageSize: $PageSize, Skip: $Skip, SearchText: '$SearchText', IdentityProvider: '$identityProviderKey', IdentityEnvironment: '$primaryIdentityProviderKey')"
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $mdiHeaders
-            # Validate the raw envelope before pipeline expansion loses null members.
-            if ($result -isnot [pscustomobject] -or $result.data -isnot [array] -or $result.data.Count -gt $PageSize) {
-                throw 'Invalid identity page. Expected a bounded data array.'
-            }
-            foreach ($identity in $result.data) {
-                if ($identity -isnot [pscustomobject]) { throw 'Invalid identity page member.' }
-            }
+            Assert-XdrPortalConnection -Connection $connection
+            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            Assert-IdentityInventoryPage $result $PageSize
             $result = $result.data
         } catch {
             Write-Error -Exception $_.Exception `
@@ -334,7 +410,9 @@
             $item.PSObject.TypeNames.Insert(0, 'XdrIdentityIdentity')
         }
 
-        Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 10
+        Assert-XdrPortalConnection -Connection $connection
+        Set-XdrCache -CacheKey $cacheKey -TenantId $tenantId -Value $result -TTLMinutes 10
+        Assert-XdrPortalConnection -Connection $connection
         return $result
     }
 

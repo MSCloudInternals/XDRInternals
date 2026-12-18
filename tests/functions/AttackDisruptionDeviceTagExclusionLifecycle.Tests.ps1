@@ -16,6 +16,7 @@
         }
         $defaults = '{ "ExclusionType": "DeviceTag", "DefaultIdentifiers": [] }' | ConvertFrom-Json -AsHashtable
         $defaults.DefaultIdentifiers = @(@{ FeaturesExclusions = $features })
+        $catalog = @{ Rules = @(@{ Actions = @(@{ ActionType = 'TaggingAction'; IsDeleted = $false; Value = 'LabTag' }) }) }
         $rule = @{
             Id = $id
             Name = 'fixture'
@@ -30,6 +31,7 @@
         Mock Initialize-XdrCollectionReadConnection { $connection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
         Mock Read-XdrPortalSettingsObject {
+            if ($Uri.EndsWith('/rulesengine/rules')) { return $catalog }
             if ($Uri.EndsWith('/deviceTag/default')) {
                 return (ConvertTo-Json -InputObject $defaults -Depth 16 | ConvertFrom-Json -AsHashtable -DateKind String)
             }
@@ -109,6 +111,41 @@
         $rows.Enqueue(@())
         { New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name fixture -DeviceTag LabTag -ExcludedFeature Unknown -Confirm:$false } |
             Should -Throw '*absent from the Defender*'
+        $writes.Count | Should -Be 0
+    }
+
+    It 'rejects a tag missing from the live tag catalog' {
+        $rows.Enqueue(@())
+        { New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name fixture -DeviceTag MissingTag -ExcludeAllFeatures $true -Confirm:$false } |
+            Should -Throw '*absent from the Defender tag catalog*'
+        $writes.Count | Should -Be 0
+    }
+
+    It 'rejects creation of a second rule for a tag already in use' {
+        $rows.Enqueue(@($rule))
+        { New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name duplicate -DeviceTag LabTag -ExcludeAllFeatures $true -Confirm:$false } |
+            Should -Throw '*already has a Defender exclusion rule*'
+        $writes.Count | Should -Be 0
+    }
+
+    It 'does not consult the catalog when the rule retains an explicitly supplied existing tag' {
+        $features[$firstFeature].IsExcluded = $true
+        $rows.Enqueue(@($rule))
+        $rowsAfter.Enqueue(@($rule))
+        $catalog.Rules = @()
+        $null = Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Id $id -DeviceTag LabTag -Confirm:$false
+        $writes.Count | Should -Be 1
+        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly
+    }
+
+    It 'rejects a feature catalog with case-ambiguous selector names' {
+        $defaults.DefaultIdentifiers[0].FeaturesExclusions = '{
+            "IsolateDevice": {"FeatureIdentifier":"IsolateDevice","IsExcluded":false,"IsExcludedAsPreview":false},
+            "isolatedevice": {"FeatureIdentifier":"isolatedevice","IsExcluded":false,"IsExcludedAsPreview":false}
+        }' | ConvertFrom-Json -AsHashtable
+        $rows.Enqueue(@())
+        { New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name fixture -DeviceTag LabTag -ExcludedFeature IsolateDevice -Confirm:$false } |
+            Should -Throw '*blank or ambiguous identifier*'
         $writes.Count | Should -Be 0
     }
 

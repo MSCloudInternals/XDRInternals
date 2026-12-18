@@ -100,7 +100,47 @@
         if ($Changes.ContainsKey('Enabled')) { $rule.IsDisabled = -not $Changes.Enabled }
         if ($Changes.ContainsKey('DeviceTag')) {
             $tag = $Changes.DeviceTag
-            $identifier['Tag'] = @{ TagName = $tag; ProviderName = $tag; TagId = $tag; TagType = 'BuiltIn' }
+            $currentTag = $identifier['Tag']
+            if ($currentTag -isnot [System.Collections.IDictionary] -or
+                -not [string]::Equals($currentTag['TagName'], $tag, [StringComparison]::Ordinal)) {
+                foreach ($otherId in $before.get_Keys()) {
+                    if ($Operation -eq 'Update' -and $otherId -eq $Id) { continue }
+                    $others = $before[$otherId]['Identifiers']
+                    if ($others -isnot [array] -or $others.Length -ne 1 -or
+                        $others[0] -isnot [System.Collections.IDictionary] -or
+                        $others[0]['Tag'] -isnot [System.Collections.IDictionary] -or
+                        $others[0]['Tag']['TagName'] -isnot [string]) {
+                        throw 'An existing Defender device-tag rule has an invalid tag selection.'
+                    }
+                    if ([string]::Equals($others[0]['Tag']['TagName'], $tag, [StringComparison]::OrdinalIgnoreCase)) {
+                        throw 'The device tag already has a Defender exclusion rule.'
+                    }
+                }
+
+                Assert-XdrPortalConnection -Connection $connection
+                $tagCatalog = Read-XdrPortalSettingsObject -Uri 'https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules' -Connection $connection -SettingName 'device-tag catalog' -RejectPartialResponse
+                Assert-XdrPortalConnection -Connection $connection
+                if ($tagCatalog['Rules'] -isnot [array]) { throw 'Defender did not return a complete device-tag catalog.' }
+                $available = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($entry in $tagCatalog['Rules']) {
+                    if ($entry -isnot [System.Collections.IDictionary] -or $entry['Actions'] -isnot [array]) {
+                        throw 'The Defender device-tag catalog contains a malformed entry.'
+                    }
+                    foreach ($action in $entry['Actions']) {
+                        if ($action -isnot [System.Collections.IDictionary] -or $action['ActionType'] -isnot [string]) {
+                            throw 'The Defender device-tag catalog contains a malformed action.'
+                        }
+                        if ($action['ActionType'] -ceq 'TaggingAction' -and -not $action['IsDeleted']) {
+                            if ($action['Value'] -is [string] -and -not [string]::IsNullOrWhiteSpace($action['Value'])) {
+                                $null = $available.Add($action['Value'])
+                            }
+                            break
+                        }
+                    }
+                }
+                if (-not $available.Contains($tag)) { throw 'The device tag is absent from the Defender tag catalog.' }
+                $identifier['Tag'] = @{ TagName = $tag; ProviderName = $tag; TagId = $tag; TagType = 'BuiltIn' }
+            }
         }
         $features = $identifier['FeaturesExclusions']
         if ($identifier['Tag'] -isnot [System.Collections.IDictionary] -or
@@ -122,7 +162,11 @@
             }
         }
         $selectedCount = 0
+        $featureKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($key in $features.get_Keys()) {
+            if ($key -isnot [string] -or [string]::IsNullOrWhiteSpace($key) -or -not $featureKeys.Add($key)) {
+                throw 'The Defender device-tag feature list contains a blank or ambiguous identifier.'
+            }
             $feature = $features[$key]
             if ($feature -isnot [System.Collections.IDictionary] -or $feature['FeatureIdentifier'] -isnot [string] -or
                 -not [string]::Equals($key, $feature['FeatureIdentifier'], [StringComparison]::Ordinal) -or

@@ -100,8 +100,11 @@ function Invoke-PortalRead {
             break
         }
         'list_alerts' {
+            $filters = @{}
+            if ($parameters.ContainsKey('severity')) { $filters.Severity = [string[]]@($parameters.severity) }
+            if ($parameters.ContainsKey('status')) { $filters.Status = [string[]]@($parameters.status) }
             try {
-                $items = @(Get-XdrAlert -DaysAgo $parameters.days -PageNumber $parameters.page -PageSize $parameters.pageSize -Order desc -ErrorAction Stop)
+                $items = @(Get-XdrAlert -DaysAgo $parameters.days -PageNumber $parameters.page -PageSize $parameters.pageSize -Order desc @filters -ErrorAction Stop)
             } catch { throw (Get-UpstreamErrorCode $_) }
             if ($items.Count -gt $parameters.pageSize) { throw 'invalid_response' }
             , @($items | ForEach-Object {
@@ -120,8 +123,10 @@ function Invoke-PortalRead {
             break
         }
         'list_devices' {
+            $filters = @{}
+            if ($parameters.ContainsKey('hostnamePrefix')) { $filters.MachineSearchPrefix = $parameters.hostnamePrefix }
             try {
-                $items = @(Get-XdrEndpointDevice -LookingBackInDays $parameters.days -PageIndex $parameters.page -PageSize $parameters.pageSize -SortByField riskscore -SortOrder Descending -ErrorAction Stop)
+                $items = @(Get-XdrEndpointDevice -LookingBackInDays $parameters.days -PageIndex $parameters.page -PageSize $parameters.pageSize -SortByField riskscore -SortOrder Descending @filters -ErrorAction Stop)
             } catch { throw (Get-UpstreamErrorCode $_) }
             if ($items.Count -gt $parameters.pageSize) { throw 'invalid_response' }
             , @($items | ForEach-Object {

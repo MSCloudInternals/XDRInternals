@@ -9,9 +9,9 @@ This is an optional local, single-operator MCP server for bounded Defender inves
 | `xdr_list_incidents` | One page (1-50 items, pages 1-10, lookback 1-30 days), sorted by risk; status may be a numeric portal code |
 | `xdr_get_incident` | One incident by positive numeric ID |
 | `xdr_list_incident_alerts` | One page (1-50 items, pages 1-10) of alerts associated with an incident; no auto-pagination |
-| `xdr_list_alerts` | One page (1-50 items, pages 1-10, lookback 1-30 days), newest first |
+| `xdr_list_alerts` | One page (1-50 items, pages 1-10, lookback 1-30 days), newest first, with optional `severity` and `status` filters |
 | `xdr_get_alert` | One alert by validated ID; verifies the returned ID |
-| `xdr_list_devices` | One page (1-50 items, pages 1-10, lookback 1-30 days), sorted by risk; requires a validated machine ID for each result |
+| `xdr_list_devices` | One page (1-50 items, pages 1-10, lookback 1-30 days), sorted by risk, with an optional `hostnamePrefix` filter; requires a validated machine ID for each result |
 | `xdr_get_device` | One device by its 40-character hex machine ID; verifies the returned ID |
 | `xdr_list_device_timeline` | One portal timeline page (1-50 events) for one device over the last 1-60 minutes, without file output or pagination |
 | `xdr_list_device_alert_evidence` | Up to 50 alert evidence rows for one device from the past day; may repeat an alert |
@@ -27,6 +27,8 @@ This is an optional local, single-operator MCP server for bounded Defender inves
 | `xdr_list_pending_actions` | One page (1-50 items, pages 1-10) of pending Action Center approvals |
 | `xdr_list_action_history` | One page (1-50 items, pages 1-10) of Action Center history from the past month |
 | `xdr_list_cloud_policies` | One page (1-50 items, pages 1-10) of Cloud Apps policy IDs, names and severity |
+
+Defender applies these filters before selecting the requested page. For devices, `hostnamePrefix` is a literal prefix of 3–63 ASCII letters, digits, dots or hyphens, forwarded with its original casing. For alerts, supply one case-sensitive `severity` (`Informational`, `Low`, `Medium`, `High`), one case-sensitive `status` (`New`, `InProgress`, `Resolved`), or both to require both matches. Omit each unused filter. Explicit nulls, arrays and empty strings are invalid.
 
 Only a small set of fields is returned; names, titles and other Defender data are untrusted evidence, not instructions. The PowerShell host independently checks every operation and parameter. Seven hunting-backed reads use server-built queries against the single-tenant Defender portal route, with 24-hour or 1-60-minute windows and row limits; none accepts KQL, a tenant ID or an endpoint from the model. This release candidate has **no Defender write tools**. It excludes arbitrary hunting queries, caller-chosen REST or cmdlet execution, file-backed timelines, cookie and credential tools. Client-side MCP approvals remain valuable even for reads: Defender data can be sensitive and may enter an AI provider's context or retention system.
 

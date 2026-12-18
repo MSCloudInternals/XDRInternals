@@ -1,6 +1,6 @@
 ﻿import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,121 @@ test("PowerShell requires sign-in and projects only bounded read results", () =>
     assert.equal(result[17].error, "invalid_response");
     assert.equal(result[18].error, "invalid_response");
     assert.doesNotMatch(JSON.stringify(result), /secret-cookie-should-not-leak/);
+});
+
+test("lookup filters have matching strict boundaries and reach the service before paging", async () => {
+    const module = join(root, "XDRInternals");
+    for (const cmdlet of ["Get-XdrAlert.ps1", "Get-XdrEndpointDevice.ps1"]) {
+        cpSync(new URL(`../../XDRInternals/functions/${cmdlet}`, import.meta.url), join(module, cmdlet));
+    }
+    cpSync(new URL("./fixtures/LookupRequests.ps1", import.meta.url), join(module, "LookupRequests.ps1"));
+    const tap = join(root, "lookup-requests.jsonl");
+    const env = { XDR_MCP_TEST_LOOKUP_TAP: tap };
+    const page = { days: 7, page: 1, pageSize: 1 };
+    const alerts = "list_alerts";
+    const devices = "list_devices";
+    const valid = [
+        [alerts, {}, ["alert-1"]],
+        [alerts, { severity: "High" }, ["alert-2"]],
+        [alerts, { status: "New", page: 2 }, ["alert-3"]],
+        [alerts, { severity: "High", status: "New" }, ["alert-3"]],
+        [alerts, { severity: "High", status: "New", page: 2 }, ["alert-4"]],
+        [alerts, { severity: "Low", status: "Resolved" }, []],
+        [alerts, { severity: "Informational", status: "InProgress" }, []],
+        [alerts, { severity: "Medium", page: 10, pageSize: 50, days: 30 }, []],
+        [devices, {}, ["other.example"]],
+        [devices, { hostnamePrefix: "Lab.test-" }, ["Lab.test-1.example"]],
+        [devices, { hostnamePrefix: "Lab.test-", page: 2 }, ["Lab.test-2.example"]],
+        [devices, { hostnamePrefix: "Lab" }, ["LabXtest-0.example"]],
+        [devices, { hostnamePrefix: "No-Such" }, []],
+        [devices, { hostnamePrefix: "A".repeat(63), page: 10, pageSize: 50, days: 30 }, []],
+    ].map(([operation, args, members]) => ({ operation, args: { ...page, ...args }, members }));
+    const invalid = [];
+    const badShapes = [null, [], {}, true, 3, ""];
+    for (const [operation, key, badValues] of [
+        [devices, "hostnamePrefix", ["ab", "A".repeat(64), "abc*", "a?c", "ab[", "abc%2A", "abc&x=1", "abc;echo", "abé", "abc ", "a b", "abc\t", "abc\r\n", "abc\n", "abc\u2028", "abc\0"]],
+        [alerts, "severity", ["high", ["High"], "High\n", "High\0", "High ", "High,Low", "High;echo"]],
+        [alerts, "status", ["new", ["New"], "New\r\n", "New\0", "New ", "New,Resolved", "New;echo"]],
+    ]) {
+        invalid.push(...[...badShapes, ...badValues].map(value => ({ operation, args: { ...page, [key]: value } })));
+    }
+    for (const [operation, filter, wrongCase] of [
+        [alerts, { severity: "High", status: "New" }, { Severity: "High" }],
+        [devices, { hostnamePrefix: "Lab" }, { HostnamePrefix: "Lab" }],
+    ]) {
+        for (const args of [
+            wrongCase, { days: 31 }, { page: 11 }, { pageSize: 51 }, { page: "2" }, { All: true },
+        ]) {
+            invalid.push({ operation, args: { ...page, ...filter, ...args } });
+        }
+        invalid.push({ operation, args: { Days: 7, page: 1, pageSize: 1, ...filter } });
+        invalid.push({ operation, args: { days: 7, pageSize: 1, ...filter } });
+    }
+    const inputs = [...valid, ...invalid, { operation: "approve_action", args: { severity: "High" } }];
+    const requests = inputs.map(({ operation, args }, index) => ({ id: String(index + 1), operation, args }));
+    const responses = runHost(requests, true, env);
+    for (const [index, { operation, members }] of valid.entries()) {
+        assert.equal(responses[index].ok, true, JSON.stringify(responses[index]));
+        assert.deepEqual(responses[index].data.map(row => operation === alerts ? row.alertId : row.name), members);
+    }
+    assert.deepEqual(responses.slice(valid.length).map(response => response.error),
+        [...invalid.map(() => "invalid_arguments"), "operation_not_allowed"]);
+    assert.equal(runHost([requests[1]], false, env)[0].error, "not_connected");
+
+    const upstream = readFileSync(tap, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(upstream.length, valid.length);
+    for (const [index, { operation, args }] of valid.entries()) {
+        if (operation === alerts) {
+            assert.deepEqual(upstream[index], {
+                uri: "https://security.microsoft.com/apiproxy/mtp/alertsApiService/alerts",
+                method: "Post", contentType: "application/json",
+                body: {
+                    daysAgo: String(args.days), pageNumber: args.page, pageSize: args.pageSize,
+                    order: "desc", sortByField: "LastEventTime", shouldReturnAlertsLinkedBy: false,
+                    ...(args.severity && { severity: [args.severity] }),
+                    ...(args.status && { status: [args.status] }),
+                },
+            });
+        } else {
+            const query = `hideLowFidelityDevices=true&lookingBackIndays=${args.days}&pageIndex=${args.page}&pageSize=${args.pageSize}&sortByField=riskscore&sortOrder=Descending`;
+            const prefix = args.hostnamePrefix ? `&machineSearchPrefix=${args.hostnamePrefix}` : "";
+            assert.deepEqual(upstream[index], {
+                uri: `https://security.microsoft.com/apiproxy/mtp/ndr/machines?${query}${prefix}`,
+                method: "Get", contentType: "application/json", body: null,
+            });
+        }
+    }
+
+    let invoked = 0;
+    const server = createServer({
+        invoke: async (operation, args) => {
+            assert.equal(operation, valid[invoked]?.operation);
+            assert.deepEqual(args, valid[invoked]?.args);
+            return responses[invoked++].data;
+        },
+    });
+    const client = new Client({ name: "lookup-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+        await server.connect(serverTransport);
+        await client.connect(clientTransport);
+        for (const [index, { operation, args }] of valid.entries()) {
+            const result = await client.callTool({ name: `xdr_${operation}`, arguments: args });
+            assert.deepEqual(result.structuredContent, {
+                items: responses[index].data, limitReached: responses[index].data.length === args.pageSize,
+            });
+        }
+        assert.equal(invoked, valid.length);
+        for (const { operation, args } of invalid) {
+            const result = await client.callTool({ name: `xdr_${operation}`, arguments: args });
+            assert.equal(result.isError, true, JSON.stringify(args));
+        }
+        assert.equal((await client.callTool({ name: "xdr_approve_action", arguments: {} })).isError, true);
+        assert.equal(invoked, valid.length);
+    } finally {
+        await client.close();
+        await server.close();
+    }
 });
 
 test("oversized serialized pages fail without losing the session", () => {

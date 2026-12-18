@@ -269,6 +269,22 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Specific"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity/global-exclusion",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Global"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationCriticalAssetManagementClassification",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules"
   },

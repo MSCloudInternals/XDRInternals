@@ -410,6 +410,13 @@ function Get-ScopedApiParameterMapping {
         return @{ Hidden = 'fixed:true' }
     }
 
+    if ($CmdletName -eq 'Get-XdrConfigurationAttackDisruptionExclusion') {
+        switch -CaseSensitive -Regex ($Uri) {
+            '/exclusionsApi/exclusions/Identity$' { return @{ Area = 'fixed:User'; Scope = 'fixed:Specific' } }
+            '/exclusionsApi/exclusions/Identity/global-exclusion$' { return @{ Area = 'fixed:User'; Scope = 'fixed:Global' } }
+        }
+    }
+
     if ($CmdletName -eq 'Get-XdrEndpointConfigurationAttackDisruptionExclusion' -and $AvailableParameters -contains 'Type') {
         switch -Regex ($Uri) {
             '/exclusionsApi/exclusions/IP$' { return @{ Type = 'fixed:IP' } }

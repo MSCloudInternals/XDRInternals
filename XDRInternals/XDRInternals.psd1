@@ -101,6 +101,7 @@
         "Get-XdrConfigurationAlertTuning",
         "Get-XdrConfigurationAssetRuleManagement",
         "Get-XdrConfigurationAttackDisruptionDeviceState",
+        "Get-XdrConfigurationAttackDisruptionExclusion",
         "Get-XdrConfigurationCriticalAssetManagementClassification",
         "Get-XdrConfigurationCriticalAssetManagementClassificationSchema",
         "Get-XdrConfigurationPreviewFeatures",

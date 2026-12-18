@@ -65,6 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
+    ['Get-XdrConfigurationOAuthAppExclusion', '/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'],
     ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User" -Scope "Specific"'],
     ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity/global-exclusion', '-Area "User" -Scope "Global"'],
     ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
@@ -207,12 +208,18 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         ];
 
         if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState',
-            'Get-XdrConfigurationAttackDisruptionExclusion'].includes(cmdlet)) {
+            'Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
                     headers: [{ name: 'Content-Length', value: '10' }] }]
             );
+        }
+
+        if (cmdlet === 'Get-XdrConfigurationOAuthAppExclusion') {
+            cases.push(['zero HAR bodySize with a positive Content-Length preserves the background body',
+                { method: 'GET', url, bodySize: 0, headers: [{ name: 'Content-Length', value: String(Buffer.byteLength(json)) }] },
+                cached('GET', json), json]);
         }
 
         test(`${browser} ${cmdlet}${typeArgument}: plain GET uses the named getter`, async () => {
@@ -222,7 +229,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             assert.equal(capture({ method: 'GET', url, bodySize: 0,
                 headers: [{ name: 'Content-Length', value: '0' }] }), getter);
             assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
-            if (cmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion') {
+            if (['Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
                 assert.equal(capture({ method: 'GET', url, bodySize: 0 }, cached('GET', json)), getter);
             }
         });

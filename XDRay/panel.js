@@ -214,6 +214,7 @@ function processRequest(request) {
             }
             if (rawCollectionReplay || matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
+                matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
@@ -223,11 +224,12 @@ function processRequest(request) {
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
                 const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState';
                 const unifiedExclusion = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion';
-                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment || unifiedExclusion) &&
+                const oauthExclusion = matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion';
+                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment || unifiedExclusion || oauthExclusion) &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
                 // A known-empty capture must not reuse a previous same-URL request body.
                 const knownEmpty = !request.request.postData &&
-                    ((deviceContainment || unifiedExclusion) && request.request.bodySize === 0 ||
+                    ((deviceContainment || unifiedExclusion || (oauthExclusion && !hasBodyMetadata)) && request.request.bodySize === 0 ||
                         deviceContainment && !hasBodyMetadata && headers['content-length']?.trim() === '0');
                 applyEndpointGetterReplay(requestData, rawCollectionReplay ? null : matchedApiUri, request.request.postData,
                     knownEmpty ? null : response, hasBodyMetadata);

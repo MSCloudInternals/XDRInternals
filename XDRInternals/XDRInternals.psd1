@@ -104,6 +104,7 @@
         "Get-XdrConfigurationAttackDisruptionExclusion",
         "Get-XdrConfigurationCriticalAssetManagementClassification",
         "Get-XdrConfigurationCriticalAssetManagementClassificationSchema",
+        "Get-XdrConfigurationOAuthAppExclusion",
         "Get-XdrConfigurationPreviewFeatures",
         "Get-XdrConfigurationServiceAccountClassification",
         "Get-XdrConfigurationUnifiedRBACWorkload",

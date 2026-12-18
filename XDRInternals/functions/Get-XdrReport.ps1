@@ -28,6 +28,9 @@
     .PARAMETER Parameters
         Overrides for query parameters exposed by the selected report definition.
         Values are URI-encoded. Fixed report identifiers and the tenant cannot be overridden.
+        For AttackSurfaceReductionConfiguration.configurationstates, asrRuleIds accepts
+        one or more hyphenated, nonzero rule GUIDs as a comma-separated string.
+        Omit asrRuleIds to retrieve the unfiltered configuration report.
 
     .PARAMETER Body
         Supplies a report body matching the cataloged read shape and fixed discriminators.
@@ -123,6 +126,14 @@
                 }
             }
             if ($key -eq 'isV2' -and [string]$override -notin @('true', 'false')) { throw 'isV2 must be true or false.' }
+            if ($key -eq 'asrRuleIds') {
+                foreach ($ruleId in ([string]$override).Split(',')) {
+                    $parsedRuleId = [guid]::Empty
+                    if ($ruleId.Length -ne 36 -or -not [guid]::TryParseExact($ruleId, 'D', [ref]$parsedRuleId) -or $parsedRuleId -eq [guid]::Empty) {
+                        throw 'asrRuleIds must be a comma-separated string of hyphenated, nonzero rule GUIDs.'
+                    }
+                }
+            }
             $queryOverrides.Add($key, $override)
         }
         foreach ($key in $definition.RequiredParameters) {

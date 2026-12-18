@@ -40,6 +40,64 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0
     }
 
+    It 'requests unfiltered and selected ASR rule states with separate cache entries' {
+        InModuleScope XDRInternals {
+            $script:asrReportCache = @{}
+            Mock Get-XdrCache { $script:asrReportCache[$CacheKey] }
+            Mock Set-XdrCache {
+                $script:asrReportCache[$CacheKey] = @{ NotValidAfter = (Get-Date).AddMinutes(30); Value = $Value }
+            }
+            Mock Invoke-RestMethod {
+                $query = ([uri]$Uri).Query
+                [pscustomobject]@{ perRuleStatistics = if ($query) { @('selected') } else { @('default') } }
+            }
+
+            $name = 'AttackSurfaceReductionConfiguration.configurationstates'
+            $selected = @{ ASRRuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2' }
+            foreach ($attempt in 1..2) {
+                (Get-XdrReport -Name $name).perRuleStatistics | Should -Be 'default'
+                (Get-XdrReport -Name $name -Parameters $selected).perRuleStatistics | Should -Be 'selected'
+            }
+            $path = '/apiproxy/mtp/tvm/analytics/asrconfiguration/configurationstates'
+            $encodedSelection = 'asrRuleIds=' + [uri]::EscapeDataString($selected.ASRRuleIds)
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com$path"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com${path}?$encodedSelection"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+            Remove-Variable -Name asrReportCache -Scope Script
+        }
+    }
+
+    It 'rejects <Case> before connecting or dispatching an ASR report' -ForEach @(
+        @{ Case = 'an empty string'; RuleIds = '' }
+        @{ Case = 'an empty GUID'; RuleIds = '00000000-0000-0000-0000-000000000000' }
+        @{ Case = 'a malformed GUID'; RuleIds = 'not-a-guid' }
+        @{ Case = 'an invalid second GUID'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,wrong' }
+        @{ Case = 'a trailing delimiter'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,' }
+        @{ Case = 'an array'; RuleIds = @('56a863a9-875e-4185-98a7-b882c64b5ce5') }
+        @{ Case = 'an injected query'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5&other=true' }
+    ) {
+        { Get-XdrReport -Name 'AttackSurfaceReductionConfiguration.configurationstates' -Parameters @{ asrRuleIds = $RuleIds } } | Should -Throw
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'keeps ASR machine states query-free and rejects rule selection on that route' {
+        $name = 'AttackSurfaceReductionConfiguration.MachineSecurityStates'
+        { Get-XdrReport -Name $name -Parameters @{ asrRuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5' } } | Should -Throw '*Unknown query*'
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+
+        $null = Get-XdrReport -Name $name
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and
+            $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/tvm/analytics/asrconfiguration/MachineSecurityStates'
+        }
+    }
+
     It 'encodes an explicit drilldown target without allowing query injection' {
         $null = Get-XdrReport -Name 'WebThreat.urls' -Parameters @{ id = 'example.org&unexpected=true' }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -ParameterFilter {

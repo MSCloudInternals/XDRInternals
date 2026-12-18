@@ -22,6 +22,7 @@
     foreach ($key in $Definition.Query.Keys) {
         $value = $Definition.Query[$key]
         if (($null -eq $value -and $key -cin @('id', 'parentCategory', 'activityType', 'actionMode', 'deviceClassName', 'deviceId', 'policies')) -or
+            ($Definition.Name -ceq 'AttackSurfaceReductionConfiguration.configurationstates' -and $key -ceq 'asrRuleIds' -and $null -eq $value) -or
             $value -cmatch '\A\{(?:FromDate|ToDate|LookbackInDays|Top)\}\z' -or
             ($Definition.Family -eq 'Identity' -and $key -ceq 'isV2')) {
             [string]$key

@@ -67,7 +67,7 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
                 $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com${path}?$encodedSelection"
             }
             Should -Invoke Invoke-RestMethod -Exactly -Times 2
-            Remove-Variable -Name asrReportCache -Scope Script
+            $script:asrReportCache = $null
         }
     }
 

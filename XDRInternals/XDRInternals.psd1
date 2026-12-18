@@ -197,6 +197,7 @@
         "New-XdrIdentityConfigurationRemediationActionAccount",
         "Remove-XdrAdvancedHuntingFunction",
         "Remove-XdrConfigurationCriticalAssetManagementClassification",
+        "Remove-XdrEndpointConfigurationIsolationAllowRule",
         "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
         "Remove-XdrIdentityConfigurationRemediationActionAccount",
         "Remove-XdrIdentityDetectionExclusion",

@@ -53,13 +53,13 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
             }
 
             $name = 'AttackSurfaceReductionConfiguration.configurationstates'
-            $selected = @{ ASRRuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2' }
-            foreach ($attempt in 1..2) {
+            $ruleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2'
+            foreach ($selection in @(' 56a863a9-875e-4185-98a7-b882c64b5ce5 , 9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2 ', $ruleIds)) {
                 (Get-XdrReport -Name $name).perRuleStatistics | Should -Be 'default'
-                (Get-XdrReport -Name $name -Parameters $selected).perRuleStatistics | Should -Be 'selected'
+                (Get-XdrReport -Name $name -Parameters @{ ASRRuleIds = $selection }).perRuleStatistics | Should -Be 'selected'
             }
             $path = '/apiproxy/mtp/tvm/analytics/asrconfiguration/configurationstates'
-            $encodedSelection = 'asrRuleIds=' + [uri]::EscapeDataString($selected.ASRRuleIds)
+            $encodedSelection = 'asrRuleIds=' + [uri]::EscapeDataString($ruleIds)
             Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
                 $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com$path"
             }
@@ -75,6 +75,8 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
         @{ Case = 'an empty string'; RuleIds = '' }
         @{ Case = 'an empty GUID'; RuleIds = '00000000-0000-0000-0000-000000000000' }
         @{ Case = 'a malformed GUID'; RuleIds = 'not-a-guid' }
+        @{ Case = 'a leading plus sign in a GUID'; RuleIds = '+6a863a9-875e-4185-98a7-b882c64b5ce5' }
+        @{ Case = 'a hex prefix in the second GUID'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,56a863a9-0x5e-4185-98a7-b882c64b5ce5' }
         @{ Case = 'an invalid second GUID'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,wrong' }
         @{ Case = 'a trailing delimiter'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,' }
         @{ Case = 'an array'; RuleIds = @('56a863a9-875e-4185-98a7-b882c64b5ce5') }

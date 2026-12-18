@@ -30,6 +30,7 @@
         Values are URI-encoded. Fixed report identifiers and the tenant cannot be overridden.
         For AttackSurfaceReductionConfiguration.configurationstates, asrRuleIds accepts
         one or more hyphenated, nonzero rule GUIDs as a comma-separated string.
+        Spaces around each GUID are trimmed.
         Omit asrRuleIds to retrieve the unfiltered configuration report.
 
     .PARAMETER Body
@@ -127,12 +128,16 @@
             }
             if ($key -eq 'isV2' -and [string]$override -notin @('true', 'false')) { throw 'isV2 must be true or false.' }
             if ($key -eq 'asrRuleIds') {
-                foreach ($ruleId in ([string]$override).Split(',')) {
+                $ruleIds = foreach ($entry in ([string]$override).Split(',')) {
+                    $ruleId = $entry.Trim()
                     $parsedRuleId = [guid]::Empty
-                    if ($ruleId.Length -ne 36 -or -not [guid]::TryParseExact($ruleId, 'D', [ref]$parsedRuleId) -or $parsedRuleId -eq [guid]::Empty) {
+                    if (-not [guid]::TryParseExact($ruleId, 'D', [ref]$parsedRuleId) -or $parsedRuleId -eq [guid]::Empty -or
+                        -not [string]::Equals($ruleId, $parsedRuleId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
                         throw 'asrRuleIds must be a comma-separated string of hyphenated, nonzero rule GUIDs.'
                     }
+                    $ruleId
                 }
+                $override = $ruleIds -join ','
             }
             $queryOverrides.Add($key, $override)
         }

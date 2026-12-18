@@ -21,7 +21,7 @@ The module preserves report envelopes and top-level array cardinality, including
 
 ASR detection responses can include an unsupported relative continuation marker. The first-page exception accepts an unencoded relative marker with no dot segments or surrounding whitespace. On a fully shaped, counted first page that fills the requested page size, the default read clears the marker, reports that more rows exist, and leaves the page uncached. `-All` refuses that marker before a subsequent request. For a complete bounded result, narrow the date range or choose a supported page size large enough for the count, then verify the returned row count.
 
-ASR rule configuration reads all visible rule states by default. Use `Parameters` to select rules by GUID. Supply multiple GUIDs as a single comma-separated string without spaces.
+ASR rule configuration reads all visible rule states by default. Use `Parameters` to select rules by GUID. Supply multiple GUIDs as a single comma-separated string. The command trims spaces around each GUID.
 
 ```powershell
 Get-XdrReport -Name 'AttackSurfaceReductionConfiguration.configurationstates'

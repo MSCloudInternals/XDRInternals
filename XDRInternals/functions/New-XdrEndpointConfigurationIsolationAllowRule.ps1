@@ -15,9 +15,11 @@
 
     .PARAMETER Name
         The nonblank name of the new rule.
+        Timestamp strings that PowerShell parses as dates are unsupported.
 
     .PARAMETER Description
         The nonblank description of the new rule.
+        Timestamp strings that PowerShell parses as dates are unsupported.
 
     .PARAMETER RemoteIpAddress
         The outbound destination as a canonical dotted-decimal IPv4 host address.
@@ -64,6 +66,19 @@
         if ($PSCmdlet.MyInvocation.ExpectingInput) {
             throw 'Pipeline input is unsupported. Invoke the command directly with OsPlatform, Name, Description, and RemoteIpAddress.'
         }
+        # Get and Set use PowerShell's default REST parser. Once it converts a
+        # JSON string to a date, the original name or description cannot be verified.
+        $text = ConvertTo-Json -InputObject @{ Name = $Name; Description = $Description } -Compress
+        $dateParsing = @{}
+        if ($PSVersionTable.PSVersion -ge [version]'7.5') {
+            $dateParsing.DateKind = 'Default'
+        }
+        $parsedText = ConvertFrom-Json -InputObject $text @dateParsing -ErrorAction Stop
+        foreach ($field in @('Name', 'Description')) {
+            if ($parsedText.$field -isnot [string]) {
+                throw "$field must be text that PowerShell preserves as a JSON string. Use wording other than a standalone timestamp."
+            }
+        }
     }
 
     end {
@@ -97,12 +112,21 @@
             Assert-XdrPortalConnection -Connection $connection
             $listUri = "${collectionUri}?customizationType=IsolationAllowRules&osPlatform=$platform"
             $redirectLimit = $connection.Session.MaximumRedirection
+            $statusCode = $null
+            $responseHeaders = $null
             try {
-                $rules = Invoke-RestMethod -Uri $listUri -Method Get -MaximumRedirection 0 -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                $rules = Invoke-RestMethod -Uri $listUri -Method Get -MaximumRedirection 0 -ContentType 'application/json' `
+                    -WebSession $connection.Session -Headers $connection.Headers -StatusCodeVariable statusCode -ResponseHeadersVariable responseHeaders -ErrorAction Stop
             } finally {
                 $connection.Session.MaximumRedirection = $redirectLimit
             }
             Assert-XdrPortalConnection -Connection $connection
+            if ($statusCode -eq 206 -or
+                ($responseHeaders -and
+                    ($responseHeaders.Keys -match '^(content-range|x-ms-continuation(?:token|-token)?|continuation(?:token|-token)?|x-ms-next-page)$' -or
+                        $responseHeaders['Link'] -match ';\s*rel\s*=\s*(?:"(?:[^"\s]+\s+)*next(?:\s+[^"\s]+)*"|next\s*(?:[,;]|$))'))) {
+                throw 'The isolation allow-rule collection advertised partial results.'
+            }
             if ($rules -isnot [array]) {
                 throw 'Expected an array of isolation allow rules.'
             }
@@ -134,14 +158,18 @@
         }
 
         function Test-IsolationRuleShape {
-            param ($Value, [string[]]$Fields)
+            param ($Value, [string[]]$Fields, [switch]$AllowNullExtensions)
 
             if ($Value -isnot [pscustomobject]) {
                 return $false
             }
-            $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            $names.UnionWith([string[]]@($Value.PSObject.Properties.Name))
-            $names.SetEquals($Fields)
+            $remaining = [System.Collections.Generic.HashSet[string]]::new($Fields, [StringComparer]::Ordinal)
+            foreach ($property in $Value.PSObject.Properties) {
+                if (-not $remaining.Remove($property.Name) -and (-not $AllowNullExtensions -or $null -ne $property.Value)) {
+                    return $false
+                }
+            }
+            $remaining.Count -eq 0
         }
 
         function Test-CreatedIsolationRule {
@@ -153,20 +181,17 @@
                 return $false
             }
             $allowRule = $Rule.allowRule
-            $nullFields = @('applicationPath', 'ipProtocolNumber', 'localPortRanges', 'packageFamilyName', 'remotePortRanges', 'serviceName')
-            if (-not (Test-IsolationRuleShape $allowRule ($nullFields + @('direction', 'remoteIpAddress'))) -or
+            if (-not (Test-IsolationRuleShape $allowRule @('direction', 'remoteIpAddress') -AllowNullExtensions) -or
                 $allowRule.direction -isnot [string] -or
                 -not [string]::Equals($allowRule.direction, 'Out', [StringComparison]::Ordinal) -or
                 $allowRule.remoteIpAddress -isnot [array] -or $allowRule.remoteIpAddress.Length -ne 1) {
                 return $false
             }
-            foreach ($field in $nullFields) {
-                if ($null -ne $allowRule.$field) { return $false }
-            }
             foreach ($field in @('createdBy', 'modifiedBy', 'profileId')) {
-                if ($Rule.$field -isnot [string]) { return $false }
+                if ($null -ne $Rule.$field -and $Rule.$field -isnot [string]) { return $false }
             }
             foreach ($field in @('createTime', 'lastModificationTime')) {
+                if ($field -eq 'createTime' -and $null -eq $Rule.$field) { continue }
                 $timestamp = [datetimeoffset]::MinValue
                 if ($Rule.$field -isnot [datetime] -and $Rule.$field -isnot [datetimeoffset] -and
                     ($Rule.$field -isnot [string] -or -not [datetimeoffset]::TryParse(
@@ -176,7 +201,7 @@
             }
             $hostAddress = $allowRule.remoteIpAddress[0]
             return (
-                (Test-IsolationRuleShape $hostAddress @('address', 'ipVersion', 'prefix')) -and
+                (Test-IsolationRuleShape $hostAddress @('address', 'ipVersion', 'prefix') -AllowNullExtensions) -and
                 $null -eq $hostAddress.prefix -and ($hostAddress.ipVersion -is [int] -or $hostAddress.ipVersion -is [long]) -and
                 $hostAddress.ipVersion -eq 4 -and $hostAddress.address -is [string] -and
                 [string]::Equals($hostAddress.address, $RemoteIpAddress, [StringComparison]::Ordinal) -and

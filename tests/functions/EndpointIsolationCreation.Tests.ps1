@@ -117,6 +117,55 @@
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
 
+        It 'rejects a timestamp in <Field> before taking a connection snapshot' -ForEach @(
+            @{ Field = 'Name'; Value = '2026-12-17T13:00:00Z' }
+            @{ Field = 'Description'; Value = '2026-12-17T13:00:00+02:00' }
+            @{ Field = 'Description'; Value = '2026-12-17T13:00:00' }
+        ) {
+            Mock Get-XdrPortalConnectionSnapshot { throw 'Unexpected snapshot' }
+            $params = $script:argsForNew
+            $params[$Field] = $Value
+            if ($PSVersionTable.PSVersion -ge [version]'7.5') {
+                # A caller preference for ConvertFrom-Json does not alter REST parsing.
+                $PSDefaultParameterValues = @{ 'ConvertFrom-Json:DateKind' = 'String' }
+            }
+            { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw "*$Field must be text*"
+            Should -Invoke Get-XdrPortalConnectionSnapshot -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'preserves date-like text that the REST parser leaves as a string' {
+            $params = $script:argsForNew
+            $params.Name = '2026-12-17'
+            $params.Description = 'Approved until 2026-12-17T13:00:00Z'
+            $script:stored.name = $script:postReply.name = $params.Name
+            $script:stored.description = $script:postReply.description = $params.Description
+            $result = New-XdrEndpointConfigurationIsolationAllowRule @params
+            $result.name | Should -BeExactly $params.Name
+            $result.description | Should -BeExactly $params.Description
+        }
+
+        It 'returns a Set-compatible snapshot with nullable metadata and omitted null matchers' {
+            $script:stored.allowRule.PSObject.Properties.Remove('localPortRanges')
+            $script:stored.allowRule.PSObject.Properties.Remove('remotePortRanges')
+            $script:stored.allowRule | Add-Member -NotePropertyName optionalMatcher -NotePropertyValue $null
+            $script:stored.allowRule.remoteIpAddress[0] | Add-Member -NotePropertyName optionalAddressField -NotePropertyValue $null
+            foreach ($rule in @($script:stored, $script:postReply)) {
+                $rule.createdBy = $null
+                $rule.modifiedBy = $null
+                $rule.profileId = $null
+                $rule.createTime = $null
+            }
+
+            $params = $script:argsForNew
+            $result = New-XdrEndpointConfigurationIsolationAllowRule @params
+            [object]::ReferenceEquals($result, $script:stored) | Should -BeTrue
+            Mock Get-XdrEndpointConfigurationIsolationAllowRule { return ,@($script:stored) }
+            $setterResult = $result | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress $params.RemoteIpAddress -PassThru -Confirm:$false
+            [object]::ReferenceEquals($setterResult, $script:stored) | Should -BeTrue
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
+        }
+
         It 'rejects the input <Field> = <Value> before using the connection' -ForEach @(
             @{ Field = 'Name'; Value = ' ' }
             @{ Field = 'Description'; Value = '' }
@@ -224,11 +273,39 @@
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
 
+        It 'rejects <Indicator> on the <Phase> collection' -ForEach @(
+            @{ Phase = 'preflight'; Indicator = 'HTTP 206'; Status = 206; Response = @{} }
+            @{ Phase = 'preflight'; Indicator = 'a continuation token'; Status = 200; Response = @{ 'x-ms-continuation-token' = 'fixture' } }
+            @{ Phase = 'readback'; Indicator = 'Content-Range'; Status = 200; Response = @{ 'Content-Range' = 'items 0-0/2' } }
+            @{ Phase = 'readback'; Indicator = 'a next link'; Status = 200; Response = @{ Link = @('<https://example.invalid/next>; rel="next"') } }
+        ) {
+            Mock Invoke-RestMethod {
+                if ($script:dispatched -eq ($Phase -eq 'readback')) {
+                    $ExecutionContext.SessionState.PSVariable.Get($StatusCodeVariable).Value = $Status
+                    $ExecutionContext.SessionState.PSVariable.Get($ResponseHeadersVariable).Value = $Response
+                }
+                if ($script:dispatched) { return ,$script:later }
+                return ,$script:prior
+            }
+            $params = $script:argsForNew
+            if ($Phase -eq 'preflight') {
+                { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw '*advertised partial results*'
+                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+                Should -Invoke Clear-XdrCache -Exactly -Times 0
+            } else {
+                $failure = { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw '*could not be verified*' -PassThru
+                $failure.Exception.InnerException.Message | Should -BeLike '*advertised partial results*'
+                Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
+                Should -Invoke Clear-XdrCache -Exactly -Times 1
+            }
+        }
+
         It 'fails closed for <Problem> with a single protected dispatch and no success output' -ForEach @(
             'transport error', 'redirect', 'switch during POST', 'null POST', 'POST array', 'POST nil ID', 'POST reuses ID',
             'POST wrong org', 'POST wrong platform', 'POST wrong type', 'POST wrong description', 'missing readback',
             'different readback ID', 'ambiguous readback', 'inbound readback', 'array address', 'object destination',
-            'wrong host', 'network prefix', 'string version', 'extra matcher', 'bad timestamp', 'missing metadata' |
+            'wrong host', 'network prefix', 'string version', 'extra matcher', 'extra address filter', 'typed actor',
+            'missing prefix', 'bad timestamp', 'missing metadata', 'extra top-level property' |
                 ForEach-Object { @{ Problem = $_ } }
         ) {
             # Copy nested fields independently so a bad stored rule cannot also corrupt the POST fixture.
@@ -268,8 +345,12 @@
                 'network prefix' { $script:stored.allowRule.remoteIpAddress[0].prefix = 32 }
                 'string version' { $script:stored.allowRule.remoteIpAddress[0].ipVersion = '4' }
                 'extra matcher' { $script:stored.allowRule | Add-Member -NotePropertyName localIpAddress -NotePropertyValue @('192.0.2.8') }
+                'extra address filter' { $script:stored.allowRule.remoteIpAddress[0] | Add-Member -NotePropertyName mask -NotePropertyValue '' }
+                'typed actor' { $script:stored.createdBy = @('actor') }
+                'missing prefix' { $script:stored.allowRule.remoteIpAddress[0].PSObject.Properties.Remove('prefix') }
                 'bad timestamp' { $script:stored.lastModificationTime = 'garbage' }
                 'missing metadata' { $script:stored.PSObject.Properties.Remove('profileId') }
+                'extra top-level property' { $script:stored | Add-Member -NotePropertyName extra -NotePropertyValue $null }
             }
 
             $params = $script:argsForNew

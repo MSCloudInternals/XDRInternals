@@ -109,7 +109,29 @@ async function main() {
             context.data = { url, method: 'GET', headers: {} };
             assert.match(vm.runInContext('generatePowerShellCode(data)', context), /Replay unavailable/);
         }
-        console.log(`${directory}: report selection, Cloud schemas/dimensions, quoting, gated downloads, and origin/method checks passed`);
+        body = null;
+        const wcfRoot = 'https://security.microsoft.com/apiproxy/mtp/webThreatProtection/WebContentFiltering/Reports/';
+        for (const activity of [null, 'false', 'true']) {
+            const url = wcfRoot + 'TopParentCategories?lookBackInDays=30' +
+                (activity === null ? '' : `&includeActivityChange=${activity}`);
+            listener({ request: { url, method: 'GET', headers: [] } });
+            context.data = captured.at(-1);
+            assert.equal(context.data.report.name, 'WebContentFiltering.TopParentCategories', directory);
+            const query = activity === null ? '' : `; 'includeActivityChange' = '${activity}'`;
+            assert.equal(vm.runInContext('generatePowerShellCode(data)', context),
+                `Get-XdrReport -Name 'WebContentFiltering.TopParentCategories' -Parameters @{ 'lookBackInDays' = '30'${query} }`, directory);
+        }
+        for (const route of ['CategoryReports', 'DomainReports', 'MachineList']) {
+            for (const selection of ['', '17%2C24']) {
+                const url = wcfRoot + route + '?lookBackInDays=30&rbacGroupIds=' + selection;
+                listener({ request: { url, method: 'GET', headers: [] } });
+                context.data = captured.at(-1);
+                assert.equal(context.data.report.name, `WebContentFiltering.${route}`, directory);
+                assert.equal(vm.runInContext('generatePowerShellCode(data)', context),
+                    `Get-XdrReport -Name 'WebContentFiltering.${route}' -Parameters @{ 'lookBackInDays' = '30'; 'rbacGroupIds' = '${decodeURIComponent(selection)}' }`, directory);
+            }
+        }
+        console.log(`${directory}: report selection, WCF queries, Cloud schemas/dimensions, quoting, gated downloads, and origin/method checks passed`);
     }
 }
 

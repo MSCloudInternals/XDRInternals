@@ -7,8 +7,7 @@
         Unified cmdlet for executing device response actions including antivirus scans,
         device isolation, app execution restriction, investigation package collection,
         support log collection, troubleshooting mode, tag management, asset value,
-        criticality level, exclusion state, policy sync, automated investigation,
-        and live response sessions.
+        criticality level, exclusion state, policy sync, and live response sessions.
 
         For responseApiPortal actions (Scan, Isolate, Restrict, etc.), the cmdlet
         auto-fetches OsPlatform and SenseClientVersion from the device.
@@ -81,11 +80,6 @@
     .PARAMETER ForceSync
         Forces a policy sync on the device. Wraps Invoke-XdrEndpointDevicePolicySync.
 
-    .PARAMETER StartInvestigation
-        Starts an automated investigation. Wraps Invoke-XdrEndpointDeviceAutomatedInvestigation.
-        macOS note: this action is currently unsupported and should be attempted only for
-        capability detection/documentation.
-
     .PARAMETER LiveResponse
         Starts an interactive Live Response session. Wraps Connect-XdrEndpointDeviceLiveResponse.
 
@@ -139,7 +133,7 @@
         CollectSupportLogs (may return transient backend InternalServerError).
 
         Not currently supported on macOS:
-        RestrictAppExecution, RemoveAppExecutionRestriction, StartInvestigation.
+        RestrictAppExecution, RemoveAppExecutionRestriction.
 
     .OUTPUTS
         PSCustomObject
@@ -228,10 +222,6 @@
         # Force Sync
         [Parameter(Mandatory = $true, ParameterSetName = 'ForceSync')]
         [switch]$ForceSync,
-
-        # Start Investigation
-        [Parameter(Mandatory = $true, ParameterSetName = 'StartInvestigation')]
-        [switch]$StartInvestigation,
 
         # Live Response
         [Parameter(Mandatory = $true, ParameterSetName = 'LiveResponse')]
@@ -550,10 +540,6 @@
                 $params = @{ DeviceId = $DeviceId }
                 if ($Comment) { $params['Comment'] = $Comment }
                 Invoke-XdrEndpointDevicePolicySync @params
-            }
-
-            'StartInvestigation' {
-                Invoke-XdrEndpointDeviceAutomatedInvestigation -DeviceId $DeviceId
             }
 
             'LiveResponse' {

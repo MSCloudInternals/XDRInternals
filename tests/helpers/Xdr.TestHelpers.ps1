@@ -271,7 +271,6 @@ function Test-XdrCommandRequiresMutationOptIn {
         'Connect-XdrEndpointDeviceLiveResponse',
         'Disconnect-XdrEndpointDeviceLiveResponse',
         'Invoke-XdrEndpointDeviceAction',
-        'Invoke-XdrEndpointDeviceAutomatedInvestigation',
         'Invoke-XdrEndpointDeviceLiveResponseCommand',
         'Invoke-XdrEndpointDevicePolicySync',
         'Invoke-XdrRestMethod'

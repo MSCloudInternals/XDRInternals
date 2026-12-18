@@ -183,6 +183,9 @@ function processRequest(request) {
                 body,
                 timestamp: new Date().toISOString()
             };
+            if (matchedCmdlet === 'Get-XdrIdentityIdentity') {
+                applyIdentityInventoryReplay(requestData, matchedApiUri, request.request.postData, response);
+            }
             if (rawCollectionReplay || matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
@@ -208,6 +211,57 @@ function processRequest(request) {
             addRequestToUI(requestData);
         }
     );
+}
+
+function applyIdentityInventoryReplay(data, apiUri, postData, response) {
+    const raw = postData?.text ?? (response?.success && response.method === data.method && !response.bodyFromFormData
+        ? response.body : null);
+    let body;
+    if (typeof raw === 'string') {
+        try { body = JSON.parse(raw); } catch { /* Preserve the captured body for generic replay. */ }
+    }
+
+    function nativeArguments() {
+        const object = value => value != null && typeof value === 'object' && !Array.isArray(value);
+        if (data.method !== 'POST' || data.url !== apiUri || !object(body) ||
+            Object.keys(body).some(key => !['PageSize', 'Skip', 'SortBy', 'Filters', 'SearchText'].includes(key)) ||
+            !Number.isInteger(body.PageSize) || body.PageSize < 1 || body.PageSize > 500 ||
+            !Number.isInteger(body.Skip) || body.Skip < 0 || body.Skip > 2147483647 ||
+            !object(body.SortBy) || Object.keys(body.SortBy).length !== 2 ||
+            !['RepresentableName', 'AccountDomain', 'CreatedDateTime'].includes(body.SortBy.Field) ||
+            !['Asc', 'Desc'].includes(body.SortBy.Direction) || !object(body.Filters) ||
+            typeof body.SearchText !== 'string' || !/^[a-zA-Z0-9 \t\r\n\v\f]*$/.test(body.SearchText)) return null;
+
+        const args = {
+            PageSize: body.PageSize,
+            Skip: body.Skip,
+            SortByField: body.SortBy.Field,
+            SortDirection: body.SortBy.Direction === 'Desc' ? 'Dsc' : 'Asc',
+            SearchText: body.SearchText
+        };
+        const supported = new Map([
+            ['IdentityProviders', ['IdentityProvider', 'has']],
+            ['PrimaryIdentityProvider', ['IdentityEnvironment', 'eq']]
+        ]);
+        for (const [filter, predicate] of Object.entries(body.Filters)) {
+            if (!supported.has(filter) || !object(predicate) || Object.keys(predicate).length !== 1) return null;
+            const [parameter, operator] = supported.get(filter);
+            const values = predicate[operator];
+            if (!Array.isArray(values) || values.length === 0 ||
+                values.some(value => !['ActiveDirectory', 'AzureActiveDirectory', 'Hybrid'].includes(value))) return null;
+            args[parameter] = values.map(value => value === 'AzureActiveDirectory' ? 'EntraID' : value);
+        }
+        return args;
+    }
+
+    data.identityInventoryArguments = nativeArguments();
+    if (data.identityInventoryArguments) {
+        data.body = body;
+        return;
+    }
+    data.cmdlet = 'Invoke-XdrRestMethod';
+    data.body = typeof raw === 'string' ? raw : null;
+    data.endpointReplay = { contentType: postData?.mimeType || data.headers['content-type'], identityInventory: true };
 }
 
 function applyEndpointGetterReplay(data, apiUri, postData, response, hasBodyMetadata) {
@@ -255,6 +309,10 @@ function generateEndpointReplay(data) {
     const literal = value => "'" + value.replace(/['\u2018-\u201B]/g, quote => quote + quote) + "'";
     let code = `Invoke-XdrRestMethod -Uri ${literal(data.url)} -Method ${literal(data.method)}`;
     if (data.endpointReplay.contentType) code += ` -ContentType ${literal(data.endpointReplay.contentType)}`;
+    if (data.endpointReplay.identityInventory) {
+        if (data.method === 'POST' && data.body == null) return '# Replay unavailable because the Identity Inventory request body was not captured.';
+        code += ' -Headers (& (Get-Module XDRInternals) { $null = Initialize-XdrCollectionReadConnection; Get-XdrIdentityHeaders -IncludeTenantId:$false })';
+    }
     if (data.body != null) code += ` -Body ${literal(data.body)}`;
     return code;
 }
@@ -330,6 +388,12 @@ function generatePowerShellCode(data) {
     if (!replayPath) return '# Replay unavailable for this origin or ambiguous request path.';
     if (/^\/apiproxy\/aatp\/api\/reports\/(?:Summary|SensitiveGroupMembershipChanges|LdapCleartextPasswords|LateralMovementPaths)\/?$/i.test(replayPath)) {
         return '# This Identity report action generates a report on demand. No existing-file replay is available.';
+    }
+    if (data.identityInventoryArguments) {
+        const literal = value => typeof value === 'number' ? String(value) : "'" + value.replace(/['\u2018-\u201B]/g, '$&$&') + "'";
+        const parameters = Object.entries(data.identityInventoryArguments).map(([name, value]) =>
+            ` -${name} ${Array.isArray(value) ? value.map(literal).join(',') : literal(value)}`).join('');
+        return 'Get-XdrIdentityIdentity' + parameters;
     }
     if (data.endpointReplay) return generateEndpointReplay(data);
 

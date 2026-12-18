@@ -5,6 +5,7 @@
     }
 
     BeforeEach {
+        Mock Initialize-XdrCollectionReadConnection { Get-XdrPortalConnectionSnapshot } -ModuleName XDRInternals
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrCache { $null } -ModuleName XDRInternals

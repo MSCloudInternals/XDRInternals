@@ -340,3 +340,67 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         }
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} preserves the identity inventory sort and captured filter semantics`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities';
+        const supported = {
+            PageSize: 20, Skip: 40, SortBy: { Field: 'AccountDomain', Direction: 'Desc' },
+            Filters: { IdentityProviders: { has: ['ActiveDirectory', 'AzureActiveDirectory'] },
+                PrimaryIdentityProvider: { eq: ['AzureActiveDirectory'] } },
+            SearchText: 'fixture'
+        };
+        const human = { ...supported, Filters: { IdentityType: { eq: ['User'] } } };
+        const humanJson = JSON.stringify(human, null, 2) + '\n';
+        const captureJson = (text, target = url) => capture({
+            method: 'POST', url: target, postData: { text, mimeType: 'application/json' }
+        }, { method: 'POST', requestBody: raw(JSON.stringify(supported)) });
+        const exact = captureJson(JSON.stringify(supported));
+        const generic = captureJson(humanJson);
+        const queryUrl = url + '?tenantSelector=fixture';
+        const queryFallback = captureJson(JSON.stringify(supported), queryUrl);
+        assert.match(exact, /^Get-XdrIdentityIdentity .* -SortDirection 'Dsc'/);
+        assert.match(exact, /-IdentityProvider 'ActiveDirectory','EntraID' -IdentityEnvironment 'EntraID'/);
+        assert.match(generic, /^Invoke-XdrRestMethod /);
+        assert.match(queryFallback, /^Invoke-XdrRestMethod /);
+        assert.match(captureJson(JSON.stringify({ ...supported, Filters: { IdentityProviders: { eq: ['Hybrid'] } } })),
+            /^Invoke-XdrRestMethod /);
+        assert.match(capture({ method: 'POST', url }, { method: 'GET', requestBody: raw(humanJson) }), /^# Replay unavailable/);
+
+        const harness = String.raw`
+$ErrorActionPreference = 'Stop'
+Import-Module ./XDRInternals/XDRInternals.psd1
+$captured = & (Get-Module XDRInternals) {
+    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    $script:headers = @{ 'x-tid' = 'fixture-tenant'; 'tenant-id' = 'fixture-tenant' }
+    $script:requests = [System.Collections.Generic.List[object]]::new()
+    function Update-XdrConnectionSettings {}
+    function Get-XdrCache {}
+    function Set-XdrCache {}
+    function Invoke-RestMethod {
+        param($Uri, $Method, $ContentType, $WebSession, $Headers, $Body)
+        $script:requests.Add(@{ uri = $Uri; method = $Method; type = $ContentType; body = $Body; mdi = $Headers['m-package'] })
+        [pscustomobject]@{ data = @() }
+    }
+    foreach ($line in (ConvertFrom-Json -InputObject $env:XDRAY_IDENTITY_REPLAY_COMMANDS)) {
+        $null = & ([scriptblock]::Create($line))
+    }
+    $script:requests
+}
+ConvertTo-Json -InputObject @($captured) -Depth 8 -Compress
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_IDENTITY_REPLAY_COMMANDS: JSON.stringify([exact, generic, queryFallback]) },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        const requests = JSON.parse(result.stdout);
+        assert.deepEqual(JSON.parse(requests[0].body), supported);
+        assert.deepEqual(requests[1], { uri: url, method: 'POST', type: 'application/json', body: humanJson, mdi: 'identities' });
+        assert.deepEqual(requests[2], { uri: queryUrl, method: 'POST', type: 'application/json', body: JSON.stringify(supported), mdi: 'identities' });
+    });
+}

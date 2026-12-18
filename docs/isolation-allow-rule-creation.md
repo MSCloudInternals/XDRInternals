@@ -72,6 +72,32 @@ null, and an unset remote address condition can also be an empty array. A
 verification error can follow a committed create. Refresh the original tenant's
 rules before deciding whether to retry.
 
-Use a fresh getter snapshot to edit a rule. Set's `-RemoteIpAddress` edit
-applies only to rules that already have one outbound IPv4 host. Set can edit
-the name or description from a complete snapshot, preserving the matchers.
+Use a fresh getter snapshot to edit a rule. The #214 native edit capture verified
+name, description, and a single outbound IPv4 host on both platforms. #251
+verified that a description-only Set preserves the full persisted matcher
+payload.
+
+The #214 follow-up uses the matcher fields above for Set.
+Omit a parameter to preserve its value. On Windows, pass `-RemoteIpAddress @()`
+to clear the remote address list, or an empty string to clear a process, service,
+or package matcher. At least one supported matcher must remain. When moving from
+service to package, specify `-ServiceName ''` with the new package. For the reverse
+switch, specify `-PackageFamilyName ''` with the new service. macOS requires a
+remote address list.
+
+The LAB2 Windows and macOS lists both returned HTTP 200 with zero rules during
+read-only discovery. The served `wicd-detection/20261215.1/isolation-rules.js`
+bundle (SHA-256
+`501e66e08177de9a5ef65ad9b934eba8f3b95d065e74b4e126c486acc1dbc12b`)
+uses the same details component in create and edit mode. Edit seeds the
+component with the existing rule and sends its serialized settings through the
+item update handler. The direction selector and ordered remote-list input are
+shared by both platforms. Windows also exposes process, service, and package
+inputs. The service and package controls disable each other while populated.
+The serializer uses null for a cleared text matcher and an empty array for a
+cleared remote address list.
+
+Linux and protocol/port controls are gated separately in the frontend. Set
+preserves existing protocol and port settings. Live PUT and fresh readback of
+the broader edits, including explicit clears and service/package switches,
+remain to be qualified on disposable LAB2 rules.

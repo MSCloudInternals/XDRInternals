@@ -113,15 +113,7 @@
             if ($platform -eq 'MacOs') { throw 'RemoteIpAddress is required for macOS.' }
             throw 'Specify at least one of RemoteIpAddress, ProcessPath, ServiceName, or PackageFamilyName.'
         }
-        if ($ProcessPath -and $ProcessPath -notmatch '\A(?:[a-z]:\\|%(?:windir|systemroot|programfiles(?:\(x86\))?|programdata)%)[^<>:"/|?*\p{Cc}]+\.exe\z') {
-            throw 'ProcessPath must be an absolute Windows executable path with a drive or supported environment variable and no wildcards.'
-        }
-        if ($ServiceName -match '[*\s\p{Cc}]') {
-            throw 'ServiceName must be a Windows service short name without whitespace or an asterisk.'
-        }
-        if ($PackageFamilyName -and $PackageFamilyName -cnotmatch '\A[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}\z') {
-            throw 'PackageFamilyName must have the Defender package family format, for example MSTeams_8wekyb3d8bbwe.'
-        }
+        Assert-XdrIsolationAllowRuleMatcher -ProcessPath $ProcessPath -ServiceName $ServiceName -PackageFamilyName $PackageFamilyName
 
         $allowSettings = @{
             direction = if ($Direction -eq 'Inbound') { 'In' } else { 'Out' }
@@ -130,41 +122,8 @@
         }
         $matchSummary = @()
         if ($PSBoundParameters.ContainsKey('RemoteIpAddress')) {
-            $addresses = @($RemoteIpAddress -split ',')
-            if ($addresses.Count -gt 20) {
-                throw 'RemoteIpAddress accepts at most 20 addresses or CIDR ranges.'
-            }
-            $allowSettings.remoteIpAddress = @(
-                foreach ($entry in $addresses) {
-                    $addressText, $prefixText = $entry.Trim() -split '/', 2
-                    $addressText = $addressText.Trim()
-                    $address = $null
-                    # IPAddress.TryParse also accepts bracketed IPv6 endpoints, even with ports.
-                    if ($addressText -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or -not [System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
-                        throw "Invalid RemoteIpAddress '$entry'. Specify a bare IPv4 or IPv6 address."
-                    }
-                    $ipv4 = $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
-                    if ($ipv4 -and -not [string]::Equals($address.ToString(), $addressText, [StringComparison]::Ordinal)) {
-                        throw "Invalid RemoteIpAddress '$entry'. Use canonical dotted-decimal IPv4 notation."
-                    }
-                    $prefix = $null
-                    if ($null -ne $prefixText) {
-                        $prefixText = $prefixText.Trim()
-                        $maxPrefix = if ($ipv4) { 32 } else { 128 }
-                        $number = 0
-                        if ($prefixText -cnotmatch '\A[1-9][0-9]*\z' -or -not [int]::TryParse($prefixText, [ref]$number) -or $number -gt $maxPrefix) {
-                            throw "Invalid RemoteIpAddress '$entry'. Use a prefix between 1 and $maxPrefix. Defender's form serializes a zero prefix as a host."
-                        }
-                        $prefix = $number
-                    }
-                    @{
-                        address = $addressText
-                        ipVersion = if ($ipv4) { 4 } else { 6 }
-                        prefix = $prefix
-                    }
-                }
-            )
-            $matchSummary += "RemoteIpAddress '$($addresses -join ', ')'"
+            $allowSettings.remoteIpAddress = @(ConvertTo-XdrIsolationAllowRuleAddress -RemoteIpAddress $RemoteIpAddress)
+            $matchSummary += "RemoteIpAddress '$($RemoteIpAddress -join ', ')'"
         }
         foreach ($matcher in @(
             @{ Parameter = 'ProcessPath'; Field = 'applicationPath' }
@@ -209,20 +168,8 @@
         $null = Initialize-XdrCollectionReadConnection
         Assert-XdrPortalConnection -Connection $connection
 
-        # Defender's rule ownership uses OrgId, while the portal connection uses the Entra tenant ID.
-        $tenantContext = Read-XdrPortalSettingsObject -Uri 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' `
-            -Connection $connection -SettingName 'tenant context' -ErrorAction Stop
-        Assert-XdrPortalConnection -Connection $connection
+        $orgId = Get-XdrIsolationAllowRuleOrganization -Connection $connection
         $guidPattern = '\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\z'
-        $orgId = $tenantContext.OrgId
-        $contextTenantId = $tenantContext.AuthInfo.TenantId
-        $organization = [guid]::Empty
-        if ($tenantContext.AuthInfo -isnot [System.Collections.IDictionary] -or
-            $contextTenantId -isnot [string] -or -not [string]::Equals($contextTenantId, $tenantId, [StringComparison]::OrdinalIgnoreCase) -or
-            $orgId -isnot [string] -or $orgId -cnotmatch $guidPattern -or
-            -not [guid]::TryParseExact($orgId, 'D', [ref]$organization) -or $organization -eq [guid]::Empty) {
-            throw 'The Defender tenant context did not identify the organization on the original connection.'
-        }
 
         function Read-IsolationAllowRuleCollection {
             Assert-XdrPortalConnection -Connection $connection
@@ -250,29 +197,8 @@
                         $nextLinks))) {
                 throw 'The isolation allow-rule collection advertised partial results.'
             }
-            if ($rules -isnot [array]) {
-                throw 'Expected an array of isolation allow rules.'
-            }
-
-            $rulesById = [System.Collections.Generic.Dictionary[guid, object]]::new()
-            foreach ($entry in $rules) {
-                if ($entry -isnot [pscustomobject]) {
-                    throw 'The isolation allow-rule collection contains a non-object row.'
-                }
-                $entryId = [guid]::Empty
-                if ($entry.id -isnot [string] -or
-                    $entry.id -cnotmatch $guidPattern -or
-                    -not [guid]::TryParseExact($entry.id, 'D', [ref]$entryId) -or $entryId -eq [guid]::Empty) {
-                    throw 'The isolation allow-rule collection contains an invalid rule ID.'
-                }
-                if ($entry.supportedOs -isnot [string] -or -not [string]::Equals($entry.supportedOs, $platform, [StringComparison]::Ordinal) -or
-                    $entry.customizationType -isnot [string] -or -not [string]::Equals($entry.customizationType, 'IsolationAllowRules', [StringComparison]::Ordinal) -or
-                    $entry.orgId -isnot [string] -or -not [string]::Equals($entry.orgId, $orgId, [StringComparison]::OrdinalIgnoreCase)) {
-                    throw 'The isolation allow-rule collection contains a row that does not match the selected platform, rule type, and Defender organization.'
-                }
-                if (-not $rulesById.TryAdd($entryId, $entry)) {
-                    throw 'The isolation allow-rule collection contains a duplicate rule ID.'
-                }
+            $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
+            foreach ($entry in $rulesById.Values) {
                 if ($entry.name -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.name)) {
                     throw 'The isolation allow-rule collection contains an invalid rule name.'
                 }

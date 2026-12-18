@@ -65,7 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
-    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User"'],
+    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User" -Scope "Specific"'],
     ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity/global-exclusion', '-Area "User" -Scope "Global"'],
     ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],

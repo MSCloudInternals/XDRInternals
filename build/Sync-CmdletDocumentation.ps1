@@ -412,7 +412,7 @@ function Get-ScopedApiParameterMapping {
 
     if ($CmdletName -eq 'Get-XdrConfigurationAttackDisruptionExclusion') {
         switch -CaseSensitive -Regex ($Uri) {
-            '/exclusionsApi/exclusions/Identity$' { return @{ Area = 'fixed:User' } }
+            '/exclusionsApi/exclusions/Identity$' { return @{ Area = 'fixed:User'; Scope = 'fixed:Specific' } }
             '/exclusionsApi/exclusions/Identity/global-exclusion$' { return @{ Area = 'fixed:User'; Scope = 'fixed:Global' } }
         }
     }

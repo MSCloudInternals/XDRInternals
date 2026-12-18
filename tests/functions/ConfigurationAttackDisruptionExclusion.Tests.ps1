@@ -151,10 +151,8 @@
         }
     }
 
-    It 'keeps DeviceTag and IP cache entries independent and rejects incompatible parameters' {
+    It 'keeps DeviceTag and IP cache entries independent' {
         $null = Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag
-        { Get-XdrConfigurationAttackDisruptionExclusion -Area Device } | Should -Throw '*Specify -Scope*'
-        { Get-XdrConfigurationAttackDisruptionExclusion -Area Unsupported } | Should -Throw '*ValidateSet*'
         Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
 
         $response.StatusCode = 403
@@ -171,11 +169,7 @@
         $response.Settings = ConvertFrom-Json -InputObject $Json -AsHashtable
         $identityUri = "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/$Path"
         $first = @(Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope $IdentityScope.ToLowerInvariant())
-        $second = if ($IdentityScope -eq 'Specific') {
-            Get-XdrConfigurationAttackDisruptionExclusion -Area User
-        } else {
-            Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global
-        }
+        $second = Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope $IdentityScope
         $first.Count | Should -Be 1
         ConvertTo-Json -InputObject $first[0] -Depth 4 -Compress | Should -BeExactly $Json
         ConvertTo-Json -InputObject $second -Depth 4 -Compress | Should -BeExactly $Json
@@ -201,13 +195,121 @@
 
     It 'keeps Identity global and specific cache entries independent when one is unavailable' {
         $response.Settings = ConvertFrom-Json -InputObject '{"ExclusionType":"Identity","Exclusions":[]}' -AsHashtable
-        (Get-XdrConfigurationAttackDisruptionExclusion -Area User).Exclusions.Count | Should -Be 0
+        (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Specific).Exclusions.Count | Should -Be 0
         $response.StatusCode = 403
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global } | Should -Throw '*HTTP 403*'
         (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Specific).Exclusions.Count | Should -Be 0
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'rejects invalid selections before using the connection or cache' {
+        { Get-XdrConfigurationAttackDisruptionExclusion -Scope Specific } | Should -Throw '*Specify -Area*'
+        { Get-XdrConfigurationAttackDisruptionExclusion -Area App } | Should -Throw '*ValidateSet*'
+        { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope App } | Should -Throw '*ValidateSet*'
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope IP } | Should -Throw '*Specific or Global*'
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope Global } | Should -Throw '*Specify -Scope IP*'
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    Context 'Multiple scopes' {
+        BeforeEach {
+            $fixtures = [ordered]@{
+                'IP' = '{"ExclusionType":"IP","Exclusions":[]}'
+                'DeviceTag' = '{"ExclusionType":"DeviceTag","Exclusions":[]}'
+                'deviceTag/default' = '{"DefaultIdentifiers":[],"ExclusionType":"DeviceTag"}'
+                'Identity' = '{"Exclusions":[],"ExclusionType":"Identity"}'
+                'Identity/global-exclusion' = '{"IsGlobalyExcluded":false,"ExclusionType":"Identity"}'
+            }
+            $requests = [System.Collections.Generic.List[string]]::new()
+            $state = @{ Connection = $connection }
+            Mock Get-XdrPortalConnectionSnapshot { $state.Connection } -ModuleName XDRInternals
+            Mock Invoke-XdrIsolatedHttpRequest {
+                $root = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/'
+                $Request.Uri | Should -BeLike "$root*"
+                $Request.Method | Should -BeExactly 'Get'
+                $Request.ContainsKey('Body') | Should -BeFalse
+                $path = $Request.Uri.Substring($root.Length)
+                $requests.Add($path)
+                if ($state.SwitchAt -ceq $path) {
+                    $state.Connection = [pscustomobject]@{
+                        TenantId = $connection.TenantId
+                        TenantHeader = $connection.TenantHeader
+                        Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                        Headers = $connection.Headers
+                    }
+                }
+                if ($state.Deny -ceq $path) { return @{ StatusCode = 403 } }
+                @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $fixtures[$path] -AsHashtable) }
+            } -ModuleName XDRInternals
+        }
+
+        It 'returns native envelopes in order with five cold reads, no warm reads, and five forced reads' {
+            $expectedRoutes = 'IP,DeviceTag,deviceTag/default,Identity,Identity/global-exclusion'
+            foreach ($force in $false, $false, $true) {
+                $results = @(Get-XdrConfigurationAttackDisruptionExclusion -Force:$force)
+                $results.Count | Should -Be 5
+                ConvertTo-Json -InputObject $results -Depth 4 -Compress | Should -BeExactly ('[' + ($fixtures.Values -join ',') + ']')
+                if ($force) {
+                    $requests.Count | Should -Be 10
+                    ($requests[5..9] -join ',') | Should -BeExactly $expectedRoutes
+                } else {
+                    $requests.Count | Should -Be 5
+                }
+                ($requests[0..4] -join ',') | Should -BeExactly $expectedRoutes
+            }
+        }
+
+        It 'uses only <Area> scopes in order when Scope is omitted' -ForEach @(
+            @{ Area = 'device'; Paths = @('IP', 'DeviceTag', 'deviceTag/default') }
+            @{ Area = 'user'; Paths = @('Identity', 'Identity/global-exclusion') }
+        ) {
+            $results = @(Get-XdrConfigurationAttackDisruptionExclusion -Area $Area)
+            $results.Count | Should -Be $Paths.Count
+            ConvertTo-Json -InputObject $results -Depth 4 -Compress | Should -BeExactly ('[' + ($fixtures[$Paths] -join ',') + ']')
+            ($requests -join ',') | Should -BeExactly ($Paths -join ',')
+        }
+
+        It 'keeps independent cached scopes when a mixed read fails with <Failure>' -ForEach @(
+            @{ Failure = 'HTTP 403'; Expected = '*IdentityGlobal*HTTP 403*' }
+            @{ Failure = 'an invalid envelope'; Expected = '*Boolean IsGlobalyExcluded*' }
+        ) {
+            $null = Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag
+            $globalJson = $fixtures['Identity/global-exclusion']
+            if ($Failure -eq 'HTTP 403') {
+                $state.Deny = 'Identity/global-exclusion'
+            } else {
+                $fixtures['Identity/global-exclusion'] = '{"ExclusionType":"Identity","IsGlobalyExcluded":"false"}'
+            }
+
+            $emitted = [System.Collections.Generic.List[object]]::new()
+            { Get-XdrConfigurationAttackDisruptionExclusion | ForEach-Object { $emitted.Add($_) } } | Should -Throw $Expected
+            $emitted.Count | Should -Be 0
+            ($requests -join ',') | Should -BeExactly 'DeviceTag,IP,deviceTag/default,Identity,Identity/global-exclusion'
+
+            $state.Deny = $null
+            $fixtures['Identity/global-exclusion'] = $globalJson
+            $results = @(Get-XdrConfigurationAttackDisruptionExclusion)
+            ConvertTo-Json -InputObject $results -Depth 4 -Compress | Should -BeExactly ('[' + ($fixtures.Values -join ',') + ']')
+            $requests.Count | Should -Be 6
+            $requests[-1] | Should -BeExactly 'Identity/global-exclusion'
+
+            $null = Get-XdrConfigurationAttackDisruptionExclusion -Area User -Force
+            $requests.Count | Should -Be 8
+            ($requests[6..7] -join ',') | Should -BeExactly 'Identity,Identity/global-exclusion'
+        }
+
+        It 'stops on a same-tenant session change before emitting or caching the in-flight scope' {
+            $state.SwitchAt = 'DeviceTag'
+            $emitted = [System.Collections.Generic.List[object]]::new()
+            { Get-XdrConfigurationAttackDisruptionExclusion | ForEach-Object { $emitted.Add($_) } } | Should -Throw '*connection changed*'
+            $emitted.Count | Should -Be 0
+            ($requests -join ',') | Should -BeExactly 'IP,DeviceTag'
+
+            $state.SwitchAt = $null
+            $null = Get-XdrConfigurationAttackDisruptionExclusion
+            ($requests -join ',') | Should -BeExactly 'IP,DeviceTag,DeviceTag,deviceTag/default,Identity,Identity/global-exclusion'
+        }
     }
 
 }

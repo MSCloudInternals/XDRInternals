@@ -272,7 +272,8 @@
     "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity",
     "Parameters": {
-      "Area": "fixed:User"
+      "Area": "fixed:User",
+      "Scope": "fixed:Specific"
     }
   },
   {

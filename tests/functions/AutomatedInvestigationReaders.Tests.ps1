@@ -8,7 +8,7 @@
             $script:XdrCacheStore = @{}
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:session.MaximumRedirection = 7
-            $script:headers = @{}
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
             Set-XdrCache -CacheKey XdrTenantId -Value tenant-a -TTLMinutes 30
         }
     }
@@ -141,6 +141,63 @@
                 Should -BeExactly 'other tenant folder'
         }
     }
+    It 'rejects connection replacement during the <Reader> GET and keeps both cache partitions and sessions intact' -ForEach @(
+        @{ Reader = 'settings'; Key = 'GetXdrEndpointConfigurationAutomatedInvestigation' }
+        @{ Reader = 'exclusions'; Key = 'GetXdrEndpointConfigurationAutomatedInvestigationExclusionFolder' }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ Key = $Key } {
+            $script:OriginalAutoIrSession = $script:session
+            Set-XdrCache -CacheKey $Key -TenantId tenant-b -Value 'tenant B baseline' -TTLMinutes 30
+        }
+        Mock Invoke-RestMethod {
+            $WebSession.MaximumRedirection = 0
+            InModuleScope XDRInternals {
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:session.MaximumRedirection = 9
+                $script:headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
+                Set-XdrCache -CacheKey XdrTenantId -Value tenant-b -TTLMinutes 30
+            }
+            [pscustomobject]@{
+                data = [pscustomobject]@{ cloud_upload = $true }
+                count = 2
+                results = @('tenant A row')
+                next = '?page=2'
+            }
+        } -ModuleName XDRInternals
+
+        if ($Reader -eq 'settings') {
+            { Get-XdrEndpointConfigurationAutomatedInvestigation -Force -ErrorAction Stop } | Should -Throw '*connection changed*'
+        } else {
+            { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type Folder -Force -ErrorAction Stop } |
+                Should -Throw '*connection changed*'
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        InModuleScope XDRInternals -Parameters @{ Key = $Key } {
+            Get-XdrCache -CacheKey $Key -TenantId tenant-a -ExactTenant | Should -BeNullOrEmpty
+            (Get-XdrCache -CacheKey $Key -TenantId tenant-b -ExactTenant).Value | Should -BeExactly 'tenant B baseline'
+            $script:OriginalAutoIrSession.MaximumRedirection | Should -Be 7
+            $script:session.MaximumRedirection | Should -Be 9
+            $script:OriginalAutoIrSession = $null
+        }
+    }
+
+    It 'rejects a malformed initial count without caching rows' -ForEach @(
+        @{ InvalidCount = $null }
+        @{ InvalidCount = -1 }
+        @{ InvalidCount = '1' }
+        @{ InvalidCount = @{ error = $true } }
+    ) {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ count = $InvalidCount; results = @('row'); next = $null }
+        } -ModuleName XDRInternals
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+
+        { Get-XdrEndpointConfigurationAutomatedInvestigationExclusion -Type Folder -ErrorAction Stop } |
+            Should -Throw '*Expected a nonnegative integer count and a results array*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
 }
 
 Describe 'Automated investigation JSON envelopes' -Tag 'Functions', 'Endpoint' {
@@ -148,6 +205,20 @@ Describe 'Automated investigation JSON envelopes' -Tag 'Functions', 'Endpoint' {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Clear-XdrCache {} -ModuleName XDRInternals
         Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Get-XdrCache {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:SavedSession = $script:session
+            $script:SavedHeaders = $script:headers
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+        }
+    }
+
+    AfterEach {
+        InModuleScope XDRInternals {
+            $script:session = $script:SavedSession
+            $script:headers = $script:SavedHeaders
+        }
     }
 
     It 'rejects a single-element array at the settings <Location>' -ForEach @(

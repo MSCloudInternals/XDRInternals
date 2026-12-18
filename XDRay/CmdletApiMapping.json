@@ -339,7 +339,10 @@
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigation",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/admin/advanced"
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/admin/advanced",
+    "Method": "GET",
+    "Query": "",
+    "Parameters": {}
   },
   {
     "Cmdlet": "Get-XdrEndpointConfigurationAutomatedInvestigationExclusion",

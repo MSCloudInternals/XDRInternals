@@ -5,9 +5,18 @@
         Mock Clear-XdrCache {} -ModuleName XDRInternals
         Mock Set-XdrCache {} -ModuleName XDRInternals
         InModuleScope XDRInternals {
+            $script:SavedSession = $script:session
+            $script:SavedHeaders = $script:headers
             $script:ContinuationCalls = [System.Collections.Generic.List[string]]::new()
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            $script:headers = @{}
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+        }
+    }
+
+    AfterEach {
+        InModuleScope XDRInternals {
+            $script:session = $script:SavedSession
+            $script:headers = $script:SavedHeaders
         }
     }
 

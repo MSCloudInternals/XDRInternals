@@ -116,6 +116,19 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 }
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} replays only the automated investigation settings GET by name`, async () => {
+        const { render } = await loadPanel(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mtp/autoIr/ui/admin/advanced';
+        const cmdlet = 'Get-XdrEndpointConfigurationAutomatedInvestigation';
+
+        assert.equal(render('GET', url), `# ${cmdlet}\n${cmdlet}`);
+        for (const [method, route] of [
+            ['POST', url], ['PATCH', url], ['GET', `${url}?other=1`]
+        ]) {
+            assert.equal(render(method, route), `Invoke-XdrRestMethod -Uri "${route}" -Method "${method}"`);
+        }
+    });
+
     test(`${browser} replays only the supported automated investigation exclusion GETs by name`, async () => {
         const { render } = await loadPanel(browser);
         const base = 'https://security.microsoft.com/apiproxy/mtp/autoIr';

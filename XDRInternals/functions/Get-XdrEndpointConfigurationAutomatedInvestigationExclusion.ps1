@@ -32,7 +32,8 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Initialize-XdrCollectionReadConnection
+        $tenantId = $connection.TenantId
     }
 
     process {
@@ -50,20 +51,24 @@
         }
         $cacheKey = "GetXdrEndpointConfigurationAutomatedInvestigationExclusion$canonicalType"
         if ($Force) {
-            Clear-XdrCache -CacheKey $cacheKey
+            Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ExactTenant
         } else {
-            $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
+            $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ExactTenant -ErrorAction SilentlyContinue
             if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
+                Assert-XdrPortalConnection -Connection $connection
                 return $currentCacheValue.Value
             }
         }
 
-        $previousRedirectLimit = $script:session.MaximumRedirection
+        $previousRedirectLimit = $connection.Session.MaximumRedirection
         try {
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
-            if ($result -isnot [System.Management.Automation.PSCustomObject] -or -not $result.PSObject.Properties['count'] -or
+            Assert-XdrPortalConnection -Connection $connection
+            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -MaximumRedirection 0 -ErrorAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            if ($result -isnot [System.Management.Automation.PSCustomObject] -or
+                ($result.count -isnot [int] -and $result.count -isnot [long]) -or $result.count -lt 0 -or
                 $result.results -isnot [System.Collections.IList]) {
-                throw 'Invalid response. Expected count and a results array.'
+                throw 'Invalid response. Expected a nonnegative integer count and a results array.'
             }
 
             $page = $result
@@ -100,7 +105,9 @@
                         }
                     }
                     $pageUri = $nextUri
-                    $page = Invoke-RestMethod -Uri $pageUri.AbsoluteUri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -MaximumRedirection 0 -ErrorAction Stop
+                    Assert-XdrPortalConnection -Connection $connection
+                    $page = Invoke-RestMethod -Uri $pageUri.AbsoluteUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -MaximumRedirection 0 -ErrorAction Stop
+                    Assert-XdrPortalConnection -Connection $connection
                     if ($page -isnot [System.Management.Automation.PSCustomObject] -or $page.results -isnot [System.Collections.IList]) {
                         throw 'Invalid continuation response. Expected a results array.'
                     }
@@ -111,14 +118,12 @@
                 $result.results = $results.ToArray()
                 $result.next = $null
             }
-            Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
+            Set-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ExactTenant -Value $result -TTLMinutes 30
             return $result
         } catch {
             Write-Error "Failed to retrieve automated investigation $Type exclusions: $_"
         } finally {
-            if ($null -ne $script:session) {
-                $script:session.MaximumRedirection = $previousRedirectLimit
-            }
+            $connection.Session.MaximumRedirection = $previousRedirectLimit
         }
     }
 }

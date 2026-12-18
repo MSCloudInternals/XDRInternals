@@ -139,8 +139,9 @@
                     $addressText, $prefixText = $entry.Trim() -split '/', 2
                     $addressText = $addressText.Trim()
                     $address = $null
-                    if ($addressText.Contains('%') -or -not [System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
-                        throw "Invalid RemoteIpAddress '$entry'. Specify an IPv4 or IPv6 address without a scope ID."
+                    # IPAddress.TryParse also accepts bracketed IPv6 endpoints, even with ports.
+                    if ($addressText -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or -not [System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
+                        throw "Invalid RemoteIpAddress '$entry'. Specify a bare IPv4 or IPv6 address."
                     }
                     $ipv4 = $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
                     if ($ipv4 -and -not [string]::Equals($address.ToString(), $addressText, [StringComparison]::Ordinal)) {

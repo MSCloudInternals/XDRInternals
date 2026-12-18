@@ -95,7 +95,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             if (-not (Test-ArgumentSet -Arguments $pageArguments -Limits @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) })) {
                 throw 'invalid_arguments'
             }
-            foreach ($key in $parameters.Keys) {
+            foreach ($key in $parameters.get_Keys()) {
                 if ($key -cmatch '\A(?:days|page|pageSize)\z') { continue }
                 if ([array]::IndexOf([string[]]$filterPatterns.Keys, $key) -lt 0 -or $parameters[$key] -isnot [string] -or
                     $parameters[$key] -cnotmatch $filterPatterns[$key]) { throw 'invalid_arguments' }

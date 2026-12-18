@@ -147,8 +147,15 @@ test("lookup filters have matching strict boundaries and reach the service befor
     ]) {
         for (const args of [
             wrongCase, { days: 31 }, { page: 11 }, { pageSize: 51 }, { page: "2" }, { All: true },
+            { Keys: ["days", "page", "pageSize", ...Object.keys(filter)] },
+            { Keys: [] }, { Keys: null }, { Keys: "" }, { Values: null },
         ]) {
             invalid.push({ operation, args: { ...page, ...filter, ...args } });
+        }
+        for (const key of Object.keys(filter)) {
+            for (const value of [null, ""]) {
+                invalid.push({ operation, args: { ...page, ...filter, [key]: value, Keys: ["days", "page", "pageSize"] } });
+            }
         }
         invalid.push({ operation, args: { Days: 7, page: 1, pageSize: 1, ...filter } });
         invalid.push({ operation, args: { days: 7, pageSize: 1, ...filter } });
@@ -160,8 +167,10 @@ test("lookup filters have matching strict boundaries and reach the service befor
         assert.equal(responses[index].ok, true, JSON.stringify(responses[index]));
         assert.deepEqual(responses[index].data.map(row => operation === alerts ? row.alertId : row.name), members);
     }
-    assert.deepEqual(responses.slice(valid.length).map(response => response.error),
-        [...invalid.map(() => "invalid_arguments"), "operation_not_allowed"]);
+    for (const [index, request] of invalid.entries()) {
+        assert.equal(responses[valid.length + index].error, "invalid_arguments", JSON.stringify(request));
+    }
+    assert.equal(responses.at(-1).error, "operation_not_allowed");
     assert.equal(runHost([requests[1]], false, env)[0].error, "not_connected");
 
     const upstream = readFileSync(tap, "utf8").trim().split("\n").map(line => JSON.parse(line));

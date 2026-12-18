@@ -404,3 +404,46 @@ ConvertTo-Json -InputObject @($captured) -Depth 8 -Compress
         assert.deepEqual(requests[2], { uri: queryUrl, method: 'POST', type: 'application/json', body: JSON.stringify(supported), mdi: 'identities' });
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} renders Optional features replay Booleans for PowerShell`, async () => {
+        const capture = await loadCapture(browser);
+        const makeCapture = (route, body) => capture({
+            method: 'POST', url: `https://security.microsoft.com/apiproxy/mtp/settings/${route}`, headers: [],
+            postData: { mimeType: 'application/json', text: JSON.stringify(body) }
+        }, { method: 'POST', requestBody: raw(JSON.stringify(body)) });
+        const advanced = makeCapture('SaveAdvancedFeaturesSetting', {
+            EnableHVAOnboardingOptions: false, ShowUserAadProfile: true
+        });
+        const reversed = makeCapture('SaveAdvancedFeaturesSetting', {
+            EnableHVAOnboardingOptions: true, ShowUserAadProfile: false
+        });
+        assert.match(advanced, /-AllowRestrictedSecurityOperationsDuringOnboarding \$false(?:\s|$)/);
+        assert.match(advanced, /-ShowUserDetails \$true(?:\s|$)/);
+        assert.match(reversed, /-AllowRestrictedSecurityOperationsDuringOnboarding \$true(?:\s|$)/);
+        assert.match(reversed, /-ShowUserDetails \$false(?:\s|$)/);
+
+        const harness = String.raw`
+$ErrorActionPreference = 'Stop'
+function Set-XdrEndpointAdvancedFeatures {
+    param([bool]$AllowRestrictedSecurityOperationsDuringOnboarding, [bool]$ShowUserDetails)
+    return $PSBoundParameters
+}
+$rows = foreach ($line in (ConvertFrom-Json -InputObject $env:XDRAY_OPTIONAL_REPLAY_COMMANDS)) {
+    & ([scriptblock]::Create($line))
+}
+ConvertTo-Json -InputObject @($rows) -Compress
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_OPTIONAL_REPLAY_COMMANDS: JSON.stringify([advanced, reversed]) },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), [
+            { AllowRestrictedSecurityOperationsDuringOnboarding: false, ShowUserDetails: true }, { AllowRestrictedSecurityOperationsDuringOnboarding: true, ShowUserDetails: false }
+        ]);
+    });
+}

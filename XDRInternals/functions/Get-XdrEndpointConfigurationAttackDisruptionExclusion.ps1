@@ -48,12 +48,8 @@
         $selected = 'IP', 'DeviceTag', 'DefaultDeviceTag'
     }
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
+    $connection = Initialize-XdrCollectionReadConnection
     $tenantId = $connection.TenantId
-    if ($null -eq $connection.Session -or [string]::IsNullOrWhiteSpace($tenantId) -or $tenantId -ne $connection.TenantHeader) {
-        throw 'An active Defender portal connection with matching tenant headers is required.'
-    }
 
     $groups = [System.Collections.Generic.List[object]]::new()
     foreach ($canonicalType in $selected) {
@@ -66,36 +62,45 @@
             $cached = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
         }
 
-        if ($cached.NotValidAfter -gt (Get-Date)) {
-            $result = $cached.Value
-        } else {
-            try {
-                $expectedExclusionType = $canonicalType
-                $collection = 'Exclusions'
-                switch ($canonicalType) {
-                    'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP' }
-                    'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag' }
-                    'DefaultDeviceTag' {
-                        $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default'
-                        $expectedExclusionType = 'DeviceTag'
-                        $collection = 'DefaultIdentifiers'
-                    }
-                }
-                $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
-                if ($result -is [array] -or $result.ExclusionType -isnot [string] -or
-                    $result.ExclusionType -ine $expectedExclusionType -or $result.$collection -isnot [System.Collections.IList]) {
-                    throw "Invalid response. Expected ExclusionType '$expectedExclusionType' and a $collection array."
-                }
-                Assert-XdrPortalConnection -Connection $connection
-                Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30 -TenantId $tenantId
-            } catch {
-                $message = "Failed to retrieve endpoint attack disruption $canonicalType exclusions: $_"
-                if (-not $explicit) {
-                    throw $message
-                }
-                Write-Error $message
-                return
+        $useCached = $cached.NotValidAfter -gt (Get-Date)
+        $expectedExclusionType = $canonicalType
+        $collection = 'Exclusions'
+        switch ($canonicalType) {
+            'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP' }
+            'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag' }
+            'DefaultDeviceTag' {
+                $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default'
+                $expectedExclusionType = 'DeviceTag'
+                $collection = 'DefaultIdentifiers'
             }
+        }
+
+        try {
+            if ($useCached) {
+                $result = $cached.Value
+            } else {
+                $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                Assert-XdrPortalConnection -Connection $connection
+            }
+
+            if ($result -is [array] -or $result.ExclusionType -isnot [string] -or
+                $result.ExclusionType -ine $expectedExclusionType -or $result.$collection -isnot [System.Collections.IList]) {
+                throw "Invalid response. Expected ExclusionType '$expectedExclusionType' and a $collection array."
+            }
+            Assert-XdrAttackDisruptionExclusionComplete -Payload $result -SettingName $canonicalType -CollectionCount $result.$collection.Count -RequireMatchingCount
+            if (-not $useCached) {
+                Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30 -TenantId $tenantId
+            }
+        } catch {
+            if ($useCached) {
+                Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
+            }
+            $message = "Failed to retrieve endpoint attack disruption $canonicalType exclusions: $_"
+            if (-not $explicit) {
+                throw $message
+            }
+            Write-Error $message
+            return
         }
 
         if ($explicit) {

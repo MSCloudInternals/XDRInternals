@@ -74,10 +74,8 @@
         Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
     }
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
-    $catalog = Get-XdrIdentityExclusionPageSet -Catalog
-    Assert-XdrPortalConnection -Connection $connection
+    $connection = Initialize-XdrCollectionReadConnection
+    $catalog = Get-XdrIdentityExclusionPageSet -Connection $connection -Catalog
     if ($PSCmdlet.ParameterSetName -eq 'Catalog') {
         if ($wireType) {
             $typePattern = "(?:\A|, ?)$wireType(?:,|\z)"
@@ -105,8 +103,7 @@
         if ([Array]::IndexOf($types, $wireType) -lt 0) {
             throw 'The current identity exclusion catalog does not advertise that type for this detection.'
         }
-        $entities = Get-XdrIdentityExclusionPageSet -Scope $DetectionName -ExclusionType $wireType
-        Assert-XdrPortalConnection -Connection $connection
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $DetectionName -ExclusionType $wireType
         return ,$entities
     }
 
@@ -115,9 +112,7 @@
     }
     $groups = [System.Collections.Generic.List[object]]::new($types.Count)
     foreach ($type in $types) {
-        Assert-XdrPortalConnection -Connection $connection
-        $entities = Get-XdrIdentityExclusionPageSet -Scope $DetectionName -ExclusionType $type
-        Assert-XdrPortalConnection -Connection $connection
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $DetectionName -ExclusionType $type
         $groups.Add([pscustomobject]@{
             Scope = 'Detection'
             DetectionName = $DetectionName

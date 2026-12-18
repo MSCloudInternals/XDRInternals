@@ -45,12 +45,8 @@
         $selected = 'Windows', 'MacOs'
     }
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
+    $connection = Initialize-XdrCollectionReadConnection
     $tenantId = $connection.TenantId
-    if ($null -eq $connection.Session -or [string]::IsNullOrWhiteSpace($tenantId) -or $tenantId -ne $connection.TenantHeader) {
-        throw 'An active Defender portal connection with matching tenant headers is required.'
-    }
 
     $groups = [System.Collections.Generic.List[object]]::new()
     foreach ($platform in $selected) {

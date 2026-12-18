@@ -328,3 +328,15 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         assert.ok(results.every(result => result.transport.method === 'GET'));
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} unrelated customization GETs retain generic replay`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy/mtp/customizationApi/';
+        for (const query of ['', '?customizationType=Other&osPlatform=Windows',
+            '?customizationType=IsolationAllowRules&customizationType=Other']) {
+            const url = root + query;
+            assert.equal(capture({ method: 'GET', url }), `Invoke-XdrRestMethod -Uri "${url}" -Method "GET"`);
+        }
+    });
+}

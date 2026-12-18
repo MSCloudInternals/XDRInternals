@@ -15,6 +15,10 @@
     .PARAMETER ExclusionType
         The canonical entity type to read within the selected scope.
 
+    .PARAMETER Connection
+        The original connection for the read. Defaults to the active snapshot
+        when called directly for mutation readback.
+
     .EXAMPLE
         Get-XdrIdentityExclusionPageSet -Catalog
     #>
@@ -30,8 +34,13 @@
 
         [Parameter(Mandatory, ParameterSetName = 'Entities')]
         [ValidateSet('User', 'Computer', 'DomainName', 'Subnet', IgnoreCase = $false)]
-        [string]$ExclusionType
+        [string]$ExclusionType,
+
+        [Parameter()]
+        [pscustomobject]$Connection
     )
+
+    if ($null -eq $Connection) { $Connection = Get-XdrPortalConnectionSnapshot }
 
     $base = 'https://security.microsoft.com/apiproxy/aatp/odata'
     $pageSize = 20
@@ -51,7 +60,9 @@
             $query += '&$filter={0}' -f $filter
         }
         $requestUri = '{0}?{1}' -f $path, $query
-        $page = Invoke-RestMethod -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+        Assert-XdrPortalConnection -Connection $Connection
+        $page = Invoke-RestMethod -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $Connection.Headers -ErrorAction Stop
+        Assert-XdrPortalConnection -Connection $Connection
 
         if ($page -isnot [pscustomobject]) {
             throw 'Invalid identity exclusion page. Expected an OData object.'

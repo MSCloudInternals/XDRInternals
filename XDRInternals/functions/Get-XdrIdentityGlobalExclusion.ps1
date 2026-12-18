@@ -40,13 +40,10 @@
         'User', 'Computer', 'DomainName', 'Subnet'
     }
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
+    $connection = Initialize-XdrCollectionReadConnection
     $groups = [System.Collections.Generic.List[object]]::new()
     foreach ($wireType in $selectedTypes) {
-        Assert-XdrPortalConnection -Connection $connection
-        $entities = Get-XdrIdentityExclusionPageSet -Scope Global -ExclusionType $wireType
-        Assert-XdrPortalConnection -Connection $connection
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope Global -ExclusionType $wireType
         if ($explicit) {
             return ,$entities
         }

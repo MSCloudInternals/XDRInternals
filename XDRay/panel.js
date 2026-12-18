@@ -60,7 +60,9 @@ function processRequest(request) {
     const method = request.request.method;
     // Replay these collection reads exactly, including platform selectors and OData pagination.
     const rawCollectionReplay = method === 'GET' &&
-        (url.pathname === '/apiproxy/mtp/customizationApi/' ||
+        ((url.pathname === '/apiproxy/mtp/customizationApi/' &&
+            url.searchParams.getAll('customizationType').length === 1 &&
+            url.searchParams.get('customizationType') === 'IsolationAllowRules') ||
             /^\/apiproxy\/aatp\/odata\/(?:SecurityAlertExclusionDatas\/?|ExclusionEntityDatas\/[A-Za-z][A-Za-z0-9_]{0,127})$/.test(url.pathname));
     const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
     const path = url.pathname + url.search;

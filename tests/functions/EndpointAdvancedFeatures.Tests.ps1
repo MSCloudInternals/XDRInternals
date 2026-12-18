@@ -207,7 +207,6 @@ Describe 'Default Device attack disruption exclusion reads' -Tag 'Functions', 'E
     It 'uses the connected tenant and forces each selected scope without crossing tenant cache entries' {
         $null = Get-XdrEndpointConfigurationAttackDisruptionExclusion
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
-        InModuleScope XDRInternals { Set-XdrCache -CacheKey XdrTenantId -Value tenant-a -TTLMinutes 30 }
         (Get-XdrEndpointConfigurationAttackDisruptionExclusion)[0].Payload.Tenant | Should -Be 'tenant-b'
         $null = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Force
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6 -ParameterFilter { $Headers['tenant-id'] -eq 'tenant-b' }
@@ -239,6 +238,57 @@ Describe 'Default Device attack disruption exclusion reads' -Tag 'Functions', 'E
             Get-XdrCache -TenantId tenant-a -CacheKey GetXdrEndpointConfigurationAttackDisruptionExclusionIP | Should -BeNullOrEmpty
             Get-XdrCache -TenantId tenant-b -CacheKey GetXdrEndpointConfigurationAttackDisruptionExclusionIP | Should -BeNullOrEmpty
         }
+    }
+
+    It 'rejects <Label> in a later scope and does not cache that response' -ForEach @(
+        @{ Label = 'failed status'; Field = 'success'; Value = $false }
+        @{ Label = 'error'; Field = 'error'; Value = [pscustomobject]@{ Code = 'fixture' } }
+        @{ Label = 'continuation'; Field = 'nextLink'; Value = 'next' }
+        @{ Label = 'larger count'; Field = 'totalCount'; Value = '2' }
+        @{ Label = 'smaller count'; Field = '@odata.count'; Value = 0 }
+    ) {
+        Mock Invoke-RestMethod {
+            $payload = @{ ExclusionType = 'DeviceTag'; Exclusions = @('fixture') }
+            $payload[$Field] = $Value
+            [pscustomobject]$payload
+        } -ModuleName XDRInternals -ParameterFilter { $Uri -clike '*/DeviceTag' }
+
+        $observed = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrEndpointConfigurationAttackDisruptionExclusion | ForEach-Object { $observed.Add($_) } } |
+            Should -Throw '*failure or incomplete results*'
+        $observed.Count | Should -Be 0
+        InModuleScope XDRInternals {
+            Get-XdrCache -CacheKey GetXdrEndpointConfigurationAttackDisruptionExclusionDeviceTag -TenantId tenant-a |
+                Should -BeNullOrEmpty
+        }
+
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ ExclusionType = 'DeviceTag'; Exclusions = @(); Count = 0; errors = @() }
+        } -ModuleName XDRInternals -ParameterFilter { $Uri -clike '*/DeviceTag' }
+        $groups = @(Get-XdrEndpointConfigurationAttackDisruptionExclusion)
+        $groups.Count | Should -Be 3
+        $explicit = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag
+        [object]::ReferenceEquals($groups[1].Payload, $explicit) | Should -BeTrue
+        ($explicit.errors -is [array]) | Should -BeTrue
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Uri -clike '*/IP' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Uri -clike '*/DeviceTag' }
+    }
+
+    It 'evicts an incomplete warm entry and the next explicit read fetches its native replacement' {
+        InModuleScope XDRInternals {
+            Set-XdrCache -CacheKey GetXdrEndpointConfigurationAttackDisruptionExclusionDeviceTag -TenantId tenant-a -TTLMinutes 30 -Value (
+                [pscustomobject]@{ ExclusionType = 'DeviceTag'; Exclusions = @(); continuationToken = 'next' }
+            )
+        }
+
+        $observed = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrEndpointConfigurationAttackDisruptionExclusion | ForEach-Object { $observed.Add($_) } } |
+            Should -Throw '*failure or incomplete results*'
+        $observed.Count | Should -Be 0
+        $result = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag
+        $result.ExclusionType | Should -Be 'DeviceTag'
+        $result.PSObject.Properties.Name | Should -Not -Contain 'Payload'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Uri -clike '*/DeviceTag' }
     }
 
     It 'emits nothing on a later failure' {

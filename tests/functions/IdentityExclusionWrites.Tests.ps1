@@ -3,10 +3,8 @@
 Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        InModuleScope XDRInternals {
-            $script:session = $null
-            $script:headers = @{}
-        }
+        InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
 
         $global:__xdrIdentityExclusionWriteTest = @{
             Global = @([pscustomobject]@{ Id = '192.0.2.1'; SystemDisplayName = '192.0.2.1'; ExclusionType = 'Subnet' })

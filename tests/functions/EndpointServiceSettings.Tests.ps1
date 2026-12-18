@@ -158,3 +158,55 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
     }
 }
+
+Describe 'Collection getter tenant preflight' -Tag 'Functions', 'Endpoint' {
+    BeforeEach {
+        InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw 'Unexpected transport' } -ModuleName XDRInternals
+    }
+
+    It 'rejects a stale cached selector in <Temperature> reads before refresh or data retrieval' -ForEach @(
+        @{ Temperature = 'warm'; KeepToken = $true }
+        @{ Temperature = 'cold'; KeepToken = $false }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ KeepToken = $KeepToken } {
+            Set-XdrCache -CacheKey XdrTenantId -Value tenant-a -TTLMinutes 30
+            if ($KeepToken) {
+                Set-XdrCache -CacheKey XsrfToken -TenantId tenant-a -Value fixture -TTLMinutes 30
+            } else {
+                Clear-XdrCache -TenantId tenant-b -CacheKey XsrfToken
+            }
+        }
+        foreach ($command in @(
+            'Get-XdrEndpointConfigurationAttackDisruptionExclusion'
+            'Get-XdrEndpointConfigurationIsolationAllowRule'
+            'Get-XdrIdentityGlobalExclusion'
+            'Get-XdrIdentityDetectionExclusion'
+        )) {
+            { & $command } | Should -Throw '*cached XDR tenant selector conflicts*'
+        }
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'allows a missing cached selector when the active headers agree' {
+        InModuleScope XDRInternals { Clear-XdrCache -CacheKey XdrTenantId }
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+        $result = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+        ($result -is [array]) | Should -BeTrue
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Headers['tenant-id'] -eq 'tenant-b'
+        }
+    }
+
+    It 'rejects a refresh that changes the connected tenant' {
+        Mock Update-XdrConnectionSettings {
+            InModuleScope XDRInternals { $script:headers['tenant-id'] = 'tenant-a' }
+        } -ModuleName XDRInternals
+        { Get-XdrEndpointConfigurationIsolationAllowRule } | Should -Throw '*connection changed*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+}

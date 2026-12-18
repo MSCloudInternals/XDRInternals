@@ -3,10 +3,8 @@
 Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        InModuleScope XDRInternals {
-            $script:session = $null
-            $script:headers = @{}
-        }
+        InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
+        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
         $global:__xdrIdentityExclusionReadTest = @{
             Catalog = @(
                 [pscustomobject]@{ SecurityAlertTypeName = 'FirstSecurityAlert'; ExclusionTypes = 'User, Computer, Subnet' }
@@ -54,6 +52,40 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
     }
 
     AfterEach { $global:__xdrIdentityExclusionReadTest = $null }
+
+    It 'rejects mismatched initial tenant headers before a catalog or entity read' {
+        InModuleScope XDRInternals { $script:headers['tenant-id'] = 'tenant-b' }
+        { Get-XdrIdentityDetectionExclusion } | Should -Throw '*matching tenant headers*'
+        { Get-XdrIdentityGlobalExclusion } | Should -Throw '*matching tenant headers*'
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'stops an A to B to A connection change before fetching the second page of <Mode>' -ForEach @(
+        @{ Mode = 'catalog'; Command = 'Get-XdrIdentityDetectionExclusion'; Arguments = @{} }
+        @{ Mode = 'entities'; Command = 'Get-XdrIdentityGlobalExclusion'; Arguments = @{ ExclusionType = 'Subnet' } }
+    ) {
+        Mock Invoke-RestMethod {
+            if ($Uri -like '*$skip=0*') {
+                $global:__xdrIdentityExclusionReadTest.Original = InModuleScope XDRInternals { Get-XdrPortalConnectionSnapshot }
+                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+                $items = @(1..20 | ForEach-Object {
+                    [pscustomobject]@{ SecurityAlertTypeName = "Detection$_"; ExclusionTypes = 'Subnet'; Id = "fixture$_"; ExclusionType = 'Subnet' }
+                })
+            } else {
+                InModuleScope XDRInternals {
+                    $script:session = $global:__xdrIdentityExclusionReadTest.Original.Session
+                    $script:headers = $global:__xdrIdentityExclusionReadTest.Original.Headers
+                }
+                $items = @([pscustomobject]@{ SecurityAlertTypeName = 'MixedTenant'; ExclusionTypes = 'Subnet'; Id = 'mixed'; ExclusionType = 'Subnet' })
+            }
+            [pscustomobject]@{ '@odata.count' = 21; value = $items }
+        } -ModuleName XDRInternals
+        $observed = [System.Collections.Generic.List[object]]::new()
+        { & $Command @Arguments | ForEach-Object { $observed.Add($_) } } | Should -Throw '*connection changed*'
+        $observed.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
 
     It 'loads four counted catalog pages and filters using the current enum metadata' {
         $global:__xdrIdentityExclusionReadTest.Catalog = @(for ($i = 0; $i -lt 69; $i++) {

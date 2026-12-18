@@ -216,6 +216,12 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             );
         }
 
+        if (cmdlet === 'Get-XdrConfigurationOAuthAppExclusion') {
+            cases.push(['zero HAR bodySize with a positive Content-Length preserves the background body',
+                { method: 'GET', url, bodySize: 0, headers: [{ name: 'Content-Length', value: String(Buffer.byteLength(json)) }] },
+                cached('GET', json), json]);
+        }
+
         test(`${browser} ${cmdlet}${typeArgument}: plain GET uses the named getter`, async () => {
             const capture = await loadCapture(browser);
             assert.equal(capture({ method: 'GET', url }, { method: 'GET' }), getter);
@@ -223,7 +229,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             assert.equal(capture({ method: 'GET', url, bodySize: 0,
                 headers: [{ name: 'Content-Length', value: '0' }] }), getter);
             assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
-            if (cmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion') {
+            if (['Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
                 assert.equal(capture({ method: 'GET', url, bodySize: 0 }, cached('GET', json)), getter);
             }
         });

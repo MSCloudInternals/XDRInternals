@@ -203,7 +203,7 @@ function processRequest(request) {
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
                 // A known-empty capture must not reuse a previous same-URL request body.
                 const knownEmpty = !request.request.postData &&
-                    ((deviceContainment || unifiedExclusion || oauthExclusion) && request.request.bodySize === 0 ||
+                    ((deviceContainment || unifiedExclusion || (oauthExclusion && !hasBodyMetadata)) && request.request.bodySize === 0 ||
                         deviceContainment && !hasBodyMetadata && headers['content-length']?.trim() === '0');
                 applyEndpointGetterReplay(requestData, rawCollectionReplay ? null : matchedApiUri, request.request.postData,
                     knownEmpty ? null : response, hasBodyMetadata);

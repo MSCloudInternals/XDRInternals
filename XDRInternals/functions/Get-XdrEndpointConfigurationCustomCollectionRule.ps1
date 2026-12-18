@@ -92,6 +92,9 @@
 
     begin {
         Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
+        $cacheScope = @{ TenantId = $connection.CacheTenantId; ExactTenant = $true }
+        $requestHeaders = if ($null -ne $connection.Headers) { @{} + $connection.Headers }
 
         # Check if ConvertTo-Yaml is available for YAML output
         if ($Output -eq 'YAML' -and -not (Get-Command ConvertTo-Yaml -ErrorAction SilentlyContinue)) {
@@ -104,8 +107,9 @@
     }
 
     process {
+        Assert-XdrPortalConnection -Connection $connection
         try {
-            $currentCacheValue = Get-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -ErrorAction SilentlyContinue
+            $currentCacheValue = Get-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -ErrorAction SilentlyContinue
         } catch {
             $currentCacheValue = $null
         }
@@ -113,13 +117,16 @@
             Write-Verbose "Using cached XDR Endpoint custom collection rules"
             if ($Output -eq 'YAML') {
                 Write-Verbose "Converting custom collection rules to YAML format"
-                return ConvertTo-CustomCollectionYaml -Rules $currentCacheValue.Value
-            } else {
-                return $currentCacheValue.Value
+                $yaml = ConvertTo-CustomCollectionYaml -Rules $currentCacheValue.Value
+                Assert-XdrPortalConnection -Connection $connection
+                return $yaml
             }
+            Assert-XdrPortalConnection -Connection $connection
+            return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule"
+            Assert-XdrPortalConnection -Connection $connection
+            Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope
         } else {
             Write-Verbose "XDR Endpoint custom collection rules cache is missing or expired"
         }
@@ -127,7 +134,8 @@
         try {
             $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
             Write-Verbose "Retrieving XDR Endpoint custom collection rules"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            Assert-XdrPortalConnection -Connection $connection
+            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
         } catch {
             Write-Error "Failed to retrieve custom collection rules: $_"
             return
@@ -139,15 +147,18 @@
 
         Write-Verbose "Retrieved $($result.Count) custom collection rule(s)"
 
-        Set-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -Value $result -TTLMinutes 30
+        Assert-XdrPortalConnection -Connection $connection
+        Set-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -Value $result -TTLMinutes 30
 
         # If YAML output is requested, convert to YAML format
         if ($Output -eq 'YAML') {
             Write-Verbose "Converting custom collection rules to YAML format"
-            return ConvertTo-CustomCollectionYaml -Rules $result
-        } else {
-            return $result
+            $yaml = ConvertTo-CustomCollectionYaml -Rules $result
+            Assert-XdrPortalConnection -Connection $connection
+            return $yaml
         }
+        Assert-XdrPortalConnection -Connection $connection
+        return $result
     }
 
     end {

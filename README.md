@@ -175,6 +175,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Merge-XdrIncident                                               | Merges multiple incidents into a single incident in Microsoft Defender XDR. |
 | Move-XdrAlertToIncident                                         | Moves alerts to a specific incident or creates a new one. |
 | New-XdrAdvancedHuntingFunction                                  | Creates a new Advanced Hunting function in Microsoft Defender XDR. |
+| New-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Creates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |
 | New-XdrEndpointConfigurationIsolationAllowRule                  | Creates one Defender for Endpoint device isolation allow rule. |
@@ -182,6 +183,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrEndpointDeviceRbacGroup                                  | Creates a device group in Defender for Endpoint used for RBAC and policies. |
 | New-XdrIdentityConfigurationRemediationActionAccount            | Registers a new remediation action account for Microsoft Defender for Identity. |
 | Remove-XdrAdvancedHuntingFunction                               | Removes an Advanced Hunting function from Microsoft Defender XDR. |
+| Remove-XdrConfigurationAttackDisruptionDeviceTagExclusion       | Removes a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
@@ -191,6 +193,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Set-XdrAdvancedHuntingFunction                                  | Updates an existing Advanced Hunting function in Microsoft Defender XDR. |
 | Set-XdrAzureDataExplorerConnection                              | Configures Azure Data Explorer connection settings for export cmdlets. |
 | Set-XdrCloudAppsDiscoveredApp                                   | Updates a discovered app note in Microsoft Defender for Cloud Apps. |
+| Set-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Updates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | Set-XdrConfigurationCriticalAssetManagementClassification       | Updates critical asset management classification rule metadata in Microsoft Defender XDR. |
 | Set-XdrConfigurationPreviewFeatures                             | Sets the configuration for Defender XDR Preview features. |
 | Set-XdrConnectionSettings                                       | Creates XDR connection settings using authentication cookies. |

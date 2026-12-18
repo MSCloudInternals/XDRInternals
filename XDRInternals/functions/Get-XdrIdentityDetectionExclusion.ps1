@@ -14,6 +14,9 @@
         Exclusions are specific to the Defender for Identity detection engine.
         Microsoft documents that they stop applying when a detection migrates.
 
+        Each collection is verified against the service count, up to 4,000 rows.
+        An incomplete collection or unsupported continuation raises an error.
+
     .PARAMETER ListDetections
         Explicitly selects the default catalog mode. Use ExclusionType to filter it.
 

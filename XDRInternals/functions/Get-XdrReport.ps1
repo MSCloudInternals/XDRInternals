@@ -33,6 +33,11 @@
         Spaces around each GUID are trimmed.
         Omit asrRuleIds to retrieve the unfiltered configuration report.
         A syntactically valid but unknown rule GUID can cause Defender to return the full report.
+        For WebContentFiltering.TopParentCategories, includeActivityChange accepts a Boolean
+        or the strings true and false. Omit it to use the service default.
+        For WebContentFiltering.CategoryReports, DomainReports, and MachineList, rbacGroupIds
+        accepts a device group ID or a comma-separated string of decimal device group IDs.
+        Omit rbacGroupIds or use an empty string for the unfiltered report.
 
     .PARAMETER Body
         Supplies a report body matching the cataloged read shape and fixed discriminators.
@@ -128,6 +133,13 @@
                 }
             }
             if ($key -eq 'isV2' -and [string]$override -notin @('true', 'false')) { throw 'isV2 must be true or false.' }
+            if ($key -eq 'includeActivityChange') {
+                if ([string]$override -notin @('true', 'false')) { throw 'includeActivityChange must be true or false.' }
+                $override = ([string]$override).ToLowerInvariant()
+            }
+            if ($key -eq 'rbacGroupIds' -and [string]$override -cnotmatch '\A(?:[0-9]+(?:,[0-9]+)*)?\z') {
+                throw 'rbacGroupIds must be empty or contain comma-separated decimal device group IDs.'
+            }
             if ($key -eq 'asrRuleIds') {
                 $ruleIds = foreach ($entry in ([string]$override).Split(',')) {
                     $ruleId = $entry.Trim()

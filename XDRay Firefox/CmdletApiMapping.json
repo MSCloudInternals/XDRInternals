@@ -2962,7 +2962,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2978,7 +2979,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2992,7 +2994,8 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
-      "lookBackInDays"
+      "lookBackInDays",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -3006,6 +3009,7 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
+      "includeActivityChange",
       "lookBackInDays"
     ],
     "ReportBinary": false
@@ -3313,6 +3317,7 @@
       "ActiveIncidentResponse": "body.DartDataCollection",
       "AggregatedReporting": "body.EnableAggregatedReporting",
       "AllowOrBlockFile": "body.BlockListEnabled",
+      "AllowRestrictedSecurityOperationsDuringOnboarding": "body.EnableHVAOnboardingOptions",
       "ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud": "body.UseSimplifiedConnectivityViaApi",
       "AutomaticallyResolveAlerts": "body.AutoResolveInvestigatedAlerts",
       "AzureInformationProtection": "body.EnableAipIntegration",

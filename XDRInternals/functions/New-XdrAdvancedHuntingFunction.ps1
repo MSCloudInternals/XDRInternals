@@ -27,6 +27,14 @@
         Use forward slashes (/) or backslashes (\) - they will be automatically converted to double backslashes.
         Example: "MyFolder/SubFolder" or "MyFolder\SubFolder"
 
+    .PARAMETER InputParameters
+        Optional function parameter definitions. Pass the InputParameters value from a saved
+        function's detail object to reuse its definitions, or supply one or more parameter
+        objects or dictionaries. Scalar definitions use Id, Name, CslType, and optional
+        DefaultValue as KQL literal text. Tabular definitions use a null CslType and a
+        Columns array. Tabular definitions are sent before scalar definitions, as in the
+        portal. Omit this parameter or pass null to send an empty parameter list.
+
     .PARAMETER WhatIf
         Shows what would happen if the cmdlet runs. The function is not created.
 
@@ -44,6 +52,11 @@
     .EXAMPLE
         New-XdrAdvancedHuntingFunction -Name "MyFunction" -KQLQuery "DeviceEvents" -FolderPath "TestFolder/SubFolder"
         Creates a private function in a folder structure.
+
+    .EXAMPLE
+        $definition = @{ Id = 1; Name = 'message'; CslType = 'string'; DefaultValue = "'sample'" }
+        New-XdrAdvancedHuntingFunction -Name "PrintMessage" -KQLQuery 'print Message=message' -InputParameters $definition
+        Creates a private function with a string parameter and a default value.
 
     .EXAMPLE
         $query = @"
@@ -66,6 +79,7 @@
         - CreatedBy: Creator's UPN
         - LastUpdatedBy: Last updater's UPN
         - LastUpdateTime: Last update timestamp
+        - InputParameters: Function parameter definitions
         - OutputColumns: Schema of the function output
 
     .NOTES
@@ -91,7 +105,10 @@
         [switch]$IsShared,
 
         [Parameter()]
-        [string]$FolderPath = ""
+        [string]$FolderPath = "",
+
+        [Parameter()]
+        [object[]]$InputParameters = @()
     )
 
     begin {
@@ -111,12 +128,59 @@
                 $normalizedPath = ""
             }
 
+            $knownFields = [System.Collections.Generic.HashSet[string]]::new(
+                [string[]]@('Name', 'CslType', 'Columns'), [StringComparer]::OrdinalIgnoreCase
+            )
+            $validatedParameters = foreach ($definition in $InputParameters) {
+                $isDictionary = $definition -is [System.Collections.IDictionary]
+                if (-not $isDictionary -and
+                    $definition -isnot [System.Management.Automation.PSCustomObject]) {
+                    throw 'InputParameters must contain parameter objects or dictionaries.'
+                }
+                $fields = if ($isDictionary) {
+                    $definition.psbase.Keys
+                } else {
+                    $definition.PSObject.Properties.Name
+                }
+                $values = [System.Collections.Generic.Dictionary[string, object]]::new(
+                    [StringComparer]::OrdinalIgnoreCase
+                )
+                foreach ($field in $fields) {
+                    if (-not $knownFields.Contains($field)) { continue }
+                    if ($isDictionary) {
+                        $value = $definition[$field]
+                    } else {
+                        $value = $definition.PSObject.Properties[$field].Value
+                    }
+                    if (-not $values.TryAdd($field, $value)) {
+                        throw "InputParameters contains ambiguous variants of the '$field' field."
+                    }
+                }
+
+                $parameterName = $values['Name']
+                if ($parameterName -isnot [string] -or [string]::IsNullOrWhiteSpace($parameterName) -or
+                    -not $values.ContainsKey('CslType')) {
+                    throw 'Each InputParameters definition must have a nonempty Name and a CslType field.'
+                }
+                $parameterType = $values['CslType']
+                $isScalar = $null -ne $parameterType
+                if ($isScalar -and ($parameterType -isnot [string] -or [string]::IsNullOrWhiteSpace($parameterType))) {
+                    throw 'A scalar InputParameters definition must have a nonempty string CslType.'
+                }
+                if (-not $isScalar -and $values['Columns'] -isnot [System.Collections.IList]) {
+                    throw 'A tabular InputParameters definition must have a Columns array.'
+                }
+                [pscustomobject]@{ IsScalar = $isScalar; Definition = $definition }
+            }
+            $functionInputParameters = @($validatedParameters | Sort-Object -Stable -Property IsScalar |
+                ForEach-Object { $_.Definition })
+
             # Build API request body
             $body = @{
                 Name            = $Name
                 Path            = $normalizedPath
                 Description     = $Description
-                InputParameters = @()
+                InputParameters = $functionInputParameters
                 IsShared        = $IsShared.IsPresent
                 Body            = $KQLQuery
             } | ConvertTo-Json -Depth 10

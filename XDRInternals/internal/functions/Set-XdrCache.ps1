@@ -21,6 +21,8 @@
         The Tenant ID to use for the cache key. If not provided, defaults to the currently cached tenant ID.
         This enables multi-tenant caching support.
     
+    .PARAMETER ExactTenant
+        Uses the supplied tenant key exactly. An empty TenantId selects the unscoped key.
     .EXAMPLE
         Set-XdrCache -CacheKey "XdrEndpointDeviceModels" -Value $deviceModels -TTLMinutes 15
         Caches device models for the current tenant for 15 minutes.
@@ -43,7 +45,9 @@
         [int]$TTLMinutes,
         
         [Parameter()]
-        [string]$TenantId
+        [string]$TenantId,
+
+        [switch]$ExactTenant
     )
     
     process {
@@ -53,7 +57,7 @@
         }
 
         # Get current tenant ID if not provided and cache key is not XdrTenantId itself
-        if (-not $TenantId -and $CacheKey -ne "XdrTenantId") {
+        if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne "XdrTenantId") {
             $cachedTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
             if ($cachedTenantId) {
                 $TenantId = $cachedTenantId.Value

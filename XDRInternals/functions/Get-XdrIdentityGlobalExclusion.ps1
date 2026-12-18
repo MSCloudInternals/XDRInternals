@@ -8,6 +8,9 @@
         when ExclusionType is omitted. All selected pages must validate before
         any groups are returned.
 
+        Each collection is verified against the service count, up to 4,000 rows.
+        An incomplete collection or unsupported continuation raises an error.
+
     .PARAMETER ExclusionType
         The entity type. User identifies users, Computer identifies devices,
         DomainName identifies domains, and Subnet identifies IP addresses or subnets.

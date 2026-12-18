@@ -34,7 +34,7 @@
         [uri]$Uri,
 
         [Parameter(Mandatory)]
-        [ValidateSet('Post', 'Patch', 'Delete')]
+        [ValidateSet('Post', 'Put', 'Patch', 'Delete')]
         [string]$Method,
 
         [string]$Body,

@@ -460,6 +460,10 @@ function generatePowerShellCode(data) {
                     continue;
                 }
                 const value = resolveValue(data, sourcePath);
+                if (data.cmdlet === 'Set-XdrEndpointAdvancedFeatures' && typeof value === 'boolean') {
+                    code += ` -${paramName} $${value}`;
+                    continue;
+                }
                 if (value !== undefined && value !== null) {
                     const escapedValue = escapeForPowerShell(value);
                     code += ` -${paramName} "${escapedValue}"`;

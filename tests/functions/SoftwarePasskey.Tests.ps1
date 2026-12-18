@@ -25,6 +25,14 @@
         function Invoke-FixturePasskey {
             Connect-XdrBySoftwarePasskey -KeyFilePath $script:key -ErrorAction Stop
         }
+        function Get-FixturePasskeyCounter {
+            $request = $global:XdrPasskeyFixture.requests | Where-Object Uri -eq 'https://login.microsoftonline.com/common/login' | Select-Object -Last 1
+            $assertion = $request.Body.assertion | ConvertFrom-Json
+            $encoded = $assertion.authenticatorData.Replace('-', '+').Replace('_', '/')
+            $encoded = $encoded.PadRight($encoded.Length + (4 - $encoded.Length % 4) % 4, '=')
+            $authenticatorData = [Convert]::FromBase64String($encoded)
+            [Convert]::ToHexString($authenticatorData, 33, 4)
+        }
         function Assert-NoFixtureDefenderSession {
             Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
         }
@@ -33,7 +41,7 @@
         }
     }
     BeforeEach {
-        $script:key = Join-Path $TestDrive 'fixture-credential.json'
+        $script:key = Join-Path $TestDrive ('fixture-credential-' + [guid]::NewGuid().ToString('N') + '.json')
         @{
             username='test@example.invalid'
             userHandle='fixture-handle'
@@ -74,6 +82,98 @@
         Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*common/login?sso_reload=true' }
         Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $EstsAuthCookieValue -ceq 'fixture-cookie' }
+    }
+
+    It 'preserves the assertion counter and creates no counter files for <Label>' -ForEach @(
+        @{Label='a missing descriptor counter';Descriptor=$null;Sidecar=$null;Expected='00000000'},
+        @{Label='an explicit zero';Descriptor=0;Sidecar=$null;Expected='00000000'},
+        @{Label='a zero browser counter';Descriptor=$null;Sidecar='0';Expected='00000000'},
+        @{Label='a supplied counter without a sidecar';Descriptor=7;Sidecar=$null;Expected='00000007'}
+    ) {
+        if ($null -ne $Descriptor) {
+            $record = Get-Content -LiteralPath $script:key -Raw | ConvertFrom-Json -AsHashtable
+            $record.signCount = $Descriptor
+            $record | ConvertTo-Json | Set-Content -LiteralPath $script:key
+        }
+        $counterPath = "$script:key.browser-counter"
+        if ($null -ne $Sidecar) { Set-Content -LiteralPath $counterPath -Value $Sidecar }
+
+        Add-FixtureResponse (New-PasskeyResponse)
+        Add-FixtureResponse (New-PasskeyResponse)
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
+
+        Get-FixturePasskeyCounter | Should -BeExactly $Expected
+        Test-Path -LiteralPath "$counterPath.lock" | Should -BeFalse
+        if ($null -eq $Sidecar) {
+            Test-Path -LiteralPath $counterPath | Should -BeFalse
+        } else {
+            (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly $Sidecar
+        }
+    }
+
+    It 'uses the next counter above both tracked values for <Label>' -ForEach @(
+        @{Label='a higher browser counter';Descriptor=0;Sidecar='17';Expected='00000012';Persisted='18'},
+        @{Label='a higher descriptor counter';Descriptor=22;Sidecar='17';Expected='00000017';Persisted='23'}
+    ) {
+        $record = Get-Content -LiteralPath $script:key -Raw | ConvertFrom-Json -AsHashtable
+        $record.signCount = $Descriptor
+        $credential = $record | ConvertTo-Json
+        Set-Content -LiteralPath $script:key -Value $credential
+        $counterPath = "$script:key.browser-counter"
+        Set-Content -LiteralPath $counterPath -Value $Sidecar
+
+        Add-FixtureResponse (New-PasskeyResponse)
+        Add-FixtureResponse (New-PasskeyResponse)
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
+
+        Get-FixturePasskeyCounter | Should -BeExactly $Expected
+        (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly $Persisted
+        (Get-Content -LiteralPath $script:key -Raw).Trim() | Should -BeExactly $credential
+    }
+
+    It 'retains a reserved counter when the assertion request fails and releases the lock' {
+        $counterPath = "$script:key.browser-counter"
+        Set-Content -LiteralPath $counterPath -Value '17'
+        Add-FixtureResponse (New-PasskeyResponse -Status 500)
+
+        { Invoke-FixturePasskey } | Should -Throw '*request failed*'
+
+        Get-FixturePasskeyCounter | Should -BeExactly '00000012'
+        (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly '18'
+        $lock = [IO.File]::Open((Convert-Path -LiteralPath "$counterPath.lock"), 'Open', 'Write', 'None')
+        $lock.Dispose()
+        Assert-NoFixtureDefenderSession
+    }
+
+    It 'leaves a tracked counter alone when another process holds the lock' {
+        $counterPath = "$script:key.browser-counter"
+        Set-Content -LiteralPath $counterPath -Value '17'
+        $lockPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("$counterPath.lock")
+        $lease = [IO.File]::Open($lockPath, 'CreateNew', 'Write', 'None')
+        try {
+            { Invoke-FixturePasskey } | Should -Throw
+        } finally {
+            $lease.Dispose()
+        }
+
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 1
+        (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly '17'
+        Assert-NoFixtureDefenderSession
+    }
+
+    It 'fails without submitting an assertion when the browser counter is <Label>' -ForEach @(
+        @{Label='malformed';Value='invalid';Message='*malformed or out of range*'},
+        @{Label='negative';Value='-1';Message='*malformed or out of range*'},
+        @{Label='exhausted';Value='2147483647';Message='*exhausted*'}
+    ) {
+        $counterPath = "$script:key.browser-counter"
+        Set-Content -LiteralPath $counterPath -Value $Value
+
+        { Invoke-FixturePasskey } | Should -Throw $Message
+
+        $global:XdrPasskeyFixture.requests.Count | Should -Be 1
+        (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly $Value
+        Assert-NoFixtureDefenderSession
     }
 
     It 'uses all five inputs from ConvergedSignIn pre-verification in the assertion POST' {
@@ -337,6 +437,9 @@
     }
 
     It 'uses Key Vault options and automatically confirms the expected application' {
+        $counterPath = "$script:key.browser-counter"
+        Set-Content -LiteralPath $counterPath -Value '17'
+
         @{
             username='test@example.invalid';userHandle='fixture-handle';credentialId='fixture-credential'
             keyVault=@{vaultName='fixture-vault';keyName='fixture-key'}
@@ -353,5 +456,8 @@
         }
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+        Get-FixturePasskeyCounter | Should -BeExactly '00000000'
+        (Get-Content -LiteralPath $counterPath -Raw).Trim() | Should -BeExactly '17'
+        Test-Path -LiteralPath "$counterPath.lock" | Should -BeFalse
     }
 }

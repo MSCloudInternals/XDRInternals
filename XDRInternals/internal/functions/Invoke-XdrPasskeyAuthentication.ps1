@@ -61,6 +61,106 @@ function ConvertTo-XdrPEMPrivateKey {
     return "-----BEGIN PRIVATE KEY-----`n$wrappedKey`n-----END PRIVATE KEY-----"
 }
 
+function Lock-XdrPasskeyCounter {
+    <#
+    .SYNOPSIS
+        Reserves a signature counter for a tracked local software passkey.
+
+    .DESCRIPTION
+        Reads the browser counter beside the credential and reserves the next
+        value under an exclusive file lock. The caller releases the lock after
+        submitting the assertion. Missing or zero browser counters leave the
+        credential counter alone.
+
+    .PARAMETER KeyFilePath
+        Path to the local software passkey descriptor.
+
+    .PARAMETER SignCount
+        Signature counter supplied by the descriptor.
+
+    .EXAMPLE
+        $reservation = Lock-XdrPasskeyCounter -KeyFilePath $keyFile -SignCount $signCount
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$KeyFilePath,
+        [Parameter(Mandatory)][int]$SignCount
+    )
+
+    $keyFile = Get-Item -LiteralPath $KeyFilePath -ErrorAction Stop
+    if ($keyFile -isnot [IO.FileInfo]) { return }
+    $counterPath = $keyFile.FullName + '.browser-counter'
+    $counter = Get-Item -LiteralPath $counterPath -Force -ErrorAction Ignore
+    if ($null -eq $counter) { return }
+    if ($counter -isnot [IO.FileInfo] -or ($counter.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The local passkey counter must be a regular file.'
+    }
+
+    $count = 0
+    $counterText = [IO.File]::ReadAllText($counterPath).Trim()
+    if (-not [int]::TryParse($counterText, [Globalization.NumberStyles]::None,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$count)) {
+        throw 'The local passkey counter is malformed or out of range.'
+    }
+    if ($count -eq 0) { return }
+
+    if (-not $IsWindows -and ([IO.File]::GetUnixFileMode($keyFile.DirectoryName) -band
+            [IO.UnixFileMode]'GroupWrite, OtherWrite')) {
+        throw 'The local passkey counter directory cannot be writable by other users.'
+    }
+
+    $lockPath = $counterPath + '.lock'
+    if (($lockEntry = Get-Item -LiteralPath $lockPath -Force -ErrorAction Ignore) -and
+        ($lockEntry -isnot [IO.FileInfo] -or ($lockEntry.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw 'The local passkey counter lock must be a regular file.'
+    }
+
+    $privateMode = [IO.UnixFileMode]'UserRead, UserWrite'
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::OpenOrCreate
+    $options.Access = [IO.FileAccess]::Write
+    $options.Share = [IO.FileShare]::None
+    if (-not $IsWindows) { $options.UnixCreateMode = $privateMode }
+
+    $lock = $null
+    $temporary = $null
+    try {
+        $lock = [IO.File]::Open($lockPath, $options)
+        $counter = Get-Item -LiteralPath $counterPath -Force -ErrorAction Stop
+        if ($counter -isnot [IO.FileInfo] -or ($counter.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The local passkey counter must be a regular file.'
+        }
+
+        $observed = 0
+        if (-not [int]::TryParse([IO.File]::ReadAllText($counterPath).Trim(),
+            [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$observed)) {
+            throw 'The local passkey counter is malformed or out of range.'
+        }
+        $previous = [Math]::Max($SignCount, [Math]::Max($count, $observed))
+        if ($previous -eq [int]::MaxValue) { throw 'The local passkey counter is exhausted.' }
+        $next = $previous + 1
+
+        $options.Mode = [IO.FileMode]::CreateNew
+        $temporary = $counterPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+        $stream = [IO.File]::Open($temporary, $options)
+        try {
+            $bytes = [Text.Encoding]::ASCII.GetBytes($next.ToString([Globalization.CultureInfo]::InvariantCulture) + "`n")
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+        [IO.File]::Move($temporary, $counterPath, $true)
+
+        $reservation = [pscustomobject]@{ Count = $next; Lock = $lock }
+        $lock = $null
+        return $reservation
+    } finally {
+        if ($lock) { $lock.Dispose() }
+        if ($temporary -and [IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
 function New-XdrPasskeyAuthenticatorData {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Private helper for passkey data construction, not a state-changing cmdlet')]
     param(
@@ -517,102 +617,112 @@ function Invoke-XdrPasskeyAuthentication {
     Write-Verbose "Passkey challenge received"
     #endregion
 
-    #region Generate passkey assertion
-    Write-Verbose "Generating passkey authenticator data and signature..."
-    $authData = New-XdrPasskeyAuthenticatorData -RpId $rpId -SignCount $signCount
-
-    $cryptoParams = @{
-        Challenge          = ConvertTo-XdrBase64Url -Bytes $serverChallenge
-        Origin             = $origin
-        AuthDataBytes      = $authData
-        KeyVaultApiVersion = $KeyVaultApiVersion
-    }
-    if ($useKeyVault) {
-        $cryptoParams.KeyVaultInfo  = $kvInfo
-        $cryptoParams.KeyVaultToken = $kvToken
-    } else {
-        $cryptoParams.PrivateKeyPem = $privateKeyPem
-    }
-
+    $reservation = $null
     try {
-        $crypto = New-XdrPasskeySignature @cryptoParams
-    } catch {
-        $Error.Remove($_)
-        throw 'Passkey assertion generation failed; details suppressed.'
-    }
-
-    $fidoPayload = [ordered]@{
-        id                = $credentialId
-        clientDataJSON    = ConvertTo-XdrBase64Url -Bytes $crypto.ClientData
-        authenticatorData = ConvertTo-XdrBase64Url -Bytes $authData
-        signature         = ConvertTo-XdrBase64Url -Bytes $crypto.Signature
-        userHandle        = $userHandle
-    }
-    $credentialsJson = $sessionInfo.oGetCredTypeResult.Credentials.FidoParams.AllowList -join ','
-    Write-Verbose "Passkey assertion generated successfully"
-    #endregion
-
-    #region Submit pre-verification request
-    Write-Verbose "Submitting pre-verification request..."
-    $verifyUrl = "https://login.microsoft.com/common/fido/get?uiflavor=Web"
-    $bodyVerify = @{
-        allowedIdentities = 2
-        canary            = $sessionInfo.sFT
-        ServerChallenge   = $sessionInfo.sFT
-        postBackUrl       = $sessionInfo.urlPost
-        postBackUrlAad    = $sessionInfo.urlPostAad
-        postBackUrlMsa    = $sessionInfo.urlPostMsa
-        cancelUrl         = $sessionInfo.urlRefresh
-        resumeUrl         = $sessionInfo.urlResume
-        correlationId     = $sessionInfo.correlationId
-        credentialsJson   = $credentialsJson
-        ctx               = $sessionInfo.sCtx
-        username          = $targetUser
-        loginCanary       = $sessionInfo.canary
-    }
-    $responseInfo = (Invoke-XdrPasskeyLoginRequest -Uri $verifyUrl -Method Post -Body $bodyVerify -Session $session).State
-    # The FIDO endpoint can label a ready-to-submit assertion as ConvergedSignIn.
-    # Only this pre-verification stage accepts that page with complete assertion inputs.
-    if ($responseInfo.pgid -and $responseInfo.pgid -cne 'ConvergedSignIn') {
-        throw 'Entra passkey pre-verification requires an unsupported interaction.'
-    }
-    foreach ($name in 'sCrossDomainCanary', 'sessionId', 'sCtx', 'canary', 'sFT') {
-        if ($responseInfo[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($responseInfo[$name])) {
-            throw 'Entra passkey pre-verification returned incomplete or invalid assertion inputs.'
+        if (-not $useKeyVault) {
+            $reservation = Lock-XdrPasskeyCounter -KeyFilePath $KeyFilePath -SignCount $signCount
+            if ($reservation) { $signCount = $reservation.Count }
         }
-    }
-    #endregion
 
-    #region Submit passkey assertion
-    $loginUri = "https://login.microsoftonline.com/common/login"
-    $payload = @{
-        type         = 23
-        ps           = 23
-        assertion    = ($fidoPayload | ConvertTo-Json -Compress -Depth 10)
-        lmcCanary    = $responseInfo.sCrossDomainCanary
-        hpgrequestid = $responseInfo.sessionId
-        ctx          = $responseInfo.sCtx
-        canary       = $responseInfo.canary
-        flowToken    = $responseInfo.sFT
-    }
+        #region Generate passkey assertion
+        Write-Verbose "Generating passkey authenticator data and signature..."
+        $authData = New-XdrPasskeyAuthenticatorData -RpId $rpId -SignCount $signCount
 
-    Write-Verbose 'Submitting passkey assertion'
-    $result = Invoke-XdrPasskeyLoginRequest -Uri $loginUri -Method Post -Body $payload -Session $session -NativeCallback $callback
-    $page = $result.State
-    # The assertion response can request KMSI or app confirmation. A sign-in restart stops here.
-    if ($page.pgid -and $page.pgid -cnotin @('KmsiInterrupt', 'CmsiInterrupt')) {
-        throw 'Entra assertion requires an unsupported pending interaction.'
-    }
-    if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+        $cryptoParams = @{
+            Challenge          = ConvertTo-XdrBase64Url -Bytes $serverChallenge
+            Origin             = $origin
+            AuthDataBytes      = $authData
+            KeyVaultApiVersion = $KeyVaultApiVersion
+        }
+        if ($useKeyVault) {
+            $cryptoParams.KeyVaultInfo  = $kvInfo
+            $cryptoParams.KeyVaultToken = $kvToken
+        } else {
+            $cryptoParams.PrivateKeyPem = $privateKeyPem
+        }
 
-    if (-not $result.Completed -and -not $page.pgid) {
-        # Reload follows an assertion response without an error or pending interaction.
-        $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
-        Write-Verbose 'Submitting SSO reload'
-        $page = (Invoke-XdrPasskeyLoginRequest -Uri "${loginUri}?sso_reload=true" -Method Post -Body $payload -Session $session -NativeCallback $callback).State
+        try {
+            $crypto = New-XdrPasskeySignature @cryptoParams
+        } catch {
+            $Error.Remove($_)
+            throw 'Passkey assertion generation failed; details suppressed.'
+        }
+
+        $fidoPayload = [ordered]@{
+            id                = $credentialId
+            clientDataJSON    = ConvertTo-XdrBase64Url -Bytes $crypto.ClientData
+            authenticatorData = ConvertTo-XdrBase64Url -Bytes $authData
+            signature         = ConvertTo-XdrBase64Url -Bytes $crypto.Signature
+            userHandle        = $userHandle
+        }
+        $credentialsJson = $sessionInfo.oGetCredTypeResult.Credentials.FidoParams.AllowList -join ','
+        Write-Verbose "Passkey assertion generated successfully"
+        #endregion
+
+        #region Submit pre-verification request
+        Write-Verbose "Submitting pre-verification request..."
+        $verifyUrl = "https://login.microsoft.com/common/fido/get?uiflavor=Web"
+        $bodyVerify = @{
+            allowedIdentities = 2
+            canary            = $sessionInfo.sFT
+            ServerChallenge   = $sessionInfo.sFT
+            postBackUrl       = $sessionInfo.urlPost
+            postBackUrlAad    = $sessionInfo.urlPostAad
+            postBackUrlMsa    = $sessionInfo.urlPostMsa
+            cancelUrl         = $sessionInfo.urlRefresh
+            resumeUrl         = $sessionInfo.urlResume
+            correlationId     = $sessionInfo.correlationId
+            credentialsJson   = $credentialsJson
+            ctx               = $sessionInfo.sCtx
+            username          = $targetUser
+            loginCanary       = $sessionInfo.canary
+        }
+        $responseInfo = (Invoke-XdrPasskeyLoginRequest -Uri $verifyUrl -Method Post -Body $bodyVerify -Session $session).State
+        # The FIDO endpoint can label a ready-to-submit assertion as ConvergedSignIn.
+        # Only this pre-verification stage accepts that page with complete assertion inputs.
+        if ($responseInfo.pgid -and $responseInfo.pgid -cne 'ConvergedSignIn') {
+            throw 'Entra passkey pre-verification requires an unsupported interaction.'
+        }
+        foreach ($name in 'sCrossDomainCanary', 'sessionId', 'sCtx', 'canary', 'sFT') {
+            if ($responseInfo[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($responseInfo[$name])) {
+                throw 'Entra passkey pre-verification returned incomplete or invalid assertion inputs.'
+            }
+        }
+        #endregion
+
+        #region Submit passkey assertion
+        $loginUri = "https://login.microsoftonline.com/common/login"
+        $payload = @{
+            type         = 23
+            ps           = 23
+            assertion    = ($fidoPayload | ConvertTo-Json -Compress -Depth 10)
+            lmcCanary    = $responseInfo.sCrossDomainCanary
+            hpgrequestid = $responseInfo.sessionId
+            ctx          = $responseInfo.sCtx
+            canary       = $responseInfo.canary
+            flowToken    = $responseInfo.sFT
+        }
+
+        Write-Verbose 'Submitting passkey assertion'
+        $result = Invoke-XdrPasskeyLoginRequest -Uri $loginUri -Method Post -Body $payload -Session $session -NativeCallback $callback
+        $page = $result.State
+        # The assertion response can request KMSI or app confirmation. A sign-in restart stops here.
+        if ($page.pgid -and $page.pgid -cnotin @('KmsiInterrupt', 'CmsiInterrupt')) {
+            throw 'Entra assertion requires an unsupported pending interaction.'
+        }
         if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+
+        if (-not $result.Completed -and -not $page.pgid) {
+            # Reload follows an assertion response without an error or pending interaction.
+            $payload.flowToken = $sessionInfo.oGetCredTypeResult.FlowToken
+            Write-Verbose 'Submitting SSO reload'
+            $page = (Invoke-XdrPasskeyLoginRequest -Uri "${loginUri}?sso_reload=true" -Method Post -Body $payload -Session $session -NativeCallback $callback).State
+            if ($useKeyVault) { Start-Sleep -Milliseconds 500 }
+        }
+        #endregion
+    } finally {
+        if ($reservation) { $reservation.Lock.Dispose() }
     }
-    #endregion
 
     #region Handle Entra continuation pages
     $lastPageId = $null

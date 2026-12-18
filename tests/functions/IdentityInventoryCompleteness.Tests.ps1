@@ -8,6 +8,7 @@
         }
         $script:total = 501
         $script:countJson = $null
+        $script:countDictionary = $null
         $script:rawPageJson = $null
         $script:pages = @{}
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
@@ -19,6 +20,7 @@
         Mock Invoke-RestMethod {
             $request = ConvertFrom-Json -InputObject $Body
             if ($Uri.AbsolutePath.EndsWith('/identities/count')) {
+                if ($null -ne $script:countDictionary) { return $script:countDictionary }
                 if ($null -ne $script:countJson) { return ,(ConvertFrom-Json -InputObject $script:countJson -NoEnumerate) }
                 return [pscustomobject]@{ count = $script:total }
             }
@@ -156,6 +158,24 @@
         { Get-XdrIdentityIdentity -All -ErrorAction Stop } | Should -Throw -ExpectedMessage '*nonnegative integer identity count*'
         $script:requests.Count | Should -Be 0
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'ignores intrinsic dictionary Count when looking for explicit count fields' {
+        $script:countDictionary = @{ unexpected = 'field' }
+        { Get-XdrIdentityIdentity -All -ErrorAction Stop } | Should -Throw -ExpectedMessage '*nonnegative integer identity count*'
+        $script:requests.Count | Should -Be 0
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'accepts an actual <Field> field from a dictionary' -ForEach @(
+        @{ Field = 'count' }
+        @{ Field = 'totalCount' }
+        @{ Field = 'value' }
+    ) {
+        $script:countDictionary = @{ $Field = 1 }
+        $script:pages = @{ 0 = @([pscustomobject]@{ ids = @{ aad = 'fixture' } }); 1 = @() }
+        (Get-XdrIdentityIdentity -All -ErrorAction Stop).ids.aad | Should -BeExactly 'fixture'
+        $script:requests.Skip | Should -Be @(0, 1)
     }
 
     It 'rejects a duplicate across <Alias> aliases in either order' -ForEach @(

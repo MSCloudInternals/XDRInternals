@@ -67,8 +67,11 @@
         if ($response -is [System.Management.Automation.PSCustomObject] -or $response -is [System.Collections.IDictionary]) {
             $candidates = @(
                 foreach ($name in 'count', 'totalCount', 'value') {
-                    if (($response -is [System.Collections.IDictionary] -and $response.Contains($name)) -or
-                        $response.PSObject.Properties[$name]) { ,$response.$name }
+                    if ($response -is [System.Collections.IDictionary]) {
+                        if ($response.Contains($name)) { ,$response[$name] }
+                    } elseif ($response.PSObject.Properties[$name]) {
+                        ,$response.PSObject.Properties[$name].Value
+                    }
                 }
             )
             if ($null -ne $response.error -or

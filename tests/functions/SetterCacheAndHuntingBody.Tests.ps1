@@ -115,6 +115,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             $script:XdrCacheStore = @{}
             Set-XdrCache -CacheKey XdrTenantId -Value 'fixture-tenant' -TTLMinutes 30
             $script:updatedPayload = $null
+            $script:createdPayload = $null
             $stored = [pscustomobject]@{
                 Id = 42
                 Name = 'SyntheticFunction'
@@ -122,7 +123,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                 Path = 'folder'
                 IsShared = $true
                 Body = 'datatable(value:string)["fixture"]'
-                InputParameters = @(@{ Name = 'arg'; Type = 'string' })
+                InputParameters = @(@{ Id = 1; Name = 'arg'; CslType = 'string' })
             }
             Mock Update-XdrConnectionSettings {}
             Mock Invoke-RestMethod { throw "Unexpected request to $Uri" }
@@ -208,14 +209,114 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'original list' -TTLMinutes 30
             Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'replacement list' -TTLMinutes 30 -TenantId 'replacement'
             Mock Invoke-RestMethod {
+                $script:createdPayload = $Body | ConvertFrom-Json -AsHashtable
                 $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
                 Set-XdrCache -CacheKey XdrTenantId -Value 'replacement' -TTLMinutes 30
                 [pscustomobject]@{ Id = 42 }
             } -ParameterFilter { $Method -eq 'Post' -and $Headers['x-tid'] -eq 'fixture-tenant' }
-            $null = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -Confirm:$false
+            $null = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $stored.InputParameters -Confirm:$false
+            $script:createdPayload.InputParameters[0].Name | Should -BeExactly 'arg'
             Get-XdrCache -CacheKey XdrAdvancedHuntingFunction -TenantId 'fixture-tenant' -ErrorAction SilentlyContinue |
                 Should -BeNullOrEmpty
             (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'replacement list'
+        }
+
+        It 'serializes <Label> input parameters through one POST' -ForEach @(
+            @{ Label = 'omitted'; Arguments = @{}; Expected = '[]' }
+            @{ Label = 'null'; Arguments = @{ InputParameters = $null }; Expected = '[]' }
+            @{ Label = 'empty'; Arguments = @{ InputParameters = @() }; Expected = '[]' }
+            @{
+                Label = 'one scalar object'
+                Arguments = @{ InputParameters = [pscustomobject][ordered]@{ Id = 1; Name = 'arg'; CslType = 'string' } }
+                Expected = '[{"Id":1,"Name":"arg","CslType":"string"}]'
+            }
+            @{
+                Label = 'mixed tabular and scalar definitions'
+                Arguments = @{
+                    InputParameters = @(
+                        [ordered]@{ Id = 1; Name = 'message'; CslType = 'string'; DefaultValue = "'sample'" }
+                        [ordered]@{
+                            Id = 2
+                            Name = 'rows'
+                            CslType = $null
+                            Columns = @([ordered]@{ Id = 1; Name = 'value'; CslType = 'long'; isTabularParameter = $false })
+                        }
+                        [ordered]@{ Id = 3; Name = 'enabled'; CslType = 'bool'; DefaultValue = 'false' }
+                        [ordered]@{ Id = 4; Name = 'anyTable'; CslType = $null; Columns = @() }
+                    )
+                }
+                Expected = '[' + (@(
+                    '{"Id":2,"Name":"rows","CslType":null,"Columns":[{"Id":1,"Name":"value","CslType":"long","isTabularParameter":false}]}'
+                    '{"Id":4,"Name":"anyTable","CslType":null,"Columns":[]}'
+                    '{"Id":1,"Name":"message","CslType":"string","DefaultValue":"''sample''"}'
+                    '{"Id":3,"Name":"enabled","CslType":"bool","DefaultValue":"false"}'
+                ) -join ',') + ']'
+            }
+        ) {
+            Mock Invoke-RestMethod {
+                $script:createdPayload = $Body | ConvertFrom-Json -AsHashtable
+                [pscustomobject]@{ Id = 42 }
+            } -ParameterFilter {
+                $Method -eq 'Post' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions'
+            }
+
+            $created = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' @Arguments -ErrorAction Stop
+
+            $created.Id | Should -Be 42
+            $script:createdPayload.Body | Should -BeExactly 'print example=1'
+            ConvertTo-Json -InputObject $script:createdPayload.InputParameters -Depth 10 -Compress |
+                Should -BeExactly $Expected
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Post' -and $Headers['x-tid'] -eq 'fixture-tenant' -and
+                    $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+            }
+        }
+
+        It 'rejects <Label> input parameters before sending a request' -ForEach @(
+            @{
+                Label = 'string'
+                Value = 'arg:string'
+                Message = '*must contain parameter objects or dictionaries*'
+            }
+            @{
+                Label = 'mixed object and primitive'
+                Value = @(@{ Id = 1; Name = 'arg'; CslType = 'string' }, 42)
+                Message = '*must contain parameter objects or dictionaries*'
+            }
+            @{
+                Label = 'blank name'
+                Value = [pscustomobject]@{ Name = ' '; CslType = 'string' }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'missing CslType'
+                Value = @{ Name = 'arg'; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'non-string scalar CslType'
+                Value = @{ Name = 'arg'; CslType = 42 }
+                Message = '*must have a nonempty string CslType*'
+            }
+            @{
+                Label = 'non-array tabular Columns'
+                Value = [pscustomobject]@{ Name = 'rows'; CslType = $null; Columns = @{ Name = 'value' } }
+                Message = '*must have a Columns array*'
+            }
+        ) {
+            {
+                New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $Value -ErrorAction Stop
+            } | Should -Throw $Message
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+        }
+
+        It 'previews parameterized creation without a request or cache invalidation' {
+            Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'warm list' -TTLMinutes 30
+            $preview = @(New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $stored.InputParameters -WhatIf 6>&1)
+            ($preview[-1].MessageData.Message | ConvertFrom-Json).InputParameters[0].Name | Should -BeExactly 'arg'
+            (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'warm list'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
         }
 
         It 'does not delete from the replacement tenant when a detail read changes the connection' {

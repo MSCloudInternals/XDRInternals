@@ -64,7 +64,7 @@
         $page = Invoke-RestMethod -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $Connection.Headers -ErrorAction Stop
         Assert-XdrPortalConnection -Connection $Connection
 
-        if ($page -isnot [pscustomobject]) {
+        if ($page -isnot [System.Management.Automation.PSCustomObject]) {
             throw 'Invalid identity exclusion page. Expected an OData object.'
         }
         $pageFields = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -81,12 +81,15 @@
         if ($null -eq $total) {
             $total = [int]$page.'@odata.count'
         }
-        if ($page.'@odata.count' -ne $total -or $page.value.Length -ne [Math]::Min($pageSize, $total - $allItems.Count)) {
+        $remaining = $total - $allItems.Count
+        $returned = $page.value.Length
+        if ($page.'@odata.count' -ne $total -or $returned -gt [Math]::Min($pageSize, $remaining) -or
+            ($returned -eq 0 -and $remaining -gt 0)) {
             throw 'Incomplete or changing identity exclusion collection. Refresh and retry the read.'
         }
 
         foreach ($item in $page.value) {
-            if ($item -isnot [pscustomobject]) {
+            if ($item -isnot [System.Management.Automation.PSCustomObject]) {
                 throw 'Invalid identity exclusion collection item.'
             }
             if ($Catalog) {

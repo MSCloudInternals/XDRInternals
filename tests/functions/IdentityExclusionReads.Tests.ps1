@@ -14,6 +14,7 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
             FailType = $null
             Entities = @([pscustomobject]@{ Id = 'fixture'; ExclusionType = 'Subnet'; SystemDisplayName = 'fixture' })
             Fault = ''
+            PageLimit = 20
         }
         Mock Invoke-RestMethod {
             $uriObject = [uri]$Uri
@@ -30,11 +31,13 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
             } else {
                 $items = $state.Entities
             }
-            $pageItems = @($items | Select-Object -Skip $offset -First 20)
+            $pageItems = @($items | Select-Object -Skip $offset -First $state.PageLimit)
             $total = $items.Count
             switch ($state.Fault) {
                 'duplicate' { if ($offset) { $pageItems[0] = $items[0] } }
-                'short page' { if ($offset) { $pageItems = @() } }
+                'premature empty page' { if ($offset) { $pageItems = @() } }
+                'oversized page' { $pageItems = @($items) }
+                'wrapped page' { return ,@([pscustomobject]@{ '@odata.count' = $total; value = $pageItems }) }
                 'changed count' { if ($offset) { $total++ } }
                 'malformed value' { return [pscustomobject]@{ '@odata.count' = 1; value = $items[0] } }
                 'next link' { return [pscustomobject]@{ '@odata.count' = $total; value = $pageItems; '@odata.nextLink' = 'https://example.invalid/' } }
@@ -208,9 +211,29 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Uri -like '*ExclusionEntityDatas/*' }
     }
 
+    It 'advances by returned rows when the service provides short pages for catalog and entity reads' {
+        $state = $global:__xdrIdentityExclusionReadTest
+        $state.PageLimit = 7
+        $state.Catalog = @(1..21 | ForEach-Object {
+                [pscustomobject]@{ SecurityAlertTypeName = "Detection$_"; ExclusionTypes = 'Subnet' }
+            })
+        $state.Entities = @(1..21 | ForEach-Object {
+                [pscustomobject]@{ Id = "fixture$_"; ExclusionType = 'Subnet' }
+            })
+
+        $catalog = Get-XdrIdentityDetectionExclusion
+        $entities = Get-XdrIdentityGlobalExclusion -ExclusionType Subnet
+        ($catalog.SecurityAlertTypeName -join ',') | Should -Be ($state.Catalog.SecurityAlertTypeName -join ',')
+        ($entities.Id -join ',') | Should -Be ($state.Entities.Id -join ',')
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Uri -match '\$skip=7(?:&|$)' }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Uri -match '\$skip=14(?:&|$)' }
+    }
+
     It 'fails closed without streamed results on <Fault>' -ForEach @(
         @{ Fault = 'duplicate' }
-        @{ Fault = 'short page' }
+        @{ Fault = 'premature empty page' }
+        @{ Fault = 'oversized page' }
+        @{ Fault = 'wrapped page' }
         @{ Fault = 'changed count' }
         @{ Fault = 'malformed value' }
         @{ Fault = 'next link' }

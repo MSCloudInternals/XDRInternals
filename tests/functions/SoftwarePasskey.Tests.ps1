@@ -111,6 +111,17 @@
         }
     }
 
+    It 'accepts a hidden credential with no counter' {
+        $hidden = Join-Path $TestDrive '.fixture-credential.json'
+        Move-Item -LiteralPath $script:key -Destination $hidden
+        $script:key = $hidden
+        Add-FixtureResponse (New-PasskeyResponse)
+        Add-FixtureResponse (New-PasskeyResponse)
+        Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
+        Get-FixturePasskeyCounter | Should -BeExactly '00000000'
+        Test-Path -LiteralPath "$hidden.browser-counter" | Should -BeFalse
+    }
+
     It 'uses the next counter above both tracked values for <Label>' -ForEach @(
         @{Label='a higher browser counter';Descriptor=0;Sidecar='17';Expected='00000012';Persisted='18'},
         @{Label='a higher descriptor counter';Descriptor=22;Sidecar='17';Expected='00000017';Persisted='23'}
@@ -164,6 +175,7 @@
     It 'fails without submitting an assertion when the browser counter is <Label>' -ForEach @(
         @{Label='malformed';Value='invalid';Message='*malformed or out of range*'},
         @{Label='negative';Value='-1';Message='*malformed or out of range*'},
+        @{Label='trailing NUL';Value=('17' + [char]0);Message='*malformed or out of range*'},
         @{Label='exhausted';Value='2147483647';Message='*exhausted*'}
     ) {
         $counterPath = "$script:key.browser-counter"

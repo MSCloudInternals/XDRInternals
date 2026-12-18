@@ -87,7 +87,7 @@ function Lock-XdrPasskeyCounter {
         [Parameter(Mandatory)][int]$SignCount
     )
 
-    $keyFile = Get-Item -LiteralPath $KeyFilePath -ErrorAction Stop
+    $keyFile = Get-Item -LiteralPath $KeyFilePath -Force -ErrorAction Stop
     if ($keyFile -isnot [IO.FileInfo]) { return }
     $counterPath = $keyFile.FullName + '.browser-counter'
     $counter = Get-Item -LiteralPath $counterPath -Force -ErrorAction Ignore
@@ -98,7 +98,7 @@ function Lock-XdrPasskeyCounter {
 
     $count = 0
     $counterText = [IO.File]::ReadAllText($counterPath).Trim()
-    if (-not [int]::TryParse($counterText, [Globalization.NumberStyles]::None,
+    if ($counterText -cnotmatch '\A[0-9]+\z' -or -not [int]::TryParse($counterText, [Globalization.NumberStyles]::None,
         [Globalization.CultureInfo]::InvariantCulture, [ref]$count)) {
         throw 'The local passkey counter is malformed or out of range.'
     }
@@ -132,7 +132,8 @@ function Lock-XdrPasskeyCounter {
         }
 
         $observed = 0
-        if (-not [int]::TryParse([IO.File]::ReadAllText($counterPath).Trim(),
+        $counterText = [IO.File]::ReadAllText($counterPath).Trim()
+        if ($counterText -cnotmatch '\A[0-9]+\z' -or -not [int]::TryParse($counterText,
             [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$observed)) {
             throw 'The local passkey counter is malformed or out of range.'
         }

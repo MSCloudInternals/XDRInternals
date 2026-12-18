@@ -301,9 +301,8 @@
                                 $aliasKeys.Add("complex:${saas}:${instance}:$($complex.id)")
                             }
                         }
-                        if ($aliasKeys.Count -eq 0) {
-                            throw "Identity page at offset $currentSkip contains a member without a stable identifier."
-                        }
+                        # Some inventory rows have none of these aliases. Keep those rows
+                        # in service order and check for overlaps only on known aliases.
                         foreach ($aliasKey in $aliasKeys) {
                             if ($seenAliases.ContainsKey($aliasKey)) {
                                 if ($seenAliases[$aliasKey] -ne $rowIndex) {

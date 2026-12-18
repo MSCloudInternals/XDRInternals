@@ -84,7 +84,6 @@
         @{ Scenario = 'a repeated identity'; SecondPage = @([pscustomobject]@{ ids = @{ sid = 'S-1-5-21-1' }; displayName = 'Changed name' }); Message = '*duplicate*' }
         @{ Scenario = 'a malformed envelope'; SecondPage = [pscustomobject]@{ value = @() }; Message = '*data array*' }
         @{ Scenario = 'a null member'; SecondPage = @($null); Message = '*page member*' }
-        @{ Scenario = 'a member without an ID'; SecondPage = @([pscustomobject]@{ displayName = 'Unidentified' }); Message = '*identifier*' }
         @{ Scenario = 'transport failure'; SecondPage = [System.TimeoutException]::new('Synthetic timeout'); Message = '*Synthetic timeout*' }
     ) {
         $script:pages = @{
@@ -210,6 +209,26 @@
         $script:total = $rows.Length
         $script:pages = @{ 0 = $rows; 5 = @() }
         @(Get-XdrIdentityIdentity -All -ErrorAction Stop).Count | Should -Be 5
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
+    }
+
+    It 'preserves rows without recognized aliases in order across pages and cache hits' {
+        $rows = ConvertFrom-Json -NoEnumerate -InputObject @'
+[
+    {"displayName":"First","ids":{"aad":"fixture","sid":null}},
+    {"displayName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
+    {"displayName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
+    {"displayName":"Last","ids":{"aad":"other","sid":null}}
+]
+'@
+        $script:total = 4
+        $script:pages = @{ 0 = $rows[0..1]; 2 = $rows[2..3]; 4 = @() }
+
+        $published = @(Get-XdrIdentityIdentity -All -ErrorAction Stop)
+        $cached = @(Get-XdrIdentityIdentity -All -ErrorAction Stop)
+        $published.displayName | Should -Be @('First', 'Shared', 'Shared', 'Last')
+        $cached.displayName | Should -Be $published.displayName
+        $script:requests.Skip | Should -Be @(0, 2, 4)
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
     }
 

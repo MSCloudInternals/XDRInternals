@@ -108,6 +108,8 @@ Describe 'Confirmed Defender portal mutation transport' {
             @{ status=307; verb='Patch'; originalLimit=2; originalRetries=0 }
             @{ status=200; verb='Post'; originalLimit=-1; originalRetries=0 }
             @{ status=409; verb='Post'; originalLimit=2; originalRetries=1 }
+            @{ status=307; verb='Delete'; originalLimit=2; originalRetries=1 }
+            @{ status=503; verb='Delete'; originalLimit=2; originalRetries=1 }
         ) {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
@@ -180,7 +182,9 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $response = $null
                 $failure = $null
                 try {
-                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb -Body '{"fixture":true}' -WebSession $session -Headers $headers
+                    $bodyArguments = @{}
+                    if ($verb -ne 'Delete') { $bodyArguments.Body = '{"fixture":true}' }
+                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
                 }
                 catch { $failure = $_ }
 
@@ -200,6 +204,10 @@ Describe 'Confirmed Defender portal mutation transport' {
                     $detail.error.message | Should -Be 'synthetic conflict'
                     $response | Should -BeNullOrEmpty
                 }
+                elseif ($status -eq 503) {
+                    [int]$failure.Exception.Response.StatusCode | Should -Be 503
+                    $response | Should -BeNullOrEmpty
+                }
                 else {
                     $failure.Exception.Message | Should -Match "HTTP $status.*unconfirmed"
                     $response | Should -BeNullOrEmpty
@@ -209,7 +217,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $readMethods = if ($originalRetries -gt 0) { 'GET,GET,GET' } else { 'GET,GET' }
                 $requests.Path -join ',' | Should -Be "/write,$readPaths"
                 $requests.Method -join ',' | Should -Be "$($verb.ToUpperInvariant()),$readMethods"
-                $requests[0].Body | Should -Be '{"fixture":true}'
+                $requests[0].Body | Should -Be ([string]$bodyArguments.Body)
                 foreach ($request in $requests) {
                     $request.Cookie | Should -Be 'qualification=synthetic-cookie'
                     $request.Marker | Should -Be 'synthetic-header'

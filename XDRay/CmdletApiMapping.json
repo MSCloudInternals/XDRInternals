@@ -3220,6 +3220,10 @@
     }
   },
   {
+    "Cmdlet": "Remove-XdrEndpointConfigurationIsolationAllowRule",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/customizationApi/{id}"
+  },
+  {
     "Cmdlet": "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/delete_file"
   },

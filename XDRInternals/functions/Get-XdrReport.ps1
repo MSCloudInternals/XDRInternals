@@ -32,6 +32,7 @@
         one or more hyphenated, nonzero rule GUIDs as a comma-separated string.
         Spaces around each GUID are trimmed.
         Omit asrRuleIds to retrieve the unfiltered configuration report.
+        A syntactically valid but unknown rule GUID can cause Defender to return the full report.
 
     .PARAMETER Body
         Supplies a report body matching the cataloged read shape and fixed discriminators.

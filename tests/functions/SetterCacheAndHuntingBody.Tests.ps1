@@ -19,7 +19,7 @@
                 throw "Unexpected request to $Uri"
             }
             Mock Invoke-RestMethod {
-                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; Unrelated = 'live' }
+                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; EnableHVAOnboardingOptions = $true; Unrelated = 'live' }
             } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/GetAdvancedFeaturesSetting' }
             Mock Invoke-RestMethod {
                 [pscustomobject]@{ AutomatedIrLiveResponse = $false; LiveResponseForServers = $false; Unrelated = 'live' }
@@ -59,6 +59,70 @@
             }
             (Get-XdrCache -CacheKey $advancedKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
             (Get-XdrEndpointConfigurationLiveResponse).Unrelated | Should -Be 'cached'
+        }
+
+        It 'changes the supplied restricted onboarding Boolean while preserving other settings' {
+            Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$false -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.EnableHVAOnboardingOptions -is [bool] -and
+                    -not $payload.EnableHVAOnboardingOptions -and $payload.MagellanOptOut -and $payload.Unrelated -eq 'live'
+            }
+            (Get-XdrCache -CacheKey $advancedKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+        }
+
+        It 'updates only the fields bound on each heterogeneous pipeline record' {
+            $records = @(
+                [pscustomobject]@{ AllowRestrictedSecurityOperationsDuringOnboarding = $false }
+                [pscustomobject]@{ ShowUserDetails = $true }
+                [pscustomobject]@{ PreviewFeatures = $true }
+            )
+            $records | Set-XdrEndpointAdvancedFeatures -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 3
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and -not ($Body | ConvertFrom-Json).EnableHVAOnboardingOptions
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.EnableHVAOnboardingOptions -and $payload.ShowUserAadProfile
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/SavePreviewExperienceSetting?*' -and ($Body | ConvertFrom-Json).IsOptIn
+            }
+        }
+
+        It 'preserves explicitly supplied settings for each pipeline record' {
+            @(
+                [pscustomobject]@{ ShowUserDetails = $true }
+                [pscustomobject]@{ DeviceDiscovery = $false }
+            ) | Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$false -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 2 -ParameterFilter {
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and -not ($Body | ConvertFrom-Json).EnableHVAOnboardingOptions
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.ShowUserAadProfile
+            }
+        }
+
+        It 'keeps existing positional settings and appends restricted onboarding' {
+            $syntax = (Get-Command Set-XdrEndpointAdvancedFeatures).ParameterSets[0].Parameters
+            ($syntax | Where-Object Name -EQ 'LowFidelityEnrichmentEnabled').Position | Should -Be 20
+            ($syntax | Where-Object Name -EQ 'LiveResponseUnsignedScriptExecution').Position | Should -Be 30
+            ($syntax | Where-Object Name -EQ 'AllowRestrictedSecurityOperationsDuringOnboarding').Position | Should -Be 31
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'sends no write when the tenant omits the restricted onboarding setting' {
+            Mock Invoke-RestMethod { [pscustomobject]@{ MagellanOptOut = $true } } -ParameterFilter { $Method -eq 'Get' }
+            {
+                Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$true -Confirm:$false
+            } | Should -Throw '*did not return a configurable restricted onboarding setting*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+            (Get-XdrEndpointConfigurationAdvancedFeatures).Unrelated | Should -Be 'cached'
         }
 
         It 'uses a fresh Live Response payload and invalidates its cache after success' {

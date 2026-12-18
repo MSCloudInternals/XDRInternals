@@ -45,6 +45,21 @@
         }
     }
 
+    It 'rejects a <Reason> create readback without returning a verified rule' -ForEach @(
+        @{ Reason = 'non-scalar note'; Field = 'Notes'; Replacement = @('fixture notes') }
+        @{ Reason = 'altered note'; Field = 'Notes'; Replacement = "fixture notes$([char]0)" }
+        @{ Reason = 'altered name'; Field = 'Name'; Replacement = "fix$([char]0xAD)ture" }
+        @{ Reason = 'disabled rule'; Field = 'IsDisabled'; Replacement = $true }
+        @{ Reason = 'non-Boolean status'; Field = 'IsDisabled'; Replacement = 'false' }
+    ) {
+        $rule[$Field] = $Replacement
+        $replies.Enqueue(@{ ExclusionType = 'IP'; Exclusions = @() })
+        $replies.Enqueue(@{ ExclusionType = 'IP'; Exclusions = @($rule) })
+        { New-XdrConfigurationAttackDisruptionIpExclusion -Name fixture -Notes 'fixture notes' -Address $addresses -Confirm:$false } |
+            Should -Throw '*did not verify a unique newly created IP exclusion*'
+        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'sends the exact verified ID as a singleton JSON array and confirms deletion' {
         $replies.Enqueue(@{ ExclusionType = 'IP'; Exclusions = @($rule) })
         $replies.Enqueue(@{ ExclusionType = 'IP'; Exclusions = @() })

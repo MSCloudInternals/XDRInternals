@@ -68,8 +68,11 @@
         foreach ($ruleId in $after.get_Keys()) {
             if ($before.ContainsKey($ruleId)) { continue }
             $candidate = $after[$ruleId]
-            if ($candidate['Name'] -isnot [string] -or $candidate['Name'] -cne $Rule.name -or
-                ($Rule.ContainsKey('notes') -and $candidate['Notes'] -cne $Rule.notes)) { continue }
+            if ($candidate['Name'] -isnot [string] -or
+                -not [string]::Equals($candidate['Name'], $Rule.name, [StringComparison]::Ordinal) -or
+                $candidate['IsDisabled'] -isnot [bool] -or $candidate['IsDisabled']) { continue }
+            if ($Rule.ContainsKey('notes') -and ($candidate['Notes'] -isnot [string] -or
+                -not [string]::Equals($candidate['Notes'], $Rule.notes, [StringComparison]::Ordinal))) { continue }
             if ($candidate['Identifiers'] -isnot [array] -or $candidate['Identifiers'].Length -ne $expected.Length) { continue }
             $candidateAddresses = @(
                 foreach ($identifier in $candidate['Identifiers']) {

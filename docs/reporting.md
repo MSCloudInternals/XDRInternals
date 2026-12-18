@@ -21,6 +21,15 @@ The module preserves report envelopes and top-level array cardinality, including
 
 ASR detection responses can include an unsupported relative continuation marker. The first-page exception accepts an unencoded relative marker with no dot segments or surrounding whitespace. On a fully shaped, counted first page that fills the requested page size, the default read clears the marker, reports that more rows exist, and leaves the page uncached. `-All` refuses that marker before a subsequent request. For a complete bounded result, narrow the date range or choose a supported page size large enough for the count, then verify the returned row count.
 
+ASR rule configuration reads all visible rule states by default. Use `Parameters` to select rules by GUID. Supply multiple GUIDs as a single comma-separated string. The command trims spaces around each GUID.
+
+```powershell
+Get-XdrReport -Name 'AttackSurfaceReductionConfiguration.configurationstates'
+Get-XdrReport -Name 'AttackSurfaceReductionConfiguration.configurationstates' -Parameters @{
+    asrRuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2'
+}
+```
+
 ## Historical and current evidence
 
 The original [PR #143](https://github.com/MSCloudInternals/XDRInternals/pull/143) contains 183 catalog operations across 18 families and 128 method/path pairs. These operations include data reads, schemas, report definitions, availability checks, and query helpers. The historical sweep had 180 successful and six unavailable cases across 183 catalog operations and three dedicated Device Control modes. The unavailable cases were the four Identity files whose availability checks returned `NoResults` and two Web Threat drilldowns without an eligible domain result.

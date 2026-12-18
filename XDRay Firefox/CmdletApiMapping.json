@@ -2750,7 +2750,9 @@
     "Method": "Get",
     "QueryMatch": {},
     "BodyMatch": {},
-    "ReportQueryKeys": [],
+    "ReportQueryKeys": [
+      "asrRuleIds"
+    ],
     "ReportBinary": false
   },
   {

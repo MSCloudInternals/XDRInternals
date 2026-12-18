@@ -2,6 +2,9 @@
     <#
     .SYNOPSIS
         Rejects attack disruption exclusion responses that report a failure or partial results.
+    .DESCRIPTION
+        Checks response metadata for errors, continuation markers, and inconsistent
+        counts before the caller returns or caches the payload.
     .PARAMETER Payload
         The native response object or parsed dictionary.
     .PARAMETER SettingName

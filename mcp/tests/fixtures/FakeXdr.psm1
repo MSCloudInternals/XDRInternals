@@ -246,4 +246,8 @@ function Get-XdrCloudAppsPolicy {
     [pscustomobject]@{ _id = 'policy-1'; name = 'Cloud policy'; severity = 2; Credential = 'secret-cookie-should-not-leak' }
 }
 
+if ($env:XDR_MCP_TEST_LOOKUP_TAP) {
+    . (Join-Path $PSScriptRoot 'LookupRequests.ps1')
+}
+
 Export-ModuleMember -Function Connect-XdrByBrowser, Connect-XdrBySoftwarePasskey, Get-XdrIncident, Get-XdrIncidentAssociatedAlert, Get-XdrAlert, Get-XdrEndpointDevice, Get-XdrIdentityIdentity, Get-XdrIdentityUser, Get-XdrActionsCenterPending, Get-XdrActionsCenterHistory, Get-XdrCloudAppsPolicy, Clear-XdrCache, Invoke-XdrRestMethod

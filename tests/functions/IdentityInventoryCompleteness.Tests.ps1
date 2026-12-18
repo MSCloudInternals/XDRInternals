@@ -216,8 +216,8 @@
         $rows = ConvertFrom-Json -NoEnumerate -InputObject @'
 [
     {"displayName":"First","ids":{"aad":"fixture","sid":null}},
-    {"displayName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
-    {"displayName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
+    {"displayName":"Shared","type":"User","representableName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
+    {"displayName":"Shared","type":"User","representableName":"Shared","ids":{"aad":null,"ad":null,"sid":null,"cloudSid":null,"complexId":null,"armIds":[],"accountName":"same","upn":"same"}},
     {"displayName":"Last","ids":{"aad":"other","sid":null}}
 ]
 '@
@@ -229,6 +229,28 @@
         $published.displayName | Should -Be @('First', 'Shared', 'Shared', 'Last')
         $cached.displayName | Should -Be $published.displayName
         $script:requests.Skip | Should -Be @(0, 2, 4)
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
+    }
+
+    It 'rejects malformed aliasless rows and preserves the previous complete cache' -ForEach @(
+        @{ InvalidRow = '{}' }
+        @{ InvalidRow = '{"error":"failed"}' }
+        @{ InvalidRow = '{"type":"User","representableName":["fixture"]}' }
+        @{ InvalidRow = '{"type":" ","representableName":"fixture"}' }
+    ) {
+        $script:total = 2
+        $first = [pscustomobject]@{ ids = @{ aad = 'first' } }
+        $second = [pscustomobject]@{ ids = @{ aad = 'second' } }
+        $script:pages = @{ 0 = @($first); 1 = @($second); 2 = @() }
+        @(Get-XdrIdentityIdentity -All -ErrorAction Stop).ids.aad | Should -Be @('first', 'second')
+
+        $script:pages[1] = @(ConvertFrom-Json -InputObject $InvalidRow)
+        $published = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrIdentityIdentity -All -Force -ErrorAction Stop | ForEach-Object { $published.Add($_) } } |
+            Should -Throw -ExpectedMessage '*Invalid identity page member without a stable identifier*'
+
+        $published.Count | Should -Be 0
+        @(Get-XdrIdentityIdentity -All -ErrorAction Stop).ids.aad | Should -Be @('first', 'second')
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
     }
 

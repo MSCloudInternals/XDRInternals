@@ -303,6 +303,11 @@
                         }
                         # Some inventory rows have none of these aliases. Keep those rows
                         # in service order and check for overlaps only on known aliases.
+                        if ($aliasKeys.Count -eq 0 -and
+                            ($identity.type -isnot [string] -or [string]::IsNullOrWhiteSpace($identity.type) -or
+                                $identity.representableName -isnot [string] -or [string]::IsNullOrWhiteSpace($identity.representableName))) {
+                            throw "Invalid identity page member without a stable identifier at offset $currentSkip."
+                        }
                         foreach ($aliasKey in $aliasKeys) {
                             if ($seenAliases.ContainsKey($aliasKey)) {
                                 if ($seenAliases[$aliasKey] -ne $rowIndex) {

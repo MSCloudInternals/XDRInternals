@@ -1,4 +1,4 @@
-. (Join-Path $PSScriptRoot 'Get-XdrAlert.ps1')
+﻿. (Join-Path $PSScriptRoot 'Get-XdrAlert.ps1')
 . (Join-Path $PSScriptRoot 'Get-XdrEndpointDevice.ps1')
 
 function Invoke-RestMethod {

@@ -52,7 +52,15 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
             $result = $global:__xdrIsolationSetterTest.Rule | ConvertTo-Json -Depth 20 | ConvertFrom-Json
             $result.name = $global:__xdrIsolationSetterTest.Body.name
             $result.description = $global:__xdrIsolationSetterTest.Body.description
-            $result.allowRule.remoteIpAddress = @($global:__xdrIsolationSetterTest.Body.allowRule.remoteIpAddress)
+            $result.allowRule = $global:__xdrIsolationSetterTest.Body.allowRule | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $result.allowRule | Add-Member -NotePropertyName localPortRanges -NotePropertyValue $null -Force
+            if ($global:__xdrIsolationSetterTest.Behavior -eq 'switch during PUT') {
+                $script:headers['x-tid'] = $script:headers['tenant-id'] = 'other-tenant'
+            }
+            if ($global:__xdrIsolationSetterTest.Behavior -eq 'omit cleared') {
+                $result.allowRule.PSObject.Properties.Remove('serviceName')
+                $result.allowRule.PSObject.Properties.Remove('remoteIpAddress')
+            }
             $result.lastModificationTime = '2026-01-03T00:00:00Z'
             if ($global:__xdrIsolationSetterTest.Behavior -eq 'duplicate response') {
                 return ,@($result, $result)
@@ -110,7 +118,8 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
             $body.Contains('profileId') | Should -BeFalse
         }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Method -eq 'Put' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/customizationApi/55555555-1111-2222-3333-444444444444'
+            $Method -eq 'Put' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/customizationApi/55555555-1111-2222-3333-444444444444' -and
+                $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
         }
         Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 4 -ParameterFilter {
             $CacheKey -ceq "GetXdrEndpointConfigurationIsolationAllowRule$Platform"
@@ -190,7 +199,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $global:__xdrIsolationSetterTest.Rule.allowRule.remoteIpAddress = $Location
         $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' } |
-            Should -Throw '*outbound rule with one IPv4 host*'
+            Should -Throw
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
     }
 
@@ -249,16 +258,119 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
     }
 
-    It 'rejects a change to a multi-address destination and noncanonical input before PUT' {
-        InModuleScope XDRInternals {
-            $global:__xdrIsolationSetterTest.Rule.allowRule.remoteIpAddress += [pscustomobject]@{ address = '192.0.2.5'; ipVersion = 4; prefix = $null }
-        }
+    It 'replaces inbound mixed hosts and CIDRs on <Platform>' -ForEach @(
+        @{ Platform = 'Windows' }
+        @{ Platform = 'MacOs' }
+    ) {
+        $rule = $global:__xdrIsolationSetterTest.Rule
+        $rule.supportedOs = $Platform
+        $rule.allowRule.direction = 'In'
+        $rule.allowRule.remoteIpAddress = @(
+            [pscustomobject]@{ address = '192.0.2.4'; ipVersion = 4; prefix = 28; extension = 'retained' }
+            [pscustomobject]@{ address = '2001:db8::5'; ipVersion = 6; prefix = $null }
+        )
+        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform)[0]
+        $edit = @{ Direction = 'Outbound'; RemoteIpAddress = @('2001:db8:1::/64, 192.0.2.4/28', '198.51.100.4') }
+        $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @edit -PassThru
+        $result.allowRule.direction | Should -BeExactly 'Out'
+        @($result.allowRule.remoteIpAddress | ForEach-Object { $_.address }) | Should -Be @('2001:db8:1::', '192.0.2.4', '198.51.100.4')
+        @($result.allowRule.remoteIpAddress | ForEach-Object { $_.ipVersion }) | Should -Be @(6, 4, 4)
+        $result.allowRule.remoteIpAddress[0].prefix | Should -Be 64
+        $result.allowRule.remoteIpAddress[1].extension | Should -BeExactly 'retained'
+        $snapshot.allowRule.direction | Should -BeExactly 'In'
+    }
+
+    It 'rejects a replacement that would discard opaque per-address data' {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '2001:db8::1' } |
+            Should -Throw '*discard an unsupported field*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'replaces an inbound IPv6 CIDR using the original single-address parameter syntax' {
+        $rule = $global:__xdrIsolationSetterTest.Rule
+        $rule.allowRule.direction = 'In'
+        $rule.allowRule.remoteIpAddress = @([pscustomobject]@{ address = '2001:db8::'; ipVersion = 6; prefix = 64 })
         $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
-        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' } |
-            Should -Throw '*outbound rule with one IPv4 host*'
-        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10/32' } |
-            Should -Throw
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
+        $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' -PassThru
+        $result.allowRule.direction | Should -BeExactly 'In'
+        $result.allowRule.remoteIpAddress.Count | Should -Be 1
+        $result.allowRule.remoteIpAddress[0].address | Should -BeExactly '198.51.100.10'
+    }
+
+    It 'switches Windows service to package only when the existing service is explicitly cleared' {
+        $rule = $global:__xdrIsolationSetterTest.Rule
+        $rule.allowRule.serviceName = 'FixtureService'
+        $rule.allowRule.remoteIpAddress[0].PSObject.Properties.Remove('extension')
+        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -PackageFamilyName 'Fixture_8wekyb3d8bbwe' } |
+            Should -Throw '*Clear the existing matcher explicitly*'
+        $global:__xdrIsolationSetterTest.Behavior = 'omit cleared'
+        $edit = @{
+            ServiceName = ''; PackageFamilyName = 'Fixture_8wekyb3d8bbwe'; ProcessPath = '%WINDIR%\Fixture.exe'
+            RemoteIpAddress = @(); Direction = 'Inbound'
+        }
+        $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @edit -PassThru
+        $result.allowRule.direction | Should -BeExactly 'In'
+        $result.allowRule.packageFamilyName | Should -BeExactly 'Fixture_8wekyb3d8bbwe'
+        $result.allowRule.applicationPath | Should -BeExactly '%WINDIR%\Fixture.exe'
+        $body = $global:__xdrIsolationSetterTest.Body
+        $body.allowRule.Contains('serviceName') | Should -BeTrue
+        $body.allowRule.serviceName | Should -BeNullOrEmpty
+        $body.allowRule.remoteIpAddress.GetType().IsArray | Should -BeTrue
+        $body.allowRule.remoteIpAddress.Count | Should -Be 0
+    }
+
+    It 'switches package to service and clears the process while preserving remote settings' {
+        $rule = $global:__xdrIsolationSetterTest.Rule
+        $rule.allowRule.packageFamilyName = 'Fixture_8wekyb3d8bbwe'
+        $rule.allowRule.applicationPath = 'C:\Fixture.exe'
+        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $edit = @{ ServiceName = 'FixtureService'; PackageFamilyName = ''; ProcessPath = '' }
+        $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @edit -PassThru
+        $result.allowRule.serviceName | Should -BeExactly 'FixtureService'
+        $result.allowRule.packageFamilyName | Should -BeNullOrEmpty
+        $result.allowRule.applicationPath | Should -BeNullOrEmpty
+        $result.allowRule.remoteIpAddress[0].extension | Should -BeExactly 'preserve this nested field'
+    }
+
+    It 'rejects a noncanonical snapshot ID before connecting' {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.id = " $($snapshot.id) "
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
+            Should -Throw '*complete Windows or MacOs*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects invalid edits on <Platform> before the connection is used' -ForEach @(
+        @{ Platform = 'Windows'; Edit = @{ RemoteIpAddress = @() }; Failure = '*at least one*' }
+        @{ Platform = 'MacOs'; Edit = @{ RemoteIpAddress = @() }; Failure = '*required for macOS*' }
+        @{ Platform = 'MacOs'; Edit = @{ ProcessPath = 'C:\Fixture.exe' }; Failure = '*require Windows*' }
+        @{ Platform = 'Windows'; Edit = @{ ProcessPath = 'Fixture.exe' }; Failure = '*absolute Windows*' }
+        @{ Platform = 'Windows'; Edit = @{ ServiceName = 'Fixture Service' }; Failure = '*short name*' }
+        @{ Platform = 'Windows'; Edit = @{ PackageFamilyName = 'Fixture' }; Failure = '*package family format*' }
+        @{ Platform = 'Windows'; Edit = @{ RemoteIpAddress = '192.0.2.1/0' }; Failure = '*zero prefix*' }
+        @{ Platform = 'Windows'; Edit = @{ RemoteIpAddress = '[2001:db8::1]:443' }; Failure = '*bare IPv4 or IPv6*' }
+    ) {
+        $snapshot = $global:__xdrIsolationSetterTest.Rule
+        $snapshot.supportedOs = $Platform
+        $snapshot.allowRule.remoteIpAddress[0].PSObject.Properties.Remove('extension')
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @Edit } | Should -Throw $Failure
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'invalidates the original tenant without reading again after a switch during PUT' {
+        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $global:__xdrIsolationSetterTest.Behavior = 'switch during PUT'
+        { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' -PassThru } |
+            Should -Throw '*update could not be verified*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Method -eq 'Get' }
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $TenantId -ceq 'tenant-fixture'
+        }
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter {
+            $TenantId -cne 'tenant-fixture'
+        }
     }
 
     It 'invalidates only the attempted platform on <Behavior> and never retries PUT' -ForEach @(
@@ -278,6 +390,60 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         }
         Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter {
             $CacheKey -ceq 'GetXdrEndpointConfigurationIsolationAllowRuleMacOs'
+        }
+    }
+}
+
+Describe 'Isolation rule PUT transport' -Tag 'Functions', 'Endpoint' {
+    It 'sends one PUT on a real loopback HTTP <Status> and restores session limits' -ForEach @(
+        @{ Status = 307 }
+        @{ Status = 503 }
+    ) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $job = $null
+        try {
+            $job = Start-ThreadJob -ArgumentList $listener, $Status -ScriptBlock {
+                param($server, $code)
+
+                # Respond to any mistaken follow-up as well, so the probe stays bounded.
+                $requests = [System.Collections.Generic.List[string]]::new()
+                do {
+                    $client = $server.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+                    try {
+                        $client.ReceiveTimeout = 4000
+                        $stream = $client.GetStream()
+                        $reader = [IO.StreamReader]::new($stream)
+                        $requests.Add($reader.ReadLine())
+                        do { $line = $reader.ReadLine() } while ($line)
+                        $packet = [Text.Encoding]::ASCII.GetBytes(
+                            "HTTP/1.1 $code Synthetic fault`r`nLocation: /unexpected`r`nRetry-After: 0`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                        )
+                        $stream.Write($packet, 0, $packet.Length)
+                    } finally {
+                        $client.Dispose()
+                    }
+                    $socket = $server.Server
+                } while ($socket.Poll(500000, [Net.Sockets.SelectMode]::SelectRead) -and $requests.Count -lt 8)
+                $requests
+            }
+
+            $uri = 'http://127.0.0.1:' + $listener.LocalEndpoint.Port + '/fixture'
+            InModuleScope XDRInternals -Parameters @{ Uri = $uri; Status = $Status } {
+                $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $session.MaximumRedirection = 3
+                $session.MaximumRetryCount = 2
+                $session.RetryIntervalInSeconds = 1
+                {
+                    Invoke-XdrPortalWriteRequest -Uri $Uri -Method Put -Body '{}' -WebSession $session -TimeoutSeconds 4
+                } | Should -Throw "*$Status*"
+                $session.MaximumRedirection | Should -Be 3
+                $session.MaximumRetryCount | Should -Be 2
+            }
+            @(Receive-Job -Job $job -Wait -ErrorAction Stop) | Should -Be @('PUT /fixture HTTP/1.1')
+        } finally {
+            $listener.Stop()
+            if ($null -ne $job) { Remove-Job -Job $job -Force }
         }
     }
 }

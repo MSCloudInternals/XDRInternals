@@ -113,15 +113,7 @@
             if ($platform -eq 'MacOs') { throw 'RemoteIpAddress is required for macOS.' }
             throw 'Specify at least one of RemoteIpAddress, ProcessPath, ServiceName, or PackageFamilyName.'
         }
-        if ($ProcessPath -and $ProcessPath -notmatch '\A(?:[a-z]:\\|%(?:windir|systemroot|programfiles(?:\(x86\))?|programdata)%)[^<>:"/|?*\p{Cc}]+\.exe\z') {
-            throw 'ProcessPath must be an absolute Windows executable path with a drive or supported environment variable and no wildcards.'
-        }
-        if ($ServiceName -match '[*\s\p{Cc}]') {
-            throw 'ServiceName must be a Windows service short name without whitespace or an asterisk.'
-        }
-        if ($PackageFamilyName -and $PackageFamilyName -cnotmatch '\A[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}\z') {
-            throw 'PackageFamilyName must have the Defender package family format, for example MSTeams_8wekyb3d8bbwe.'
-        }
+        Assert-XdrIsolationAllowRuleMatcher -ProcessPath $ProcessPath -ServiceName $ServiceName -PackageFamilyName $PackageFamilyName
 
         $allowSettings = @{
             direction = if ($Direction -eq 'Inbound') { 'In' } else { 'Out' }
@@ -130,41 +122,8 @@
         }
         $matchSummary = @()
         if ($PSBoundParameters.ContainsKey('RemoteIpAddress')) {
-            $addresses = @($RemoteIpAddress -split ',')
-            if ($addresses.Count -gt 20) {
-                throw 'RemoteIpAddress accepts at most 20 addresses or CIDR ranges.'
-            }
-            $allowSettings.remoteIpAddress = @(
-                foreach ($entry in $addresses) {
-                    $addressText, $prefixText = $entry.Trim() -split '/', 2
-                    $addressText = $addressText.Trim()
-                    $address = $null
-                    # IPAddress.TryParse also accepts bracketed IPv6 endpoints, even with ports.
-                    if ($addressText -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or -not [System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
-                        throw "Invalid RemoteIpAddress '$entry'. Specify a bare IPv4 or IPv6 address."
-                    }
-                    $ipv4 = $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
-                    if ($ipv4 -and -not [string]::Equals($address.ToString(), $addressText, [StringComparison]::Ordinal)) {
-                        throw "Invalid RemoteIpAddress '$entry'. Use canonical dotted-decimal IPv4 notation."
-                    }
-                    $prefix = $null
-                    if ($null -ne $prefixText) {
-                        $prefixText = $prefixText.Trim()
-                        $maxPrefix = if ($ipv4) { 32 } else { 128 }
-                        $number = 0
-                        if ($prefixText -cnotmatch '\A[1-9][0-9]*\z' -or -not [int]::TryParse($prefixText, [ref]$number) -or $number -gt $maxPrefix) {
-                            throw "Invalid RemoteIpAddress '$entry'. Use a prefix between 1 and $maxPrefix. Defender's form serializes a zero prefix as a host."
-                        }
-                        $prefix = $number
-                    }
-                    @{
-                        address = $addressText
-                        ipVersion = if ($ipv4) { 4 } else { 6 }
-                        prefix = $prefix
-                    }
-                }
-            )
-            $matchSummary += "RemoteIpAddress '$($addresses -join ', ')'"
+            $allowSettings.remoteIpAddress = @(ConvertTo-XdrIsolationAllowRuleAddress -RemoteIpAddress $RemoteIpAddress)
+            $matchSummary += "RemoteIpAddress '$($RemoteIpAddress -join ', ')'"
         }
         foreach ($matcher in @(
             @{ Parameter = 'ProcessPath'; Field = 'applicationPath' }

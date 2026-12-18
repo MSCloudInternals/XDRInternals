@@ -5,9 +5,9 @@
 
     .DESCRIPTION
         Updates one Windows or macOS rule from a snapshot returned by
-        Get-XdrEndpointConfigurationIsolationAllowRule. The command edits only
-        the name, description, or one outbound IPv4 destination. Obtain the snapshot
-        in the same tenant and refresh it if the rule has changed.
+        Get-XdrEndpointConfigurationIsolationAllowRule. Specify the properties to
+        change. Obtain the snapshot in the same tenant and refresh it if the rule
+        has changed.
 
         The command checks the current rule before sending the update and verifies
         the result with a fresh read. The portal operation has no verified atomic
@@ -25,10 +25,23 @@
         The new, nonblank description.
 
     .PARAMETER RemoteIpAddress
-        The new single IPv4 host address. The current rule must be outbound and
-        already contain exactly one IPv4 host address without a network prefix.
-        The command leaves the direction, process and service matchers, ports, and
-        other settings intact. Specify at least one editable property.
+        Replaces the ordered list with up to 20 IPv4 or IPv6 hosts or CIDRs.
+        Accepts an array or comma-separated string. Use @() to clear the list on
+        Windows when another matcher remains. macOS requires a remote address.
+
+    .PARAMETER Direction
+        Inbound or Outbound.
+
+    .PARAMETER ProcessPath
+        The Windows executable path. Use an empty string to clear it.
+
+    .PARAMETER ServiceName
+        The Windows service short name. Use an empty string to clear it.
+        Clear PackageFamilyName explicitly when switching to a service.
+
+    .PARAMETER PackageFamilyName
+        The Windows package family name. Use an empty string to clear it.
+        Clear ServiceName explicitly when switching to a package.
 
     .PARAMETER PassThru
         Returns the verified rule after the update, or the current rule if no change
@@ -56,21 +69,30 @@
         [psobject]$InputObject,
 
         [Parameter()]
+        [ValidateLength(1, 256)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
         [string]$Name,
 
         [Parameter()]
+        [ValidateLength(1, 256)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
         [string]$Description,
 
         [Parameter()]
-        [ValidateScript({
-            $address = $null
-            [System.Net.IPAddress]::TryParse($_, [ref]$address) -and
-            $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and
-            $address.ToString() -ceq $_
-        })]
-        [string]$RemoteIpAddress,
+        [AllowEmptyCollection()]
+        [string[]]$RemoteIpAddress,
+
+        [ValidateSet('Inbound', 'Outbound')]
+        [string]$Direction,
+
+        [ValidateLength(0, 260)]
+        [string]$ProcessPath,
+
+        [ValidateLength(0, 256)]
+        [string]$ServiceName,
+
+        [ValidateLength(0, 256)]
+        [string]$PackageFamilyName,
 
         [Parameter()]
         [switch]$PassThru
@@ -108,10 +130,38 @@
 
         $setName = $PSBoundParameters.ContainsKey('Name')
         $setDescription = $PSBoundParameters.ContainsKey('Description')
-        $setAddress = $PSBoundParameters.ContainsKey('RemoteIpAddress')
-        if (-not ($setName -or $setDescription -or $setAddress)) {
-            throw 'Specify Name, Description, or RemoteIpAddress.'
+        $matcherFields = [ordered]@{
+            ProcessPath = 'applicationPath'
+            ServiceName = 'serviceName'
+            PackageFamilyName = 'packageFamilyName'
         }
+        $changes = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+        foreach ($parameter in $matcherFields.Keys) {
+            if ($PSBoundParameters.ContainsKey($parameter)) {
+                $value = $PSBoundParameters[$parameter]
+                $changes[$matcherFields[$parameter]] = if ($value.Length -gt 0) { $value } else { $null }
+            }
+        }
+        Assert-XdrIsolationAllowRuleMatcher -ProcessPath $ProcessPath -ServiceName $ServiceName -PackageFamilyName $PackageFamilyName
+        $windowsEdit = $changes.Count -gt 0
+        $setAddress = $PSBoundParameters.ContainsKey('RemoteIpAddress')
+        if ($setAddress) {
+            if ($null -eq $RemoteIpAddress) {
+                throw 'Specify an address list, or use an empty array to clear it.'
+            }
+            $changes['remoteIpAddress'] = @()
+            if ($RemoteIpAddress.Length -gt 0) {
+                $changes['remoteIpAddress'] = @(ConvertTo-XdrIsolationAllowRuleAddress -RemoteIpAddress $RemoteIpAddress)
+            }
+        }
+        if ($PSBoundParameters.ContainsKey('Direction')) {
+            $changes['direction'] = if ($Direction -eq 'Inbound') { 'In' } else { 'Out' }
+        }
+        if (-not ($setName -or $setDescription -or $changes.Count)) {
+            throw 'Specify at least one editable isolation rule property.'
+        }
+        $guidPattern = '\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\z'
+        $connection = $null
         $writeFields = @(
             'allowRule', 'createTime', 'createdBy', 'customizationType', 'description',
             'id', 'lastModificationTime', 'modifiedBy', 'name', 'supportedOs'
@@ -144,7 +194,7 @@
             $allowNames.UnionWith([string[]]$Rule.allowRule.PSObject.Properties.Name)
             return (
                 $names.SetEquals([string[]]$snapshotFields) -and
-                $Rule.id -is [string] -and [guid]::TryParseExact($Rule.id, 'D', [ref]$id) -and $id -ne [guid]::Empty -and
+                $Rule.id -is [string] -and $Rule.id -cmatch $guidPattern -and [guid]::TryParseExact($Rule.id, 'D', [ref]$id) -and $id -ne [guid]::Empty -and
                 (Test-IsolationRuleStringEqual $Rule.customizationType 'IsolationAllowRules') -and
                 ((Test-IsolationRuleStringEqual $Rule.supportedOs 'Windows') -or (Test-IsolationRuleStringEqual $Rule.supportedOs 'MacOs')) -and
                 $Rule.name -is [string] -and -not [string]::IsNullOrWhiteSpace($Rule.name) -and
@@ -161,30 +211,80 @@
             )
         }
 
-        function Test-IsolationRuleSingleIPv4Host {
-            param ($Rule)
+        function Get-ExactIsolationRule {
+            param ([string]$Id)
 
-            $properties = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            $properties.UnionWith([string[]]$Rule.PSObject.Properties.Name)
-            if (-not ($properties.Contains('direction') -and $properties.Contains('remoteIpAddress')) -or
-                -not (Test-IsolationRuleStringEqual $Rule.direction 'Out') -or
-                $Rule.remoteIpAddress -isnot [array] -or $Rule.remoteIpAddress.Length -ne 1 -or
-                $Rule.remoteIpAddress[0] -isnot [pscustomobject]) {
-                return $false
+            Assert-XdrPortalConnection -Connection $connection
+            $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $platform -Force -ErrorAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            $matching = @(foreach ($row in $rules) {
+                $candidateId = [guid]::Empty
+                if ($row.id -is [string] -and [guid]::TryParse($row.id, [ref]$candidateId) -and $candidateId -eq [guid]$Id) {
+                    $row
+                }
+            })
+            if ($matching.Count -ne 1 -or -not (Test-IsolationRuleSnapshot $matching[0]) -or
+                -not (Test-IsolationRuleStringEqual $matching[0].id $Id)) {
+                throw 'The isolation rule ID did not identify exactly one canonical item on the selected platform.'
+            }
+            $matching[0]
+        }
+
+        function ConvertTo-IsolationRuleJson {
+            param ($Value)
+
+            ConvertTo-Json -InputObject (ConvertTo-ComparableIsolationRuleValue $Value) -Depth 100 -Compress -WarningAction Stop
+        }
+
+        function Merge-IsolationRuleAddressList {
+            param ($Existing, [array]$Replacement)
+
+            if ($null -ne $Existing -and $Existing -isnot [array]) {
+                throw 'The existing remote address list has an unsupported shape.'
+            }
+            $remaining = [System.Collections.Generic.List[object]]::new()
+            foreach ($entry in $Existing) {
+                $names = @($entry.PSObject.Properties.Name)
+                if ($entry -isnot [pscustomobject] -or 'address' -cnotin $names -or 'ipVersion' -cnotin $names -or 'prefix' -cnotin $names -or
+                    $entry.address -isnot [string] -or ($entry.ipVersion -isnot [int] -and $entry.ipVersion -isnot [long]) -or
+                    ($null -ne $entry.prefix -and $entry.prefix -isnot [int] -and $entry.prefix -isnot [long])) {
+                    throw 'The existing remote address entry has an unsupported shape.'
+                }
+                $literal = $entry.address
+                if ($null -ne $entry.prefix) { $literal += "/$($entry.prefix)" }
+                $parsed = ConvertTo-XdrIsolationAllowRuleAddress -RemoteIpAddress $literal
+                if ($parsed -isnot [hashtable] -or $parsed.ipVersion -ne $entry.ipVersion -or
+                    -not (Test-IsolationRuleStringEqual $parsed.address $entry.address)) {
+                    throw 'The existing remote address entry has an unsupported shape.'
+                }
+                $remaining.Add($entry)
             }
 
-            $destination = $Rule.remoteIpAddress[0]
-            $properties.Clear()
-            $properties.UnionWith([string[]]$destination.PSObject.Properties.Name)
-            $address = $null
-            return (
-                $properties.Contains('address') -and $properties.Contains('ipVersion') -and $properties.Contains('prefix') -and
-                $null -eq $destination.prefix -and ($destination.ipVersion -is [int] -or $destination.ipVersion -is [long]) -and
-                $destination.ipVersion -eq 4 -and $destination.address -is [string] -and
-                [System.Net.IPAddress]::TryParse($destination.address, [ref]$address) -and
-                $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and
-                [string]::Equals($address.ToString(), $destination.address, [StringComparison]::Ordinal)
-            )
+            # The original single-host edit carried opaque entry fields along with the replacement.
+            $legacyHostEdit = $Existing.Count -eq 1 -and $Replacement.Count -eq 1 -and
+                $Existing[0].ipVersion -eq 4 -and $Replacement[0].ipVersion -eq 4 -and
+                $null -eq $Existing[0].prefix -and $null -eq $Replacement[0].prefix
+            foreach ($address in $Replacement) {
+                $retained = $null
+                foreach ($entry in $remaining) {
+                    if ($legacyHostEdit -or ((Test-IsolationRuleStringEqual $entry.address $address.address) -and
+                        $entry.ipVersion -eq $address.ipVersion -and $entry.prefix -eq $address.prefix)) {
+                        $retained = $entry
+                        break
+                    }
+                }
+                if ($null -ne $retained) {
+                    $null = $remaining.Remove($retained)
+                    $address = ConvertTo-ComparableIsolationRuleValue $retained
+                    if ($legacyHostEdit) { $address['address'] = $Replacement[0].address }
+                }
+                $address
+            }
+            foreach ($entry in $remaining) {
+                if (@($entry.PSObject.Properties.Name).Count -gt 3) {
+                    throw 'Replacing the remote address list would discard an unsupported field on an existing entry.'
+                }
+            }
         }
     }
 
@@ -194,29 +294,68 @@
         }
 
         $platform = $InputObject.supportedOs
-        if ($PSCmdlet.ShouldProcess("$platform isolation allow rule $($InputObject.id)", 'Update rule')) {
-            $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $platform -Force -ErrorAction Stop
-            $matchingRules = @($rules | Where-Object { Test-IsolationRuleStringEqual $_.id $InputObject.id })
-            if ($matchingRules.Count -ne 1) {
-                throw 'The isolation rule ID did not identify exactly one item on the selected platform.'
+        if ($platform -eq 'MacOs' -and $windowsEdit) {
+            throw 'ProcessPath, ServiceName, and PackageFamilyName require Windows.'
+        }
+        $snapshot = ConvertTo-IsolationRuleJson $InputObject
+        $ruleId = $InputObject.id
+        $expectedAllowRule = ConvertTo-ComparableIsolationRuleValue $InputObject.allowRule
+        foreach ($field in $changes.psbase.Keys) {
+            foreach ($existingField in $expectedAllowRule.psbase.Keys) {
+                if ($existingField -ine $field) { continue }
+                if (-not (Test-IsolationRuleStringEqual $existingField $field)) {
+                    throw "The existing matcher has an unsupported spelling for $field."
+                }
             }
+            $value = $changes[$field]
+            if ($field -eq 'remoteIpAddress') {
+                $value = @(Merge-IsolationRuleAddressList -Existing $InputObject.allowRule.remoteIpAddress -Replacement $value)
+            }
+            if ($null -eq $expectedAllowRule[$field] -and
+                ($null -eq $value -or ($field -eq 'remoteIpAddress' -and $value.Count -eq 0))) {
+                continue
+            }
+            $expectedAllowRule[$field] = $value
+        }
+        if ($windowsEdit -or $setAddress) {
+            $remoteAddresses = $expectedAllowRule['remoteIpAddress']
+            if ($null -ne $remoteAddresses -and $remoteAddresses -isnot [array]) {
+                throw 'The existing remote address list has an unsupported shape.'
+            }
+            if ($platform -eq 'MacOs' -and $remoteAddresses.Count -eq 0) {
+                throw 'RemoteIpAddress is required for macOS.'
+            }
+            $activeTextMatchers = @(
+                foreach ($field in $matcherFields.Values) {
+                    $value = $expectedAllowRule[$field]
+                    if ($null -ne $value -and $value -isnot [string]) {
+                        throw "The existing $field matcher has an unsupported shape."
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($value)) { $field }
+                }
+            )
+            if ('serviceName' -cin $activeTextMatchers -and 'packageFamilyName' -cin $activeTextMatchers) {
+                throw 'Specify either ServiceName or PackageFamilyName. Clear the existing matcher explicitly when switching.'
+            }
+            if ($remoteAddresses.Count -eq 0 -and $activeTextMatchers.Count -eq 0) {
+                throw 'Keep at least one remote address, process path, service name, or package family matcher.'
+            }
+        }
 
-            $current = $matchingRules[0]
-            $snapshot = ConvertTo-Json -InputObject (ConvertTo-ComparableIsolationRuleValue $InputObject) -Depth 100 -Compress -WarningAction Stop
-            $currentJson = ConvertTo-Json -InputObject (ConvertTo-ComparableIsolationRuleValue $current) -Depth 100 -Compress -WarningAction Stop
-            if (-not [string]::Equals($snapshot, $currentJson, [StringComparison]::Ordinal)) {
+        if ($PSCmdlet.ShouldProcess("$platform isolation allow rule $ruleId", 'Update rule')) {
+            if ($null -eq $connection) {
+                $connection = Get-XdrPortalConnectionSnapshot
+            }
+            $current = Get-ExactIsolationRule -Id $ruleId
+            if (-not (Test-IsolationRuleStringEqual $snapshot (ConvertTo-IsolationRuleJson $current))) {
                 throw 'The isolation rule differs from the supplied snapshot. Refresh it and review the current rule before retrying.'
             }
 
             $desiredName = if ($setName) { $Name } else { $current.name }
             $desiredDescription = if ($setDescription) { $Description } else { $current.description }
-            if ($setAddress -and -not (Test-IsolationRuleSingleIPv4Host $current.allowRule)) {
-                throw 'RemoteIpAddress requires an outbound rule with one IPv4 host and no network prefix.'
-            }
-
             if ((Test-IsolationRuleStringEqual $current.name $desiredName) -and
                 (Test-IsolationRuleStringEqual $current.description $desiredDescription) -and
-                (-not $setAddress -or (Test-IsolationRuleStringEqual $current.allowRule.remoteIpAddress[0].address $RemoteIpAddress))) {
+                (Test-IsolationRuleStringEqual (ConvertTo-IsolationRuleJson $current.allowRule) (ConvertTo-IsolationRuleJson $expectedAllowRule))) {
                 if ($PassThru) {
                     $current
                 }
@@ -227,19 +366,6 @@
                 }
                 $body.name = $desiredName
                 $body.description = $desiredDescription
-
-                $expectedAllowRule = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-                foreach ($property in $current.allowRule.PSObject.Properties) {
-                    $expectedAllowRule[$property.Name] = $property.Value
-                }
-                if ($setAddress) {
-                    $destination = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-                    foreach ($property in $current.allowRule.remoteIpAddress[0].PSObject.Properties) {
-                        $destination[$property.Name] = $property.Value
-                    }
-                    $destination['address'] = $RemoteIpAddress
-                    $expectedAllowRule['remoteIpAddress'] = @($destination)
-                }
 
                 # Both portal variants omit unset port ranges from this update.
                 $bodyAllowRule = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
@@ -254,21 +380,22 @@
                 $bodyJson = $body | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
                 $requestUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($current.id)"
 
+                Assert-XdrPortalConnection -Connection $connection
                 try {
-                    $result = Invoke-RestMethod -Uri $requestUri -Method Put -ContentType 'application/json' -Body $bodyJson -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                    $result = Invoke-XdrPortalWriteRequest -Uri $requestUri -Method Put -Body $bodyJson -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                    Assert-XdrPortalConnection -Connection $connection
                     if (-not (Test-IsolationRuleSnapshot $result) -or
                         -not (Test-IsolationRuleStringEqual $result.id $current.id) -or
                         -not (Test-IsolationRuleStringEqual $result.supportedOs $platform) -or
+                        -not (Test-IsolationRuleStringEqual $result.orgId $current.orgId) -or
                         -not (Test-IsolationRuleStringEqual $result.name $desiredName) -or
                         -not (Test-IsolationRuleStringEqual $result.description $desiredDescription)) {
                         throw 'The update response did not confirm the requested isolation rule and requested values.'
                     }
 
-                    $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $platform -Force -ErrorAction Stop
-                    $verified = @($rules | Where-Object { Test-IsolationRuleStringEqual $_.id $current.id })
-                    if ($verified.Count -ne 1 -or -not (Test-IsolationRuleSnapshot $verified[0]) -or
-                        -not (Test-IsolationRuleStringEqual $verified[0].name $desiredName) -or
-                        -not (Test-IsolationRuleStringEqual $verified[0].description $desiredDescription)) {
+                    $verified = Get-ExactIsolationRule -Id $current.id
+                    if (-not (Test-IsolationRuleStringEqual $verified.name $desiredName) -or
+                        -not (Test-IsolationRuleStringEqual $verified.description $desiredDescription)) {
                         throw 'A fresh read did not confirm the requested isolation rule values and item metadata.'
                     }
                     $expected = [ordered]@{}
@@ -276,26 +403,38 @@
                     foreach ($field in $snapshotFields) {
                         if ($field -cnotin @('name', 'description', 'lastModificationTime', 'modifiedBy', 'allowRule')) {
                             $expected[$field] = $current.$field
-                            $observed[$field] = $verified[0].$field
+                            $observed[$field] = $verified.$field
                         }
                     }
                     $expected.allowRule = $expectedAllowRule
-                    $observed.allowRule = $verified[0].allowRule
-                    $expectedJson = ConvertTo-Json -InputObject (ConvertTo-ComparableIsolationRuleValue $expected) -Depth 100 -Compress -WarningAction Stop
-                    $observedJson = ConvertTo-Json -InputObject (ConvertTo-ComparableIsolationRuleValue $observed) -Depth 100 -Compress -WarningAction Stop
+                    $observed.allowRule = ConvertTo-ComparableIsolationRuleValue $verified.allowRule
+                    # A cleared optional matcher may be absent or null on readback.
+                    foreach ($field in $changes.psbase.Keys) {
+                        if ($field -ne 'direction' -and $null -eq $expectedAllowRule[$field] -and
+                            $null -eq $observed.allowRule[$field] -and $expectedAllowRule.Contains($field)) {
+                            $observed.allowRule[$field] = $null
+                        }
+                    }
+                    if ($setAddress -and $expectedAllowRule.Contains('remoteIpAddress') -and
+                        $expectedAllowRule['remoteIpAddress'] -is [array] -and $expectedAllowRule['remoteIpAddress'].Count -eq 0 -and
+                        $null -eq $observed.allowRule['remoteIpAddress']) {
+                        $observed.allowRule['remoteIpAddress'] = @()
+                    }
+                    $expectedJson = ConvertTo-IsolationRuleJson $expected
+                    $observedJson = ConvertTo-IsolationRuleJson $observed
                     if (-not [string]::Equals($expectedJson, $observedJson, [StringComparison]::Ordinal)) {
                         throw 'A fresh read found unexpected changes to other isolation rule fields.'
                     }
                     if ($PassThru) {
-                        $verified[0]
+                        $verified
                     }
                 } catch {
                     throw [System.InvalidOperationException]::new(
-                        "The isolation rule update could not be verified. Refresh the rule before deciding whether to retry.",
+                        "The isolation rule update could not be verified. Refresh the rule on the original tenant before deciding whether to retry.",
                         $_.Exception
                     )
                 } finally {
-                    Clear-XdrCache -CacheKey "GetXdrEndpointConfigurationIsolationAllowRule$platform"
+                    Clear-XdrCache -CacheKey "GetXdrEndpointConfigurationIsolationAllowRule$platform" -TenantId $connection.TenantId
                 }
             }
         }

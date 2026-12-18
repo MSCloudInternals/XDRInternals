@@ -40,6 +40,155 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Times 0
     }
 
+    It 'keeps omitted, false, and true WCF activity requests distinct in the cache' {
+        InModuleScope XDRInternals {
+            $script:wcfReportCache = @{}
+            Mock Get-XdrCache { $script:wcfReportCache[$CacheKey] }
+            Mock Set-XdrCache {
+                $script:wcfReportCache[$CacheKey] = @{ NotValidAfter = (Get-Date).AddMinutes(30); Value = $Value }
+            }
+            Mock Invoke-RestMethod {
+                $query = [System.Web.HttpUtility]::ParseQueryString(([uri]$Uri).Query)
+                [pscustomobject]@{ TopParentCategories = @([pscustomobject]@{
+                    ActivityDeltaPercentage = 42
+                    IsDeltaPercentageValid = $query['includeActivityChange'] -ceq 'true'
+                }) }
+            }
+
+            $name = 'WebContentFiltering.TopParentCategories'
+            $uriPrefix = 'https://security.microsoft.com/apiproxy/mtp/webThreatProtection/WebContentFiltering/Reports/TopParentCategories'
+            (Get-XdrReport -Name $name).TopParentCategories.IsDeltaPercentageValid | Should -BeFalse
+            (Get-XdrReport -Name $name -Parameters @{ includeActivityChange = $false }).TopParentCategories.IsDeltaPercentageValid | Should -BeFalse
+            (Get-XdrReport -Name $name -Parameters @{ INCLUDEACTIVITYCHANGE = 'TRUE' }).TopParentCategories.IsDeltaPercentageValid | Should -BeTrue
+            (Get-XdrReport -Name $name -Parameters @{ includeActivityChange = $true }).TopParentCategories.ActivityDeltaPercentage | Should -Be 42
+            $null = Get-XdrReport -Name $name -Parameters @{ includeActivityChange = 'False' } -Force
+            $null = Get-XdrReport -Name $name
+
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter {
+                $Method -eq 'Get' -and $Headers['X-ServiceType'] -eq 'MATP' -and -not $Body
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri -ceq "${uriPrefix}?lookBackInDays=30"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
+                $Uri -ceq "${uriPrefix}?includeActivityChange=false&lookBackInDays=30"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri -ceq "${uriPrefix}?includeActivityChange=true&lookBackInDays=30"
+            }
+            Should -Invoke Clear-XdrCache -Exactly -Times 1
+            $script:wcfReportCache = $null
+        }
+    }
+
+    It 'rejects invalid WCF activity values before connecting' {
+        $name = 'WebContentFiltering.TopParentCategories'
+        foreach ($value in @(' true ', '1', 1, 'yes', '', $null, @('true', 'false'))) {
+            { Get-XdrReport -Name $name -Parameters @{ includeActivityChange = $value } } | Should -Throw
+        }
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'passes optional device group selectors through to <Route>' -ForEach @(
+        @{ Route = 'CategoryReports' }
+        @{ Route = 'DomainReports' }
+        @{ Route = 'MachineList' }
+    ) {
+        $definition = Get-XdrReportDefinition -Name "WebContentFiltering.$Route"
+        $definition.Query.ContainsKey('rbacGroupIds') | Should -BeTrue
+        $definition.Query.rbacGroupIds | Should -BeNullOrEmpty
+        $definition.Availability | Should -Be 'HistoricalRead'
+
+        $uriPrefix = "https://security.microsoft.com$($definition.Path)?lookBackInDays=30"
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+        foreach ($query in @(@{}, @{ rbacGroupIds = '' }, @{ rbacGroupIds = 17 }, @{ RBACGROUPIDS = '17,24' })) {
+            $result = Get-XdrReport -Name $definition.Name -Parameters $query
+            $result.GetType() | Should -Be ([object[]])
+            $result.Count | Should -Be 0
+        }
+        foreach ($suffix in @('', '&rbacGroupIds=', '&rbacGroupIds=17', '&rbacGroupIds=17%2C24')) {
+            $expectedUri = $uriPrefix + $suffix
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -ceq $expectedUri -and $Method -eq 'Get' -and $Headers['X-ServiceType'] -eq 'MATP' -and -not $Body
+            }
+        }
+    }
+
+    It 'rejects malformed device group selectors and confines WCF options to their routes' {
+        foreach ($value in @(' ', '-1', '17,', '17, 24', '7e2', '17%2C24', '17&other=24', $true, $null, @(17, 24))) {
+            { Get-XdrReport -Name 'WebContentFiltering.MachineList' -Parameters @{ rbacGroupIds = $value } } | Should -Throw
+        }
+        foreach ($name in @('WebContentFiltering.TopParentCategories', 'WebContentFiltering.CategoryLookup', 'MonthlySecurity.WebContentFiltering')) {
+            { Get-XdrReport -Name $name -Parameters @{ rbacGroupIds = '17' } } | Should -Throw '*Unknown query*'
+        }
+        foreach ($name in @('WebContentFiltering.CategoryReports', 'WebContentFiltering.DomainReports', 'WebContentFiltering.MachineList', 'WebContentFiltering.CategoryLookup')) {
+            { Get-XdrReport -Name $name -Parameters @{ includeActivityChange = $true } } | Should -Throw '*Unknown query*'
+        }
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'requests unfiltered and selected ASR rule states with separate cache entries' {
+        InModuleScope XDRInternals {
+            $script:asrReportCache = @{}
+            Mock Get-XdrCache { $script:asrReportCache[$CacheKey] }
+            Mock Set-XdrCache {
+                $script:asrReportCache[$CacheKey] = @{ NotValidAfter = (Get-Date).AddMinutes(30); Value = $Value }
+            }
+            Mock Invoke-RestMethod {
+                $query = ([uri]$Uri).Query
+                [pscustomobject]@{ perRuleStatistics = if ($query) { @('selected') } else { @('default') } }
+            }
+
+            $name = 'AttackSurfaceReductionConfiguration.configurationstates'
+            $ruleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2'
+            foreach ($selection in @(' 56a863a9-875e-4185-98a7-b882c64b5ce5 , 9E6C4E1F-7D60-472F-BA1A-A39EF669E4B2 ', $ruleIds)) {
+                (Get-XdrReport -Name $name).perRuleStatistics | Should -Be 'default'
+                (Get-XdrReport -Name $name -Parameters @{ ASRRuleIds = $selection }).perRuleStatistics | Should -Be 'selected'
+            }
+            $path = '/apiproxy/mtp/tvm/analytics/asrconfiguration/configurationstates'
+            $encodedSelection = 'asrRuleIds=' + [uri]::EscapeDataString($ruleIds)
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com$path"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and $Uri -ceq "https://security.microsoft.com${path}?$encodedSelection"
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+            $script:asrReportCache = $null
+        }
+    }
+
+    It 'rejects <Case> before connecting or dispatching an ASR report' -ForEach @(
+        @{ Case = 'an empty string'; RuleIds = '' }
+        @{ Case = 'an empty GUID'; RuleIds = '00000000-0000-0000-0000-000000000000' }
+        @{ Case = 'a malformed GUID'; RuleIds = 'not-a-guid' }
+        @{ Case = 'a leading plus sign in a GUID'; RuleIds = '+6a863a9-875e-4185-98a7-b882c64b5ce5' }
+        @{ Case = 'a hex prefix in the second GUID'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,56a863a9-0x5e-4185-98a7-b882c64b5ce5' }
+        @{ Case = 'an invalid second GUID'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,wrong' }
+        @{ Case = 'a trailing delimiter'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5,' }
+        @{ Case = 'an array'; RuleIds = @('56a863a9-875e-4185-98a7-b882c64b5ce5') }
+        @{ Case = 'an injected query'; RuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5&other=true' }
+    ) {
+        { Get-XdrReport -Name 'AttackSurfaceReductionConfiguration.configurationstates' -Parameters @{ asrRuleIds = $RuleIds } } | Should -Throw
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'keeps ASR machine states query-free and rejects rule selection on that route' {
+        $name = 'AttackSurfaceReductionConfiguration.MachineSecurityStates'
+        { Get-XdrReport -Name $name -Parameters @{ asrRuleIds = '56a863a9-875e-4185-98a7-b882c64b5ce5' } } | Should -Throw '*Unknown query*'
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+
+        $null = Get-XdrReport -Name $name
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Method -eq 'Get' -and $Headers['api-version'] -eq '2.0' -and
+            $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/tvm/analytics/asrconfiguration/MachineSecurityStates'
+        }
+    }
+
     It 'encodes an explicit drilldown target without allowing query injection' {
         $null = Get-XdrReport -Name 'WebThreat.urls' -Parameters @{ id = 'example.org&unexpected=true' }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -ParameterFilter {

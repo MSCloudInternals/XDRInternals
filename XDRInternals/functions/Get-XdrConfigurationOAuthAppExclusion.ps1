@@ -28,12 +28,8 @@
         [switch]$Force
     )
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
+    $connection = Initialize-XdrCollectionReadConnection
     $tenantId = $connection.TenantId
-    if ($null -eq $connection.Session -or [string]::IsNullOrWhiteSpace($tenantId) -or $tenantId -ne $connection.TenantHeader) {
-        throw 'An active Defender portal connection with matching tenant headers is required.'
-    }
 
     $cacheKey = 'GetXdrConfigurationOAuthAppExclusion'
     if ($Force) {
@@ -47,38 +43,14 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
-    $exclusion = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions'
-    if ($null -eq $exclusion -or
-        $null -eq $exclusion['ExclusionType'] -or $exclusion['Exclusions'] -isnot [array]) {
-        throw 'Expected a complete Defender XDR OAuth app exclusions object with ExclusionType and an Exclusions array.'
+    Assert-XdrPortalConnection -Connection $connection
+    $exclusion = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions' -RejectPartialResponse
+    if ($null -eq $exclusion -or $exclusion['ExclusionType'] -isnot [string] -or
+        -not [string]::Equals($exclusion['ExclusionType'], 'OAuthApplication', [StringComparison]::Ordinal) -or
+        $exclusion['Exclusions'] -isnot [array]) {
+        throw "Expected a complete Defender XDR OAuth app exclusions object with ExclusionType 'OAuthApplication' and an Exclusions array."
     }
-
-    foreach ($key in $exclusion.get_Keys()) {
-        $value = $exclusion[$key]
-        $incomplete = switch -Regex ($key) {
-            '^(nextLink|@odata\.nextLink|nextPageLink|continuation|continuationToken|skipToken)$' {
-                $null -ne $value -and -not ($value -is [bool] -and -not $value) -and
-                    ($value -isnot [string] -or -not [string]::IsNullOrWhiteSpace($value))
-            }
-            '^(hasMore|isPartial)$' { ($value -is [bool] -and $value) -or ($value -is [string] -and $value -eq 'true') }
-            '^(isComplete|success)$' { ($value -is [bool] -and -not $value) -or ($value -is [string] -and $value -eq 'false') }
-            '^error$' { $null -ne $value }
-            '^errors$' { $null -ne $value -and ($value -isnot [array] -or $value.Length -gt 0) }
-            '^(count|totalCount|@odata\.count)$' {
-                $rowCount = $exclusion['Exclusions'].Length
-                if ($value -is [string]) {
-                    $reportedCount = [bigint]::Zero
-                    [bigint]::TryParse($value, [System.Globalization.NumberStyles]::Integer,
-                        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$reportedCount) -and $reportedCount -gt $rowCount
-                } else {
-                    ($value -is [long] -or $value -is [int] -or $value -is [double] -or $value -is [bigint]) -and $value -gt $rowCount
-                }
-            }
-        }
-        if ($incomplete) {
-            throw 'The Defender XDR OAuth app exclusions response reported a failure or incomplete results.'
-        }
-    }
+    Assert-XdrAttackDisruptionExclusionComplete -Payload $exclusion -SettingName 'OAuth app' -CollectionCount $exclusion['Exclusions'].Length
 
     Assert-XdrPortalConnection -Connection $connection
     Set-XdrCache -CacheKey $cacheKey -Value $exclusion -TTLMinutes 30 -TenantId $tenantId

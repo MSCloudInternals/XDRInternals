@@ -65,9 +65,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'list_incidents' { @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) }; break }
             'get_incident' { @{ incidentId = @(1, [int]::MaxValue) }; break }
             'list_incident_alerts' { @{ incidentId = @(1, [int]::MaxValue); page = @(1, 10); pageSize = @(1, 50) }; break }
-            'list_alerts' { @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) }; break }
+            'list_alerts' { $null; break }
             'get_alert' { $null; break }
-            'list_devices' { @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) }; break }
+            'list_devices' { $null; break }
             'list_identities' { @{ page = @(1, 10); pageSize = @(1, 50) }; break }
             'list_pending_actions' { @{ page = @(1, 10); pageSize = @(1, 50) }; break }
             'list_action_history' { @{ page = @(1, 10); pageSize = @(1, 50) }; break }
@@ -85,7 +85,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'get_identity' { $null; break }
             default { throw 'operation_not_allowed' }
         }
-        if ($request.operation -eq 'get_alert') {
+        if ($request.operation -in @('list_alerts', 'list_devices')) {
+            $pageArguments = @{ days = $parameters.days; page = $parameters.page; pageSize = $parameters.pageSize }
+            $filterPatterns = if ($request.operation -eq 'list_alerts') {
+                @{ severity = '\A(?:Informational|Low|Medium|High)\z'; status = '\A(?:New|InProgress|Resolved)\z' }
+            } else {
+                @{ hostnamePrefix = '\A[A-Za-z0-9.-]{3,63}\z' }
+            }
+            if (-not (Test-ArgumentSet -Arguments $pageArguments -Limits @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) })) {
+                throw 'invalid_arguments'
+            }
+            foreach ($key in $parameters.get_Keys()) {
+                if ($key -cmatch '\A(?:days|page|pageSize)\z') { continue }
+                if ([array]::IndexOf([string[]]$filterPatterns.Keys, $key) -lt 0 -or $parameters[$key] -isnot [string] -or
+                    $parameters[$key] -cnotmatch $filterPatterns[$key]) { throw 'invalid_arguments' }
+            }
+        } elseif ($request.operation -eq 'get_alert') {
             if ($parameters.Count -ne 1 -or $parameters.alertId -isnot [string] -or
                 $parameters.alertId -cnotmatch '^[A-Za-z0-9._:-]{1,160}\z') { throw 'invalid_arguments' }
         } elseif ($request.operation -eq 'get_hunting_table_schema') {

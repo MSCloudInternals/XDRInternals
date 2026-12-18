@@ -38,7 +38,7 @@
             if ($group.Family -eq 'WebThreat' -and $reportName -eq 'webThreatHealthStatus') { $query.lookBackInDays = '{LookbackInDays}' }
             if ($group.Family -eq 'WebContentFiltering' -and $reportName -ne 'CategoryLookup') {
                 $query.lookBackInDays = '{LookbackInDays}'
-                if ($reportName -eq 'TopParentCategories') { $query.includeActivityChange = 'true' } else {
+                if ($reportName -eq 'TopParentCategories') { $query.includeActivityChange = $null } else {
                     $query.rbacGroupIds = $null
                     if ($reportName -ne 'MachineList') { $query.parentCategory = $null; $query.activityType = $null }
                 }
@@ -46,7 +46,7 @@
             if ($reportName -in @('AsrDetections', 'AsrDetectionsTrend')) { $query['$filter'] = 'eventTime ge {FromDate} and eventTime le {ToDate}' }
             if ($reportName -eq 'AsrDetections') { $query['$orderby'] = 'eventTime desc'; $query['$top'] = '{Top}' }
             if ($reportName -eq 'TopFiles') { $query['$top'] = '{Top}' }
-            if ($reportName -eq 'configurationstates') { $query.asrRuleIds = 'e6db77e5-3df2-4cf1-b95a-636979351e5b,9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2,56a863a9-875e-4185-98a7-b882c64b5ce5' }
+            if ($reportName -eq 'configurationstates') { $query.asrRuleIds = $null }
             $method = 'Get'
             $body = $null
             if ($reportName -eq 'CategoryLookup') { $method = 'Post'; $body = @{ Url = 'https://www.microsoft.com' } }

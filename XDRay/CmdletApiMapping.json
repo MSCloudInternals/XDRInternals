@@ -265,6 +265,26 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionDeviceState",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Specific"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity/global-exclusion",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Global"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationCriticalAssetManagementClassification",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules"
   },
@@ -464,7 +484,6 @@
     "Cmdlet": "Get-XdrIdentityIdentity",
     "ApiUri": "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities",
     "Parameters": {
-      "All": "body.Skip",
       "PageSize": "body.PageSize",
       "SearchText": "body.SearchText",
       "Skip": "body.Skip",
@@ -2734,7 +2753,9 @@
     "Method": "Get",
     "QueryMatch": {},
     "BodyMatch": {},
-    "ReportQueryKeys": [],
+    "ReportQueryKeys": [
+      "asrRuleIds"
+    ],
     "ReportBinary": false
   },
   {
@@ -2945,7 +2966,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2961,7 +2983,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2975,7 +2998,8 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
-      "lookBackInDays"
+      "lookBackInDays",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2989,6 +3013,7 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
+      "includeActivityChange",
       "lookBackInDays"
     ],
     "ReportBinary": false
@@ -3099,13 +3124,6 @@
     }
   },
   {
-    "Cmdlet": "Invoke-XdrEndpointDeviceAutomatedInvestigation",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/investigations/",
-    "Parameters": {
-      "DeviceId": "body.machine"
-    }
-  },
-  {
     "Cmdlet": "Invoke-XdrEndpointDevicePolicySync",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/siamApi/machines/{DeviceId}/forceDeviceSync",
     "Parameters": {
@@ -3204,6 +3222,10 @@
     }
   },
   {
+    "Cmdlet": "Remove-XdrEndpointConfigurationIsolationAllowRule",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/customizationApi/{id}"
+  },
+  {
     "Cmdlet": "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/delete_file"
   },
@@ -3292,6 +3314,7 @@
       "ActiveIncidentResponse": "body.DartDataCollection",
       "AggregatedReporting": "body.EnableAggregatedReporting",
       "AllowOrBlockFile": "body.BlockListEnabled",
+      "AllowRestrictedSecurityOperationsDuringOnboarding": "body.EnableHVAOnboardingOptions",
       "ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud": "body.UseSimplifiedConnectivityViaApi",
       "AutomaticallyResolveAlerts": "body.AutoResolveInvestigatedAlerts",
       "AzureInformationProtection": "body.EnableAipIntegration",

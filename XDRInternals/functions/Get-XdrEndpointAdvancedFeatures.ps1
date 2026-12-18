@@ -126,14 +126,14 @@
             [PSCustomObject]@{
                 Name        = "EndpointAttackNotificationsApproved"
                 Value       = $BasicAdvancedFeatures.BilbaoApproved
-                Description = "Unknown"
-                ConfigurableInPortal = $true
+                Description = "Whether the Endpoint Attack Notifications application has been approved."
+                ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
                 Name        = "EndpointAttackNotificationsEnabled"
                 Value       = $BasicAdvancedFeatures.BilbaoEnabled
-                Description = "Unknown"
-                ConfigurableInPortal = $true
+                Description = "Whether Endpoint Attack Notifications are enabled. The portal handles access through an application workflow."
+                ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
                 Name        = "TamperProtection"
@@ -202,10 +202,16 @@
                 ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
+                Name        = "MobileDeactivationPeriodInDays"
+                Value       = $BasicAdvancedFeatures.MobileDeactivationPeriodInDays
+                Description = "Mobile device deactivation period in days."
+                ConfigurableInPortal = $false
+            }
+            [PSCustomObject]@{
                 Name        = "AllowRestrictedSecurityOperationsDuringOnboarding"
                 Value       = $BasicAdvancedFeatures.EnableHVAOnboardingOptions
                 Description = "Provides the option to restrict security operations when creating Defender deployment packages for Windows. These restrictions limit the actions that can be taken on onboarded devices. To modify restrictions, devices must be offboarded and then onboarded again using a new deployment package."
-                ConfigurableInPortal = $true
+                ConfigurableInPortal = $BasicAdvancedFeatures.EnableHVAOnboardingOptions -is [bool]
             }
             [PSCustomObject]@{
                 Name        = "LowFidelityEnrichmentEnabled"

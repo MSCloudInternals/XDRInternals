@@ -66,6 +66,9 @@ const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
     ['Get-XdrConfigurationOAuthAppExclusion', '/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'],
+    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User" -Scope "Specific"'],
+    ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity/global-exclusion', '-Area "User" -Scope "Global"'],
+    ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/List'],
     ['Get-XdrEndpointOnboardingActivator', '/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden', '-Hidden'],
     ['Get-XdrEndpointOnboardingStatus', '/mtp/settings/EndpointOnboardingStatus'],
@@ -160,7 +163,7 @@ const groupedForm = 'a=a%2Bb&a=a+b&b+%26+c=O%27Neil+%24name&empty=';
 for (const browser of ['XDRay', 'XDRay Firefox']) {
     for (const [cmdlet, path, type] of endpoints) {
         const url = 'https://security.microsoft.com/apiproxy' + path;
-        const typeArgument = type === '-Hidden' ? ' -Hidden' : type ? ` -Type "${type}"` : '';
+        const typeArgument = type?.startsWith('-') ? ` ${type}` : type ? ` -Type "${type}"` : '';
         const getter = `# ${cmdlet}\n${cmdlet}${typeArgument}`;
         const odataUrl = url + "?$filter=Name%20eq%20'O''Neil'&$select=Name&extra=a%2Bb&extra=";
         const cached = (method, body) => ({ method, requestBody: raw(body) });
@@ -204,7 +207,8 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             } }, null, plain, "text/plain; name='D’Angelo $tenant'"]
         ];
 
-        if (cmdlet === 'Get-XdrConfigurationAccount' || cmdlet === 'Get-XdrConfigurationOAuthAppExclusion') {
+        if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState',
+            'Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
@@ -219,6 +223,9 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             assert.equal(capture({ method: 'GET', url, bodySize: 0,
                 headers: [{ name: 'Content-Length', value: '0' }] }), getter);
             assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
+            if (cmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion') {
+                assert.equal(capture({ method: 'GET', url, bodySize: 0 }, cached('GET', json)), getter);
+            }
         });
 
         test(`${browser} ${cmdlet}${typeArgument}: generic replay through mocked PowerShell transport`, async t => {
@@ -248,6 +255,21 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
 }
 
 for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} device containment requires the exact route and ignores stale bodies for a known empty request`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment';
+        for (const variant of [url.replace('device-containment', 'Device-Containment'), url + '/',
+            url.replace('device-containment', '%64evice-containment')]) {
+            assert.match(capture({ method: 'GET', url: variant }), /^Invoke-XdrRestMethod /);
+        }
+
+        const stale = { method: 'GET', requestBody: raw(json) };
+        assert.equal(capture({ method: 'GET', url, bodySize: 0 }, stale),
+            '# Get-XdrConfigurationAttackDisruptionDeviceState\nGet-XdrConfigurationAttackDisruptionDeviceState');
+        assert.match(capture({ method: 'GET', url, bodySize: 0,
+            headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
+    });
+
     test(`${browser} only exact activator list URLs use the getter`, async () => {
         const capture = await loadCapture(browser);
         const root = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator';
@@ -278,5 +300,151 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         });
         assert.match(code, /^Invoke-XdrRestMethod /);
         assert.ok(code.includes(filter));
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} User exclusion requires the exact path`, async () => {
+        const capture = await loadCapture(browser);
+        const base = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/';
+        for (const path of ['identity', 'Identity/', '%49dentity', 'Identity/Global-Exclusion', 'Identity/global-exclusion/']) {
+            assert.match(capture({ method: 'GET', url: base + path }), /^Invoke-XdrRestMethod /);
+        }
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} isolation and identity requests retain captured selectors and pagination`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy';
+        const urls = [
+            root + '/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=Windows',
+            root + '/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=MacOs',
+            root + '/aatp/odata/SecurityAlertExclusionDatas/?$count=true&$top=20&$skip=20',
+            root + '/aatp/odata/ExclusionEntityDatas/Global?$count=true&$top=20&$skip=0&$filter=ExclusionType%20eq%20%27Subnet%27',
+            root + '/aatp/odata/ExclusionEntityDatas/FirstSecurityAlert?$count=true&$top=20&$skip=0&$filter=ExclusionType%20eq%20%27User%27'
+        ];
+        const results = checkMockTransport(urls.map(url => capture({ method: 'GET', url })));
+        assert.deepEqual(results.map(result => result.transport?.uri), urls);
+        assert.ok(results.every(result => result.transport.method === 'GET'));
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} unrelated customization GETs retain generic replay`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy/mtp/customizationApi/';
+        for (const query of ['', '?customizationType=Other&osPlatform=Windows',
+            '?customizationType=IsolationAllowRules&customizationType=Other']) {
+            const url = root + query;
+            assert.equal(capture({ method: 'GET', url }), `Invoke-XdrRestMethod -Uri "${url}" -Method "GET"`);
+        }
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} preserves the identity inventory sort and captured filter semantics`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities';
+        const supported = {
+            PageSize: 20, Skip: 40, SortBy: { Field: 'AccountDomain', Direction: 'Desc' },
+            Filters: { IdentityProviders: { has: ['ActiveDirectory', 'AzureActiveDirectory'] },
+                PrimaryIdentityProvider: { eq: ['AzureActiveDirectory'] } },
+            SearchText: 'fixture'
+        };
+        const human = { ...supported, Filters: { IdentityType: { eq: ['User'] } } };
+        const humanJson = JSON.stringify(human, null, 2) + '\n';
+        const captureJson = (text, target = url) => capture({
+            method: 'POST', url: target, postData: { text, mimeType: 'application/json' }
+        }, { method: 'POST', requestBody: raw(JSON.stringify(supported)) });
+        const exact = captureJson(JSON.stringify(supported));
+        const generic = captureJson(humanJson);
+        const queryUrl = url + '?tenantSelector=fixture';
+        const queryFallback = captureJson(JSON.stringify(supported), queryUrl);
+        assert.match(exact, /^Get-XdrIdentityIdentity .* -SortDirection 'Dsc'/);
+        assert.match(exact, /-IdentityProvider 'ActiveDirectory','EntraID' -IdentityEnvironment 'EntraID'/);
+        assert.match(generic, /^Invoke-XdrRestMethod /);
+        assert.match(queryFallback, /^Invoke-XdrRestMethod /);
+        assert.match(captureJson(JSON.stringify({ ...supported, Filters: { IdentityProviders: { eq: ['Hybrid'] } } })),
+            /^Invoke-XdrRestMethod /);
+        assert.match(capture({ method: 'POST', url }, { method: 'GET', requestBody: raw(humanJson) }), /^# Replay unavailable/);
+
+        const harness = String.raw`
+$ErrorActionPreference = 'Stop'
+Import-Module ./XDRInternals/XDRInternals.psd1
+$captured = & (Get-Module XDRInternals) {
+    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    $script:headers = @{ 'x-tid' = 'fixture-tenant'; 'tenant-id' = 'fixture-tenant' }
+    $script:requests = [System.Collections.Generic.List[object]]::new()
+    function Update-XdrConnectionSettings {}
+    function Get-XdrCache {}
+    function Set-XdrCache {}
+    function Invoke-RestMethod {
+        param($Uri, $Method, $ContentType, $WebSession, $Headers, $Body)
+        $script:requests.Add(@{ uri = $Uri; method = $Method; type = $ContentType; body = $Body; mdi = $Headers['m-package'] })
+        [pscustomobject]@{ data = @() }
+    }
+    foreach ($line in (ConvertFrom-Json -InputObject $env:XDRAY_IDENTITY_REPLAY_COMMANDS)) {
+        $null = & ([scriptblock]::Create($line))
+    }
+    $script:requests
+}
+ConvertTo-Json -InputObject @($captured) -Depth 8 -Compress
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_IDENTITY_REPLAY_COMMANDS: JSON.stringify([exact, generic, queryFallback]) },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        const requests = JSON.parse(result.stdout);
+        assert.deepEqual(JSON.parse(requests[0].body), supported);
+        assert.deepEqual(requests[1], { uri: url, method: 'POST', type: 'application/json', body: humanJson, mdi: 'identities' });
+        assert.deepEqual(requests[2], { uri: queryUrl, method: 'POST', type: 'application/json', body: JSON.stringify(supported), mdi: 'identities' });
+    });
+}
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} renders Optional features replay Booleans for PowerShell`, async () => {
+        const capture = await loadCapture(browser);
+        const makeCapture = (route, body) => capture({
+            method: 'POST', url: `https://security.microsoft.com/apiproxy/mtp/settings/${route}`, headers: [],
+            postData: { mimeType: 'application/json', text: JSON.stringify(body) }
+        }, { method: 'POST', requestBody: raw(JSON.stringify(body)) });
+        const advanced = makeCapture('SaveAdvancedFeaturesSetting', {
+            EnableHVAOnboardingOptions: false, ShowUserAadProfile: true
+        });
+        const reversed = makeCapture('SaveAdvancedFeaturesSetting', {
+            EnableHVAOnboardingOptions: true, ShowUserAadProfile: false
+        });
+        assert.match(advanced, /-AllowRestrictedSecurityOperationsDuringOnboarding \$false(?:\s|$)/);
+        assert.match(advanced, /-ShowUserDetails \$true(?:\s|$)/);
+        assert.match(reversed, /-AllowRestrictedSecurityOperationsDuringOnboarding \$true(?:\s|$)/);
+        assert.match(reversed, /-ShowUserDetails \$false(?:\s|$)/);
+
+        const harness = String.raw`
+$ErrorActionPreference = 'Stop'
+function Set-XdrEndpointAdvancedFeatures {
+    param([bool]$AllowRestrictedSecurityOperationsDuringOnboarding, [bool]$ShowUserDetails)
+    return $PSBoundParameters
+}
+$rows = foreach ($line in (ConvertFrom-Json -InputObject $env:XDRAY_OPTIONAL_REPLAY_COMMANDS)) {
+    & ([scriptblock]::Create($line))
+}
+ConvertTo-Json -InputObject @($rows) -Compress
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_OPTIONAL_REPLAY_COMMANDS: JSON.stringify([advanced, reversed]) },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), [
+            { AllowRestrictedSecurityOperationsDuringOnboarding: false, ShowUserDetails: true }, { AllowRestrictedSecurityOperationsDuringOnboarding: true, ShowUserDetails: false }
+        ]);
     });
 }

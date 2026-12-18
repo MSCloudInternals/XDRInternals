@@ -3,6 +3,9 @@
     .SYNOPSIS
         Reads and indexes complete Defender XDR IP exclusions by rule ID.
 
+    .DESCRIPTION
+        Validates the IP collection and requires a unique Defender rule ID on every row.
+
     .PARAMETER Uri
         The native IP exclusion collection URI.
 

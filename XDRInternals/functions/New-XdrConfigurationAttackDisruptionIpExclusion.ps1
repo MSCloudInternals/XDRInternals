@@ -16,6 +16,9 @@
     .PARAMETER Notes
         Optional notes, up to 250 characters.
 
+    .PARAMETER Confirm
+        Prompts before changing IP exclusions in the active tenant.
+
     .PARAMETER WhatIf
         Shows the planned creation without connecting or sending any requests.
 

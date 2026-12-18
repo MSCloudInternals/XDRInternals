@@ -9,6 +9,9 @@
     .PARAMETER Id
         The Defender rule ID from the IP exclusion collection.
 
+    .PARAMETER Confirm
+        Prompts before changing IP exclusions in the active tenant.
+
     .PARAMETER WhatIf
         Shows the planned removal without connecting or sending any requests.
 

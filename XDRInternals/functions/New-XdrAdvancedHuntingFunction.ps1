@@ -138,12 +138,15 @@
                 } else {
                     $definition.PSObject.Properties.Name
                 }
-                if ($definition.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($definition.Name) -or
-                    $fields -notcontains 'CslType') {
+                $fieldNames = [System.Collections.Generic.HashSet[string]]::new(
+                    [string[]]@($fields), [StringComparer]::OrdinalIgnoreCase
+                )
+                if (-not $fieldNames.Contains('Name') -or -not $fieldNames.Contains('CslType') -or
+                    $definition.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($definition.Name)) {
                     throw 'Each InputParameters definition must have a nonempty Name and a CslType field.'
                 }
                 if ($null -eq $definition.CslType) {
-                    if ($definition.Columns -isnot [System.Collections.IList]) {
+                    if (-not $fieldNames.Contains('Columns') -or $definition.Columns -isnot [System.Collections.IList]) {
                         throw 'A tabular InputParameters definition must have a Columns array.'
                     }
                 } elseif ($definition.CslType -isnot [string] -or [string]::IsNullOrWhiteSpace($definition.CslType)) {

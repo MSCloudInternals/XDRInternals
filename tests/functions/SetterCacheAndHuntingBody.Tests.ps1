@@ -295,6 +295,16 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                 Message = '*must have a nonempty Name and a CslType field*'
             }
             @{
+                Label = 'CslType with a soft hyphen'
+                Value = [ordered]@{ Name = 'arg'; "Csl`u{00AD}Type" = $null; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'CslType with a zero-width space'
+                Value = [pscustomobject]@{ Name = 'arg'; "Csl`u{200B}Type" = $null; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
                 Label = 'non-string scalar CslType'
                 Value = @{ Name = 'arg'; CslType = 42 }
                 Message = '*must have a nonempty string CslType*'

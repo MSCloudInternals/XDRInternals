@@ -179,7 +179,6 @@
         "Get-XdrXspmTopTarget",
         "Invoke-XdrAzureDataExplorerQuery",
         "Invoke-XdrEndpointDeviceAction",
-        "Invoke-XdrEndpointDeviceAutomatedInvestigation",
         "Invoke-XdrEndpointDeviceLiveResponseCommand",
         "Invoke-XdrEndpointDevicePolicySync",
         "Invoke-XdrHuntingQueryValidation",

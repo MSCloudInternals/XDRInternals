@@ -3120,13 +3120,6 @@
     }
   },
   {
-    "Cmdlet": "Invoke-XdrEndpointDeviceAutomatedInvestigation",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/investigations/",
-    "Parameters": {
-      "DeviceId": "body.machine"
-    }
-  },
-  {
     "Cmdlet": "Invoke-XdrEndpointDevicePolicySync",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/siamApi/machines/{DeviceId}/forceDeviceSync",
     "Parameters": {

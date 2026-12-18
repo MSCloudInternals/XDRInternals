@@ -58,6 +58,20 @@
             if ($action -eq 'Scan') { $payload.Params.ScanType | Should -Be 'Quick' }
         }
 
+        It 'does not export or dispatch the retired manual investigation action' {
+            Get-Command -Name Invoke-XdrEndpointDeviceAutomatedInvestigation -Module XDRInternals -ErrorAction SilentlyContinue |
+                Should -BeNullOrEmpty
+            $command = Get-Command Invoke-XdrEndpointDeviceAction
+            $command.ParameterSets.Name | Should -Not -Contain 'StartInvestigation'
+            $command.ParameterSets.Name | Should -Contain 'CollectInvestigationPackage'
+
+            {
+                Invoke-XdrEndpointDeviceAction -DeviceId ('1' * 40) -StartInvestigation -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*StartInvestigation*'
+            Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
         It 'retains the existing conflict message for a scan already in progress' {
             Mock Invoke-XdrPortalWriteRequest {
                 $failure = [System.Management.Automation.ErrorRecord]::new(

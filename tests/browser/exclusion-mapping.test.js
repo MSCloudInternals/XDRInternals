@@ -60,6 +60,16 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         }
     });
 
+    test(`${browser} does not map a historical manual investigation capture to a cmdlet`, async () => {
+        const { fetchFile, render } = await loadPanel(browser);
+        const url = 'https://security.microsoft.com/apiproxy/mtp/autoIr/ui/investigations/?useDotnetAutoIrUi=true';
+        const cmdlet = 'Invoke-XdrEndpointDeviceAutomatedInvestigation';
+        const mappings = await (await fetchFile('CmdletApiMapping.json')).json();
+
+        assert.ok(!mappings.some(mapping => mapping.Cmdlet === cmdlet));
+        assert.equal(render('POST', url), `Invoke-XdrRestMethod -Uri "${url}" -Method "POST"`);
+    });
+
     test(`${browser} preserves the method and URL of saved-function captures`, async () => {
         const { fetchFile, render } = await loadPanel(browser);
         const base = 'https://security.microsoft.com/apiproxy';

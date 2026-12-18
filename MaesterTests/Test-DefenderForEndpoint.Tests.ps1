@@ -71,8 +71,7 @@ Describe "Custom Tests for Microsoft Defender for Endpoint" -Tag "XDRInternals",
                 "TamperProtection",
                 "CustomNetworkIndicators",
                 "LiveResponse",
-                "LiveResponseForServers",
-                "AlwaysRemediatePUA"
+                "LiveResponseForServers"
             )
             $CriticalDisabledAdvancedFeatures = @(
                 "LiveResponseUnsignedScriptExecution"

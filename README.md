@@ -81,9 +81,13 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrCloudAppsGeneralSetting                                  | Retrieves general settings from Microsoft Defender for Cloud Apps (Cloud Apps). |
 | Get-XdrCloudAppsGovernance                                      | Retrieves governance data from Microsoft Defender for Cloud Apps and App Governance. |
 | Get-XdrCloudAppsPolicy                                          | Retrieves policies from Microsoft Defender for Cloud Apps. |
+| Get-XdrConfigurationAccount                                     | Retrieves Microsoft Defender XDR Account settings. |
+| Get-XdrConfigurationAdvancedFeatures                            | Retrieves advanced feature settings for the Microsoft Defender XDR service. |
 | Get-XdrConfigurationAlertServiceSetting                         | Retrieves alert service settings from Microsoft Defender XDR. |
 | Get-XdrConfigurationAlertTuning                                 | Retrieves alert tuning configuration from Microsoft Defender XDR. |
 | Get-XdrConfigurationAssetRuleManagement                         | Retrieves asset rule management configuration from Microsoft Defender XDR. |
+| Get-XdrConfigurationAttackDisruptionDeviceState                 | Retrieves the Defender XDR automated device containment setting. |
+| Get-XdrConfigurationAttackDisruptionExclusion                   | Retrieves device and user exclusions from Microsoft Defender XDR automated attack disruption. |
 | Get-XdrConfigurationCriticalAssetManagementClassification       | Retrieves critical asset management classification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationCriticalAssetManagementClassificationSchema | Retrieves the schema for Critical Asset Management rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationPreviewFeatures                             | Retrieves the configuration for Defender XDR Preview features. |
@@ -103,7 +107,6 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointConfigurationIntuneConnection                    | Retrieves the Intune connection status for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationIsolationAllowRule                  | Retrieves Defender for Endpoint device isolation allow rules. |
 | Get-XdrEndpointConfigurationLiveResponse                        | Retrieves the Live Response configuration settings for Microsoft Defender for Endpoint. |
-| Get-XdrEndpointConfigurationPotentiallyUnwantedApplications     | Retrieves the potentially unwanted applications (PUA) configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPreviewFeature                      | Retrieves the preview features configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointConfigurationPurviewSharing                      | Retrieves the Purview alert sharing configuration for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDevice                                           | Retrieves endpoint devices from Microsoft Defender XDR. |
@@ -121,6 +124,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointDeviceVendor                                     | Retrieves all device vendors from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceWindowsReleaseVersion                      | Retrieves all Windows release versions from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointLicenseReport                                    | Retrieves license usage report for Microsoft Defender for Endpoint. |
+| Get-XdrEndpointOnboardingActivator                              | Lists Defender for Endpoint Windows onboarding activator metadata. |
 | Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |
 | Get-XdrEndpointWebContentFilteringPolicy                        | Retrieves Defender for Endpoint web content filtering policies. |
 | Get-XdrExposureManagementRecommendations                        | Retrieves recommendations from Exposure Management. |
@@ -176,11 +180,13 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrAdvancedHuntingFunction                                  | Creates a new Advanced Hunting function in Microsoft Defender XDR. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |
+| New-XdrEndpointConfigurationIsolationAllowRule                  | Creates one Defender for Endpoint device isolation allow rule. |
 | New-XdrEndpointDeviceLiveResponseLibraryFile                    | Uploads a script file to the Live Response library. |
 | New-XdrEndpointDeviceRbacGroup                                  | Creates a device group in Defender for Endpoint used for RBAC and policies. |
 | New-XdrIdentityConfigurationRemediationActionAccount            | Registers a new remediation action account for Microsoft Defender for Identity. |
 | Remove-XdrAdvancedHuntingFunction                               | Removes an Advanced Hunting function from Microsoft Defender XDR. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
+| Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
 | Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IPv4 host exclusions. |
@@ -334,6 +340,54 @@ Get-XdrXspmTopTarget
 
 # Execute custom XSPM hunting queries
 Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | where RiskLevel == 'High'" -ScenarioName "CustomQuery"
+```
+
+#### Exclusion and isolation settings
+
+The default collection reads emit one object per group, in the order shown below.
+Each group carries an unmodified `Payload`, including successful empty arrays.
+If a selected read fails, the command emits no groups.
+
+| Command and mode | Group fields | Payload |
+| --- | --- | --- |
+| `Get-XdrEndpointConfigurationAttackDisruptionExclusion` | `Area` = `Device`, `Scope` = `IP`, `DeviceTag`, or `DefaultDeviceTag` | Native response with `Exclusions` or `DefaultIdentifiers` |
+| `Get-XdrEndpointConfigurationIsolationAllowRule` | `OsPlatform` = `Windows` or `MacOs` | Rules array |
+| `Get-XdrIdentityGlobalExclusion` | `Scope` = `Global`, `ExclusionType` = `User`, `Computer`, `DomainName`, or `Subnet` | Excluded entities array |
+| `Get-XdrIdentityDetectionExclusion -DetectionName <name>` | `Scope` = `Detection`, `DetectionName`, `ExclusionType` in catalog order | Excluded entities array for each advertised type |
+
+```powershell
+Get-XdrEndpointConfigurationAttackDisruptionExclusion
+Get-XdrEndpointConfigurationIsolationAllowRule
+Get-XdrIdentityGlobalExclusion
+
+# Browse the detection catalog without reading excluded entities
+$catalog = Get-XdrIdentityDetectionExclusion
+$subnetDetections = Get-XdrIdentityDetectionExclusion -ExclusionType Subnet
+
+# Read all advertised exclusion types for one exact catalog name
+if ($subnetDetections.Count -gt 0) {
+    Get-XdrIdentityDetectionExclusion -DetectionName $subnetDetections[0].SecurityAlertTypeName
+}
+```
+
+The no-argument identity detection command returns the native catalog array with
+`SecurityAlertTypeName` and `ExclusionTypes`. `-ListDetections` explicitly selects
+the same mode, and either form accepts `-ExclusionType` to filter the catalog.
+A detection that advertises no types returns zero groups when selected by name
+alone. A name missing from the catalog or an explicit unsupported type produces
+an error.
+
+Explicit `-Type` returns the native device response directly. Explicit
+`-OsPlatform`, global `-ExclusionType`, and detection `-DetectionName` together with
+`-ExclusionType` return their native arrays as single pipeline objects.
+
+```powershell
+$deviceTags = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag
+$windowsRules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+$globalSubnets = Get-XdrIdentityGlobalExclusion -ExclusionType Subnet
+if ($subnetDetections.Count -gt 0) {
+    $detectionSubnets = Get-XdrIdentityDetectionExclusion -DetectionName $subnetDetections[0].SecurityAlertTypeName -ExclusionType Subnet
+}
 ```
 
 #### Cloud Apps

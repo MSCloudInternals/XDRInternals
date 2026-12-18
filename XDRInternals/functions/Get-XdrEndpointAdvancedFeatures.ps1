@@ -21,6 +21,7 @@
         Returns an array of custom objects with Name, Value, and Description properties for each advanced feature.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Advanced Features is plural by design')]
+    [Alias('Get-XdrEndpointOptionalFeatures')]
     [CmdletBinding()]
     param (
 
@@ -47,7 +48,6 @@
             $IntuneConnection = @{ IntuneConnectionStatus = "Unlicensed" }
         }
         $LiveResponse = Get-XdrEndpointConfigurationLiveResponse
-        $PotentiallyUnwantedApplications = Get-XdrEndpointConfigurationPotentiallyUnwantedApplications
         $PreviewFeatures = Get-XdrEndpointConfigurationPreviewFeature
         $PurviewSharing = Get-XdrEndpointConfigurationPurviewSharing
         $AuthenticatedTelemetry = Get-XdrEndpointConfigurationAuthenticatedTelemetry
@@ -126,14 +126,14 @@
             [PSCustomObject]@{
                 Name        = "EndpointAttackNotificationsApproved"
                 Value       = $BasicAdvancedFeatures.BilbaoApproved
-                Description = "Unknown"
-                ConfigurableInPortal = $true
+                Description = "Whether the Endpoint Attack Notifications application has been approved."
+                ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
                 Name        = "EndpointAttackNotificationsEnabled"
                 Value       = $BasicAdvancedFeatures.BilbaoEnabled
-                Description = "Unknown"
-                ConfigurableInPortal = $true
+                Description = "Whether Endpoint Attack Notifications are enabled. The portal handles access through an application workflow."
+                ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
                 Name        = "TamperProtection"
@@ -202,10 +202,16 @@
                 ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
+                Name        = "MobileDeactivationPeriodInDays"
+                Value       = $BasicAdvancedFeatures.MobileDeactivationPeriodInDays
+                Description = "Mobile device deactivation period in days."
+                ConfigurableInPortal = $false
+            }
+            [PSCustomObject]@{
                 Name        = "AllowRestrictedSecurityOperationsDuringOnboarding"
                 Value       = $BasicAdvancedFeatures.EnableHVAOnboardingOptions
                 Description = "Provides the option to restrict security operations when creating Defender deployment packages for Windows. These restrictions limit the actions that can be taken on onboarded devices. To modify restrictions, devices must be offboarded and then onboarded again using a new deployment package."
-                ConfigurableInPortal = $true
+                ConfigurableInPortal = $BasicAdvancedFeatures.EnableHVAOnboardingOptions -is [bool]
             }
             [PSCustomObject]@{
                 Name        = "LowFidelityEnrichmentEnabled"
@@ -266,18 +272,6 @@
                 Value       = $LiveResponse.AutomatedIrUnsignedScripts
                 Description = "Enables using unsigned PowerShell scripts in Live Response."
                 ConfigurableInPortal = $true
-            }
-            [PSCustomObject]@{
-                Name        = "AlwaysRemediatePUA"
-                Value       = $PotentiallyUnwantedApplications.AutomatedIrPuaAsSuspicious
-                Description = "When turned on, potentially unwanted applications (PUA) are remediated on all devices in your tenant."
-                ConfigurableInPortal = $true
-            }
-            [PSCustomObject]@{
-                Name        = "EnableAutomaticAttackDisruption"
-                Value       = $PotentiallyUnwantedApplications.IsAutomatedIrContainDeviceEnabled
-                Description = "Microsoft Defender XDR correlates millions of individual signals to identify active ransomware campaigns or other sophisticated attacks in the environment with high confidence. While an attack is in progress, Defender XDR disrupts the attack by automatically containing compromised assets that the attacker is using through automatic attack disruption."
-                ConfigurableInPortal = $false
             }
             [PSCustomObject]@{
                 Name        = "AuthenticatedTelemetry"

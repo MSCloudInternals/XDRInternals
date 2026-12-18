@@ -4,33 +4,59 @@
         Retrieves Defender for Identity global excluded entities.
 
     .DESCRIPTION
-        Reads global exclusions for exactly one entity type. Results are returned
-        only after all counted pages validate.
+        Reads User, Computer, DomainName, and Subnet global exclusions, in that order,
+        when ExclusionType is omitted. All selected pages must validate before
+        any groups are returned.
+
+        Each collection is verified against the service count, up to 4,000 rows.
+        An incomplete collection or unsupported continuation raises an error.
 
     .PARAMETER ExclusionType
         The entity type. User identifies users, Computer identifies devices,
         DomainName identifies domains, and Subnet identifies IP addresses or subnets.
 
     .EXAMPLE
+        Get-XdrIdentityGlobalExclusion
+
+    .EXAMPLE
         Get-XdrIdentityGlobalExclusion -ExclusionType DomainName
 
     .OUTPUTS
-        System.Object[]
-        Returns an array of global excluded entities.
+        Object
+        Without ExclusionType, emits one group per type with Scope (Global),
+        ExclusionType, and Payload (the entities array). With ExclusionType,
+        returns the entities array as a single pipeline object. The array can be empty.
     #>
     [CmdletBinding()]
-    [OutputType([object[]])]
+    [OutputType([pscustomobject], [object[]])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
         [ArgumentCompletions('User', 'Computer', 'DomainName', 'Subnet')]
         [string]$ExclusionType
     )
 
-    $wireType = if ($PSBoundParameters.ContainsKey('ExclusionType')) {
+    $explicit = $PSBoundParameters.ContainsKey('ExclusionType')
+    $selectedTypes = if ($explicit) {
         Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
+    } else {
+        'User', 'Computer', 'DomainName', 'Subnet'
     }
 
-    Update-XdrConnectionSettings
-    $entities = Get-XdrIdentityExclusionPageSet -Scope Global -ExclusionType $wireType
-    return ,$entities
+    $connection = Initialize-XdrCollectionReadConnection
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($wireType in $selectedTypes) {
+        $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope Global -ExclusionType $wireType
+        if ($explicit) {
+            return ,$entities
+        }
+        $groups.Add([pscustomobject]@{
+            Scope = 'Global'
+            ExclusionType = $wireType
+            Payload = $entities
+        })
+    }
+    foreach ($group in $groups) {
+        $group
+    }
 }

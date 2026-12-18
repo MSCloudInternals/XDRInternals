@@ -28,6 +28,11 @@
         For Key Vault passkeys, the file must contain:
           credentialId, keyVault.vaultName, keyVault.keyName, relyingParty, url, userHandle, username
 
+        For a local key with an existing positive browser signature counter,
+        the command reserves the next counter in the adjacent .browser-counter
+        file before signing. Use the same credential path and complete each
+        browser or PowerShell sign-in before starting another.
+
     .PARAMETER TenantId
         The Defender XDR tenant ID to connect to. If not provided, the default tenant is used.
         This is passed to Connect-XdrByEstsCookie and does not affect Key Vault authentication.

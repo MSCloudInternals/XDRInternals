@@ -321,7 +321,21 @@ function Send-XdrSentinelBatch {
 
         $errorId = 'XdrSentinelBatchUnconfirmed'
         $category = 'WriteError'
-        $response = Invoke-XdrSentinelHttpPost -Uri $uri -Headers $headers -Body $body -ContentType $contentType
+        $response = Invoke-XdrIsolatedHttpRequest -Request @{
+            Uri = $uri
+            Method = 'Post'
+            Headers = $headers
+            Body = $body
+            ContentType = $contentType
+        } -Send {
+            param($Request)
+            try {
+                $status = (Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -UseBasicParsing -MaximumRedirection 0 -Verbose:$false -Debug:$false -ErrorAction Stop).StatusCode
+            } catch {
+                $status = $_.Exception.Response.StatusCode
+            }
+            if ($status) { [pscustomobject]@{ StatusCode = [int]$status } }
+        }
         if ($response.StatusCode -ne 200) { throw 'The original POST did not return HTTP 200.' }
     }
     catch {
@@ -342,57 +356,6 @@ function Send-XdrSentinelBatch {
 
     Write-Verbose "Sent $($Originals.Count) input items to ${LogType}_CL"
     return $Originals.Count
-}
-
-function Invoke-XdrSentinelHttpPost {
-    <#
-    .SYNOPSIS
-        Posts a Sentinel ingestion batch without exposing web request diagnostics.
-
-    .DESCRIPTION
-        Returns the original HTTP response status, if available, without following redirects.
-
-    .PARAMETER Uri
-        The Log Analytics ingestion endpoint.
-
-    .PARAMETER Headers
-        The signed headers for the specific request.
-
-    .PARAMETER Body
-        The exact UTF-8 bytes signed for submission.
-
-    .PARAMETER ContentType
-        The media type used when signing the request.
-
-    .EXAMPLE
-        Invoke-XdrSentinelHttpPost -Uri $uri -Headers $headers -Body $body -ContentType 'application/json'
-    #>
-    [CmdletBinding()]
-    param ([uri]$Uri, [System.Collections.IDictionary]$Headers, [byte[]]$Body, [string]$ContentType)
-
-    # PowerShell web errors retain the signed request headers. Keep all web
-    # error records in a private runspace and return only an HTTP status.
-    $requestScript = {
-        param($Uri, $Headers, $Body, $ContentType)
-        try {
-            $result = Invoke-WebRequest -UseBasicParsing -Uri $Uri -Method Post -Headers $Headers -Body $Body -ContentType $ContentType -MaximumRedirection 0 -Verbose:$false -Debug:$false -ErrorAction Stop
-            return [int]$result.StatusCode
-        }
-        catch {
-            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-                return [int]$_.Exception.Response.StatusCode
-            }
-        }
-    }
-    $request = [System.Management.Automation.PowerShell]::Create()
-    try {
-        $null = $request.AddScript($requestScript.ToString(), $true).AddArgument($Uri).AddArgument($Headers).AddArgument($Body).AddArgument($ContentType)
-        $results = $request.Invoke()
-        if ($results.Count -eq 1 -and $results[0] -is [int]) {
-            return [pscustomobject]@{ StatusCode = [int]$results[0] }
-        }
-    }
-    finally { $request.Dispose() }
 }
 
 function Get-XdrSentinelPayloadError {

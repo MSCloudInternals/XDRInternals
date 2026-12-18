@@ -4,24 +4,32 @@
         Retrieves device exclusions from automated attack disruption.
 
     .DESCRIPTION
-        Gets IP, device tag, or default device tag exclusions from the Defender XDR portal.
+        Gets IP, DeviceTag, and DefaultDeviceTag exclusions in that order when Type is omitted.
+        All selected scopes must succeed before any groups are returned.
 
     .PARAMETER Type
-        The type of device exclusion to retrieve.
+        Selects one device exclusion type and returns its native response.
 
     .PARAMETER Force
         Bypasses the cached response.
+
+    .EXAMPLE
+        Get-XdrEndpointConfigurationAttackDisruptionExclusion
 
     .EXAMPLE
         Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag
 
     .OUTPUTS
         Object
-        Returns the API response, including ExclusionType and Exclusions or DefaultIdentifiers.
+        Without Type, emits a group per scope with Area (Device), Scope (the Type
+        value), and Payload (the native response). With Type, returns the native
+        response directly. Exclusions or DefaultIdentifiers can be an empty array.
     #>
     [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
         [ValidateSet('IP', 'DeviceTag', 'DefaultDeviceTag')]
         [string]$Type,
 
@@ -29,24 +37,32 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
+    $explicit = $PSBoundParameters.ContainsKey('Type')
+    if ($explicit) {
+            $selected = switch ($Type) {
+                'IP' { 'IP' }
+                'DeviceTag' { 'DeviceTag' }
+                'DefaultDeviceTag' { 'DefaultDeviceTag' }
+            }
+    } else {
+        $selected = 'IP', 'DeviceTag', 'DefaultDeviceTag'
     }
 
-    process {
-        $canonicalType = switch ($Type) {
-            'IP' { 'IP' }
-            'DeviceTag' { 'DeviceTag' }
-            'DefaultDeviceTag' { 'DefaultDeviceTag' }
-        }
+    $connection = Initialize-XdrCollectionReadConnection
+    $tenantId = $connection.TenantId
+
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($canonicalType in $selected) {
+        Assert-XdrPortalConnection -Connection $connection
         $cacheKey = "GetXdrEndpointConfigurationAttackDisruptionExclusion$canonicalType"
-        $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Clear-XdrCache -CacheKey $cacheKey
+        $cached = $null
+        if ($Force) {
+            Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
+        } else {
+            $cached = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
         }
 
+        $useCached = $cached.NotValidAfter -gt (Get-Date)
         $expectedExclusionType = $canonicalType
         $collection = 'Exclusions'
         switch ($canonicalType) {
@@ -58,16 +74,47 @@
                 $collection = 'DefaultIdentifiers'
             }
         }
+
         try {
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            if ($useCached) {
+                $result = $cached.Value
+            } else {
+                $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                Assert-XdrPortalConnection -Connection $connection
+            }
+
             if ($result -is [array] -or $result.ExclusionType -isnot [string] -or
                 $result.ExclusionType -ine $expectedExclusionType -or $result.$collection -isnot [System.Collections.IList]) {
                 throw "Invalid response. Expected ExclusionType '$expectedExclusionType' and a $collection array."
             }
-            Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
-            return $result
+            Assert-XdrAttackDisruptionExclusionComplete -Payload $result -SettingName $canonicalType -CollectionCount $result.$collection.Count -RequireMatchingCount
+            if (-not $useCached) {
+                Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30 -TenantId $tenantId
+            }
         } catch {
-            Write-Error "Failed to retrieve endpoint attack disruption $Type exclusions: $_"
+            if ($useCached) {
+                Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
+            }
+            $message = "Failed to retrieve endpoint attack disruption $canonicalType exclusions: $_"
+            if (-not $explicit) {
+                throw $message
+            }
+            Write-Error $message
+            return
         }
+
+        if ($explicit) {
+            return $result
+        }
+        $groups.Add([pscustomobject]@{
+            Area = 'Device'
+            Scope = $canonicalType
+            Payload = $result
+        })
+    }
+
+    Assert-XdrPortalConnection -Connection $connection
+    foreach ($group in $groups) {
+        $group
     }
 }

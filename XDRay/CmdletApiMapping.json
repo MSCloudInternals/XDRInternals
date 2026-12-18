@@ -245,6 +245,14 @@
     }
   },
   {
+    "Cmdlet": "Get-XdrConfigurationAccount",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAdvancedFeatures",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationAlertServiceSetting",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/alertsApiService/workloads/disabled"
   },
@@ -255,6 +263,26 @@
   {
     "Cmdlet": "Get-XdrConfigurationAssetRuleManagement",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionDeviceState",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Specific"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationAttackDisruptionExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity/global-exclusion",
+    "Parameters": {
+      "Area": "fixed:User",
+      "Scope": "fixed:Global"
+    }
   },
   {
     "Cmdlet": "Get-XdrConfigurationCriticalAssetManagementClassification",
@@ -348,10 +376,6 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_properties"
   },
   {
-    "Cmdlet": "Get-XdrEndpointConfigurationPotentiallyUnwantedApplications",
-    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/autoIr/ui/properties/"
-  },
-  {
     "Cmdlet": "Get-XdrEndpointConfigurationPreviewFeature",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/GetPreviewExperienceSetting"
   },
@@ -432,6 +456,17 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
   },
   {
+    "Cmdlet": "Get-XdrEndpointOnboardingActivator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointOnboardingActivator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden",
+    "Parameters": {
+      "Hidden": "fixed:true"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrEndpointOnboardingStatus",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/EndpointOnboardingStatus"
   },
@@ -467,7 +502,6 @@
     "Cmdlet": "Get-XdrIdentityIdentity",
     "ApiUri": "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities",
     "Parameters": {
-      "All": "body.Skip",
       "PageSize": "body.PageSize",
       "SearchText": "body.SearchText",
       "Skip": "body.Skip",
@@ -2737,7 +2771,9 @@
     "Method": "Get",
     "QueryMatch": {},
     "BodyMatch": {},
-    "ReportQueryKeys": [],
+    "ReportQueryKeys": [
+      "asrRuleIds"
+    ],
     "ReportBinary": false
   },
   {
@@ -2948,7 +2984,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2964,7 +3001,8 @@
     "ReportQueryKeys": [
       "activityType",
       "lookBackInDays",
-      "parentCategory"
+      "parentCategory",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2978,7 +3016,8 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
-      "lookBackInDays"
+      "lookBackInDays",
+      "rbacGroupIds"
     ],
     "ReportBinary": false
   },
@@ -2992,6 +3031,7 @@
     "QueryMatch": {},
     "BodyMatch": {},
     "ReportQueryKeys": [
+      "includeActivityChange",
       "lookBackInDays"
     ],
     "ReportBinary": false
@@ -3207,6 +3247,10 @@
     }
   },
   {
+    "Cmdlet": "Remove-XdrEndpointConfigurationIsolationAllowRule",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/customizationApi/{id}"
+  },
+  {
     "Cmdlet": "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/delete_file"
   },
@@ -3295,6 +3339,7 @@
       "ActiveIncidentResponse": "body.DartDataCollection",
       "AggregatedReporting": "body.EnableAggregatedReporting",
       "AllowOrBlockFile": "body.BlockListEnabled",
+      "AllowRestrictedSecurityOperationsDuringOnboarding": "body.EnableHVAOnboardingOptions",
       "ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud": "body.UseSimplifiedConnectivityViaApi",
       "AutomaticallyResolveAlerts": "body.AutoResolveInvestigatedAlerts",
       "AzureInformationProtection": "body.EnableAipIntegration",

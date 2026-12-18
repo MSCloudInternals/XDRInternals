@@ -7,9 +7,6 @@
         Sets advanced features configuration for Microsoft Defender for Endpoint.
         This function updates various advanced features across different configuration endpoints.
 
-        Note: AlwaysRemediatePUA and EnableAutomaticAttackDisruption cannot be changed through this function
-        as they are part of PotentiallyUnwantedApplications which is read-only.
-
     .PARAMETER EnableEDRInBlockMode
         Enable EDR in block mode.
 
@@ -69,6 +66,10 @@
 
     .PARAMETER AggregatedReporting
         Enable aggregated reporting.
+
+    .PARAMETER AllowRestrictedSecurityOperationsDuringOnboarding
+        Allows security operations to be restricted when creating Windows onboarding packages.
+        Changing this setting does not modify already deployed packages.
 
     .PARAMETER LowFidelityEnrichmentEnabled
         Low fidelity enrichment enabled.
@@ -230,10 +231,16 @@
         [bool]$LiveResponseForServers,
 
         [Parameter(ValueFromPipelineByPropertyName)]
-        [bool]$LiveResponseUnsignedScriptExecution
+        [bool]$LiveResponseUnsignedScriptExecution,
+
+        [Parameter(ValueFromPipelineByPropertyName)]
+        [bool]$AllowRestrictedSecurityOperationsDuringOnboarding
     )
 
     begin {
+        $explicitParameters = [System.Collections.Generic.HashSet[string]]::new(
+            [string[]]$PSBoundParameters.get_Keys(), [StringComparer]::OrdinalIgnoreCase
+        )
         Update-XdrConnectionSettings
         $settingsSession = $script:session
         $settingsHeaders = $script:headers
@@ -251,6 +258,17 @@
     }
 
     process {
+        # Bound parameter keys from previous pipeline records can persist even after their values reset.
+        $activeParameters = [System.Collections.Generic.HashSet[string]]::new($explicitParameters, [StringComparer]::OrdinalIgnoreCase)
+        if ($null -ne $_) {
+            $recordProperties = $_.PSObject.Properties
+            foreach ($key in $PSBoundParameters.get_Keys()) {
+                if ($recordProperties[$key]) {
+                    $null = $activeParameters.Add($key)
+                }
+            }
+        }
+
         # Determine which settings need to be updated based on provided parameters
         $advancedFeaturesParams = @(
             'EnableEDRInBlockMode', 'EnableMicrosoftDefenderAntivirusInAuditMode', 'DeviceDiscovery',
@@ -259,7 +277,8 @@
             'MicrosoftDefenderForCloudApps', 'AzureInformationProtection', 'TamperProtection',
             'CustomNetworkIndicators', 'WebContentFiltering', 'MicrosoftEndpointDLP',
             'DownloadQuarantinedFiles', 'RestrictCorrelationToWithinScopedDeviceGroups', 'ExcludeDevices',
-            'ActiveIncidentResponse', 'AggregatedReporting', 'LowFidelityEnrichmentEnabled', 'IsolationExclusionRules',
+            'ActiveIncidentResponse', 'AggregatedReporting', 'AllowRestrictedSecurityOperationsDuringOnboarding',
+            'LowFidelityEnrichmentEnabled', 'IsolationExclusionRules',
             'DefaultToStreamlinedConnectivityWhenOnboardingDevicesInDefenderPortal',
             'ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud'
         )
@@ -271,12 +290,12 @@
         $authenticatedTelemetryParams = @('AuthenticatedTelemetry')
 
         # Check if any advanced features parameters were provided
-        $hasAdvancedFeatures = $advancedFeaturesParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
-        $hasLiveResponse = $liveResponseParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
-        $hasPreviewFeatures = $previewFeaturesParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
-        $hasPurviewSharing = $purviewSharingParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
-        $hasIntuneConnection = $intuneConnectionParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
-        $hasAuthenticatedTelemetry = $authenticatedTelemetryParams | Where-Object { $PSBoundParameters.ContainsKey($_) }
+        $hasAdvancedFeatures = $advancedFeaturesParams | Where-Object { $activeParameters.Contains($_) }
+        $hasLiveResponse = $liveResponseParams | Where-Object { $activeParameters.Contains($_) }
+        $hasPreviewFeatures = $previewFeaturesParams | Where-Object { $activeParameters.Contains($_) }
+        $hasPurviewSharing = $purviewSharingParams | Where-Object { $activeParameters.Contains($_) }
+        $hasIntuneConnection = $intuneConnectionParams | Where-Object { $activeParameters.Contains($_) }
+        $hasAuthenticatedTelemetry = $authenticatedTelemetryParams | Where-Object { $activeParameters.Contains($_) }
 
         # Update Advanced Features
         if ($hasAdvancedFeatures -and ($WhatIfPreference -or $PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update"))) {
@@ -290,76 +309,82 @@
             }
 
             # Update only the properties that were specified
-            if ($PSBoundParameters.ContainsKey('EnableEDRInBlockMode')) {
+            if ($activeParameters.Contains('EnableEDRInBlockMode')) {
                 $currentConfig.EnableWdavPassiveModeRemediation = $EnableEDRInBlockMode
             }
-            if ($PSBoundParameters.ContainsKey('EnableMicrosoftDefenderAntivirusInAuditMode')) {
+            if ($activeParameters.Contains('EnableMicrosoftDefenderAntivirusInAuditMode')) {
                 $currentConfig.EnableWdavAuditMode = $EnableMicrosoftDefenderAntivirusInAuditMode
             }
-            if ($PSBoundParameters.ContainsKey('DeviceDiscovery')) {
+            if ($activeParameters.Contains('DeviceDiscovery')) {
                 $currentConfig.MagellanOptOut = -not $DeviceDiscovery
             }
-            if ($PSBoundParameters.ContainsKey('HidePotentialDuplicateDeviceRecords')) {
+            if ($activeParameters.Contains('HidePotentialDuplicateDeviceRecords')) {
                 $currentConfig.HidePotentialDuplications = $HidePotentialDuplicateDeviceRecords
             }
-            if ($PSBoundParameters.ContainsKey('AllowOrBlockFile')) {
+            if ($activeParameters.Contains('AllowOrBlockFile')) {
                 $currentConfig.BlockListEnabled = $AllowOrBlockFile
             }
-            if ($PSBoundParameters.ContainsKey('SkypeForBusinessIntegration')) {
+            if ($activeParameters.Contains('SkypeForBusinessIntegration')) {
                 $currentConfig.SkypeIntegrationEnabled = $SkypeForBusinessIntegration
             }
-            if ($PSBoundParameters.ContainsKey('ShowUserDetails')) {
+            if ($activeParameters.Contains('ShowUserDetails')) {
                 $currentConfig.ShowUserAadProfile = $ShowUserDetails
             }
-            if ($PSBoundParameters.ContainsKey('MicrosoftDefenderForIdentityIntegration')) {
+            if ($activeParameters.Contains('MicrosoftDefenderForIdentityIntegration')) {
                 $currentConfig.AatpIntegrationEnabled = $MicrosoftDefenderForIdentityIntegration
             }
-            if ($PSBoundParameters.ContainsKey('AutomaticallyResolveAlerts')) {
+            if ($activeParameters.Contains('AutomaticallyResolveAlerts')) {
                 $currentConfig.AutoResolveInvestigatedAlerts = $AutomaticallyResolveAlerts
             }
-            if ($PSBoundParameters.ContainsKey('MicrosoftDefenderForCloudApps')) {
+            if ($activeParameters.Contains('MicrosoftDefenderForCloudApps')) {
                 $currentConfig.EnableMcasIntegration = $MicrosoftDefenderForCloudApps
             }
-            if ($PSBoundParameters.ContainsKey('AzureInformationProtection')) {
+            if ($activeParameters.Contains('AzureInformationProtection')) {
                 $currentConfig.EnableAipIntegration = $AzureInformationProtection
             }
-            if ($PSBoundParameters.ContainsKey('TamperProtection')) {
+            if ($activeParameters.Contains('TamperProtection')) {
                 $currentConfig.EnableWdavAntiTampering = $TamperProtection
             }
-            if ($PSBoundParameters.ContainsKey('CustomNetworkIndicators')) {
+            if ($activeParameters.Contains('CustomNetworkIndicators')) {
                 $currentConfig.AllowWdavNetworkBlock = $CustomNetworkIndicators
             }
-            if ($PSBoundParameters.ContainsKey('WebContentFiltering')) {
+            if ($activeParameters.Contains('WebContentFiltering')) {
                 $currentConfig.WebCategoriesEnabled = $WebContentFiltering
             }
-            if ($PSBoundParameters.ContainsKey('MicrosoftEndpointDLP')) {
+            if ($activeParameters.Contains('MicrosoftEndpointDLP')) {
                 $currentConfig.EnableEndpointDlp = $MicrosoftEndpointDLP
             }
-            if ($PSBoundParameters.ContainsKey('DownloadQuarantinedFiles')) {
+            if ($activeParameters.Contains('DownloadQuarantinedFiles')) {
                 $currentConfig.EnableQuarantinedFileDownload = $DownloadQuarantinedFiles
             }
-            if ($PSBoundParameters.ContainsKey('RestrictCorrelationToWithinScopedDeviceGroups')) {
+            if ($activeParameters.Contains('RestrictCorrelationToWithinScopedDeviceGroups')) {
                 $currentConfig.IsolateIncidentsWithDifferentDeviceGroups = $RestrictCorrelationToWithinScopedDeviceGroups
             }
-            if ($PSBoundParameters.ContainsKey('ExcludeDevices')) {
+            if ($activeParameters.Contains('ExcludeDevices')) {
                 $currentConfig.EnableExcludedDevices = $ExcludeDevices
             }
-            if ($PSBoundParameters.ContainsKey('ActiveIncidentResponse')) {
+            if ($activeParameters.Contains('ActiveIncidentResponse')) {
                 $currentConfig.DartDataCollection = $ActiveIncidentResponse
             }
-            if ($PSBoundParameters.ContainsKey('AggregatedReporting')) {
+            if ($activeParameters.Contains('AggregatedReporting')) {
                 $currentConfig.EnableAggregatedReporting = $AggregatedReporting
             }
-            if ($PSBoundParameters.ContainsKey('LowFidelityEnrichmentEnabled')) {
+            if ($activeParameters.Contains('AllowRestrictedSecurityOperationsDuringOnboarding')) {
+                if ($currentConfig.EnableHVAOnboardingOptions -isnot [bool]) {
+                    throw 'Defender did not return a configurable restricted onboarding setting for this tenant.'
+                }
+                $currentConfig.EnableHVAOnboardingOptions = $AllowRestrictedSecurityOperationsDuringOnboarding
+            }
+            if ($activeParameters.Contains('LowFidelityEnrichmentEnabled')) {
                 $currentConfig.LowFidelityEnrichmentEnabled = $LowFidelityEnrichmentEnabled
             }
-            if ($PSBoundParameters.ContainsKey('IsolationExclusionRules')) {
+            if ($activeParameters.Contains('IsolationExclusionRules')) {
                 $currentConfig.IsolationExclusionOptIn = $IsolationExclusionRules
             }
-            if ($PSBoundParameters.ContainsKey('DefaultToStreamlinedConnectivityWhenOnboardingDevicesInDefenderPortal')) {
+            if ($activeParameters.Contains('DefaultToStreamlinedConnectivityWhenOnboardingDevicesInDefenderPortal')) {
                 $currentConfig.UseSimplifiedConnectivity = $DefaultToStreamlinedConnectivityWhenOnboardingDevicesInDefenderPortal
             }
-            if ($PSBoundParameters.ContainsKey('ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud')) {
+            if ($activeParameters.Contains('ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud')) {
                 $currentConfig.UseSimplifiedConnectivityViaApi = $ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud
             }
 
@@ -400,13 +425,13 @@
             }
 
             # Update only the properties that were specified
-            if ($PSBoundParameters.ContainsKey('LiveResponse')) {
+            if ($activeParameters.Contains('LiveResponse')) {
                 $currentConfig.AutomatedIrLiveResponse = $LiveResponse
             }
-            if ($PSBoundParameters.ContainsKey('LiveResponseForServers')) {
+            if ($activeParameters.Contains('LiveResponseForServers')) {
                 $currentConfig.LiveResponseForServers = $LiveResponseForServers
             }
-            if ($PSBoundParameters.ContainsKey('LiveResponseUnsignedScriptExecution')) {
+            if ($activeParameters.Contains('LiveResponseUnsignedScriptExecution')) {
                 $currentConfig.AutomatedIrUnsignedScripts = $LiveResponseUnsignedScriptExecution
             }
 

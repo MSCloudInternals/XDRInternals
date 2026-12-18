@@ -19,7 +19,7 @@
                 throw "Unexpected request to $Uri"
             }
             Mock Invoke-RestMethod {
-                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; Unrelated = 'live' }
+                [pscustomobject]@{ MagellanOptOut = $true; ShowUserAadProfile = $false; EnableHVAOnboardingOptions = $true; Unrelated = 'live' }
             } -ParameterFilter { $Method -eq 'Get' -and $Uri -like '*/GetAdvancedFeaturesSetting' }
             Mock Invoke-RestMethod {
                 [pscustomobject]@{ AutomatedIrLiveResponse = $false; LiveResponseForServers = $false; Unrelated = 'live' }
@@ -59,6 +59,70 @@
             }
             (Get-XdrCache -CacheKey $advancedKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
             (Get-XdrEndpointConfigurationLiveResponse).Unrelated | Should -Be 'cached'
+        }
+
+        It 'changes the supplied restricted onboarding Boolean while preserving other settings' {
+            Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$false -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.EnableHVAOnboardingOptions -is [bool] -and
+                    -not $payload.EnableHVAOnboardingOptions -and $payload.MagellanOptOut -and $payload.Unrelated -eq 'live'
+            }
+            (Get-XdrCache -CacheKey $advancedKey -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+        }
+
+        It 'updates only the fields bound on each heterogeneous pipeline record' {
+            $records = @(
+                [pscustomobject]@{ AllowRestrictedSecurityOperationsDuringOnboarding = $false }
+                [pscustomobject]@{ ShowUserDetails = $true }
+                [pscustomobject]@{ PreviewFeatures = $true }
+            )
+            $records | Set-XdrEndpointAdvancedFeatures -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 3
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and -not ($Body | ConvertFrom-Json).EnableHVAOnboardingOptions
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.EnableHVAOnboardingOptions -and $payload.ShowUserAadProfile
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/SavePreviewExperienceSetting?*' -and ($Body | ConvertFrom-Json).IsOptIn
+            }
+        }
+
+        It 'preserves explicitly supplied settings for each pipeline record' {
+            @(
+                [pscustomobject]@{ ShowUserDetails = $true }
+                [pscustomobject]@{ DeviceDiscovery = $false }
+            ) | Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$false -Confirm:$false
+
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 2 -ParameterFilter {
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and -not ($Body | ConvertFrom-Json).EnableHVAOnboardingOptions
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
+                $payload = $Body | ConvertFrom-Json
+                $Uri -like '*/SaveAdvancedFeaturesSetting' -and $payload.ShowUserAadProfile
+            }
+        }
+
+        It 'keeps existing positional settings and appends restricted onboarding' {
+            $syntax = (Get-Command Set-XdrEndpointAdvancedFeatures).ParameterSets[0].Parameters
+            ($syntax | Where-Object Name -EQ 'LowFidelityEnrichmentEnabled').Position | Should -Be 20
+            ($syntax | Where-Object Name -EQ 'LiveResponseUnsignedScriptExecution').Position | Should -Be 30
+            ($syntax | Where-Object Name -EQ 'AllowRestrictedSecurityOperationsDuringOnboarding').Position | Should -Be 31
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+        }
+
+        It 'sends no write when the tenant omits the restricted onboarding setting' {
+            Mock Invoke-RestMethod { [pscustomobject]@{ MagellanOptOut = $true } } -ParameterFilter { $Method -eq 'Get' }
+            {
+                Set-XdrEndpointAdvancedFeatures -AllowRestrictedSecurityOperationsDuringOnboarding:$true -Confirm:$false
+            } | Should -Throw '*did not return a configurable restricted onboarding setting*'
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+            (Get-XdrEndpointConfigurationAdvancedFeatures).Unrelated | Should -Be 'cached'
         }
 
         It 'uses a fresh Live Response payload and invalidates its cache after success' {
@@ -115,6 +179,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             $script:XdrCacheStore = @{}
             Set-XdrCache -CacheKey XdrTenantId -Value 'fixture-tenant' -TTLMinutes 30
             $script:updatedPayload = $null
+            $script:createdPayload = $null
             $stored = [pscustomobject]@{
                 Id = 42
                 Name = 'SyntheticFunction'
@@ -122,7 +187,7 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
                 Path = 'folder'
                 IsShared = $true
                 Body = 'datatable(value:string)["fixture"]'
-                InputParameters = @(@{ Name = 'arg'; Type = 'string' })
+                InputParameters = @(@{ Id = 1; Name = 'arg'; CslType = 'string' })
             }
             Mock Update-XdrConnectionSettings {}
             Mock Invoke-RestMethod { throw "Unexpected request to $Uri" }
@@ -208,14 +273,142 @@ Describe 'Saved Advanced Hunting function pipeline updates' {
             Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'original list' -TTLMinutes 30
             Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'replacement list' -TTLMinutes 30 -TenantId 'replacement'
             Mock Invoke-RestMethod {
+                $script:createdPayload = $Body | ConvertFrom-Json -AsHashtable
                 $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
                 Set-XdrCache -CacheKey XdrTenantId -Value 'replacement' -TTLMinutes 30
                 [pscustomobject]@{ Id = 42 }
             } -ParameterFilter { $Method -eq 'Post' -and $Headers['x-tid'] -eq 'fixture-tenant' }
-            $null = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -Confirm:$false
+            $null = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $stored.InputParameters -Confirm:$false
+            $script:createdPayload.InputParameters[0].Name | Should -BeExactly 'arg'
             Get-XdrCache -CacheKey XdrAdvancedHuntingFunction -TenantId 'fixture-tenant' -ErrorAction SilentlyContinue |
                 Should -BeNullOrEmpty
             (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'replacement list'
+        }
+
+        It 'serializes <Label> input parameters through one POST' -ForEach @(
+            @{ Label = 'omitted'; Arguments = @{}; Expected = '[]' }
+            @{ Label = 'null'; Arguments = @{ InputParameters = $null }; Expected = '[]' }
+            @{ Label = 'empty'; Arguments = @{ InputParameters = @() }; Expected = '[]' }
+            @{
+                Label = 'one scalar object'
+                Arguments = @{ InputParameters = [pscustomobject][ordered]@{ Id = 1; Name = 'arg'; CslType = 'string' } }
+                Expected = '[{"Id":1,"Name":"arg","CslType":"string"}]'
+            }
+            @{
+                Label = 'mixed case JSON definitions'
+                Arguments = @{
+                    InputParameters = '[{"name":"arg","cslType":"string"},{"NAME":"rows","CSLTYPE":null,"columns":[]}]' |
+                        ConvertFrom-Json -AsHashtable
+                }
+                Expected = '[{"NAME":"rows","CSLTYPE":null,"columns":[]},{"name":"arg","cslType":"string"}]'
+            }
+            @{
+                Label = 'mixed tabular and scalar definitions'
+                Arguments = @{
+                    InputParameters = @(
+                        [ordered]@{ Id = 1; Name = 'message'; CslType = 'string'; DefaultValue = "'sample'" }
+                        [ordered]@{
+                            Id = 2
+                            Name = 'rows'
+                            CslType = $null
+                            Columns = @([ordered]@{ Id = 1; Name = 'value'; CslType = 'long'; isTabularParameter = $false })
+                        }
+                        [ordered]@{ Id = 3; Name = 'enabled'; CslType = 'bool'; DefaultValue = 'false' }
+                        [ordered]@{ Id = 4; Name = 'anyTable'; CslType = $null; Columns = @() }
+                    )
+                }
+                Expected = '[' + (@(
+                    '{"Id":2,"Name":"rows","CslType":null,"Columns":[{"Id":1,"Name":"value","CslType":"long","isTabularParameter":false}]}'
+                    '{"Id":4,"Name":"anyTable","CslType":null,"Columns":[]}'
+                    '{"Id":1,"Name":"message","CslType":"string","DefaultValue":"''sample''"}'
+                    '{"Id":3,"Name":"enabled","CslType":"bool","DefaultValue":"false"}'
+                ) -join ',') + ']'
+            }
+        ) {
+            Mock Invoke-RestMethod {
+                $script:createdPayload = $Body | ConvertFrom-Json -AsHashtable
+                [pscustomobject]@{ Id = 42 }
+            } -ParameterFilter {
+                $Method -eq 'Post' -and $Uri -ceq 'https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions'
+            }
+
+            $created = New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' @Arguments -ErrorAction Stop
+
+            $created.Id | Should -Be 42
+            $script:createdPayload.Body | Should -BeExactly 'print example=1'
+            ConvertTo-Json -InputObject $script:createdPayload.InputParameters -Depth 10 -Compress |
+                Should -BeExactly $Expected
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Post' -and $Headers['x-tid'] -eq 'fixture-tenant' -and
+                    $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+            }
+        }
+
+        It 'rejects <Label> input parameters before sending a request' -ForEach @(
+            @{
+                Label = 'string'
+                Value = 'arg:string'
+                Message = '*must contain parameter objects or dictionaries*'
+            }
+            @{
+                Label = 'mixed object and primitive'
+                Value = @(@{ Id = 1; Name = 'arg'; CslType = 'string' }, 42)
+                Message = '*must contain parameter objects or dictionaries*'
+            }
+            @{
+                Label = 'blank name'
+                Value = [pscustomobject]@{ Name = ' '; CslType = 'string' }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'missing CslType'
+                Value = @{ Name = 'arg'; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'CslType with a soft hyphen'
+                Value = [ordered]@{ Name = 'arg'; "Csl`u{00AD}Type" = $null; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'CslType with a zero-width space'
+                Value = [pscustomobject]@{ Name = 'arg'; "Csl`u{200B}Type" = $null; Columns = @() }
+                Message = '*must have a nonempty Name and a CslType field*'
+            }
+            @{
+                Label = 'non-string scalar CslType'
+                Value = @{ Name = 'arg'; CslType = 42 }
+                Message = '*must have a nonempty string CslType*'
+            }
+            @{
+                Label = 'non-string lowercase scalar CslType in JSON'
+                Value = '{"Name":"arg","cslType":42,"Columns":[]}' | ConvertFrom-Json -AsHashtable
+                Message = '*must have a nonempty string CslType*'
+            }
+            @{
+                Label = 'duplicate case variants of CslType in JSON'
+                Value = '{"Name":"arg","CslType":"string","cslType":null,"Columns":[]}' | ConvertFrom-Json -AsHashtable
+                Message = '*contains ambiguous variants of the ''cslType'' field*'
+            }
+            @{
+                Label = 'non-array tabular Columns'
+                Value = [pscustomobject]@{ Name = 'rows'; CslType = $null; Columns = @{ Name = 'value' } }
+                Message = '*must have a Columns array*'
+            }
+        ) {
+            {
+                New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $Value -ErrorAction Stop
+            } | Should -Throw $Message
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+        }
+
+        It 'previews parameterized creation without a request or cache invalidation' {
+            Set-XdrCache -CacheKey XdrAdvancedHuntingFunction -Value 'warm list' -TTLMinutes 30
+            $preview = @(New-XdrAdvancedHuntingFunction -Name SyntheticFunction -KQLQuery 'print example=1' -InputParameters $stored.InputParameters -WhatIf 6>&1)
+            ($preview[-1].MessageData.Message | ConvertFrom-Json).InputParameters[0].Name | Should -BeExactly 'arg'
+            (Get-XdrCache -CacheKey XdrAdvancedHuntingFunction).Value | Should -BeExactly 'warm list'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
         }
 
         It 'does not delete from the replacement tenant when a detail read changes the connection' {

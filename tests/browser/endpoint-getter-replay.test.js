@@ -311,3 +311,20 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         }
     });
 }
+
+for (const browser of ['XDRay', 'XDRay Firefox']) {
+    test(`${browser} isolation and identity requests retain captured selectors and pagination`, async () => {
+        const capture = await loadCapture(browser);
+        const root = 'https://security.microsoft.com/apiproxy';
+        const urls = [
+            root + '/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=Windows',
+            root + '/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=MacOs',
+            root + '/aatp/odata/SecurityAlertExclusionDatas/?$count=true&$top=20&$skip=20',
+            root + '/aatp/odata/ExclusionEntityDatas/Global?$count=true&$top=20&$skip=0&$filter=ExclusionType%20eq%20%27Subnet%27',
+            root + '/aatp/odata/ExclusionEntityDatas/FirstSecurityAlert?$count=true&$top=20&$skip=0&$filter=ExclusionType%20eq%20%27User%27'
+        ];
+        const results = checkMockTransport(urls.map(url => capture({ method: 'GET', url })));
+        assert.deepEqual(results.map(result => result.transport?.uri), urls);
+        assert.ok(results.every(result => result.transport.method === 'GET'));
+    });
+}

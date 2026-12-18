@@ -338,6 +338,54 @@ Get-XdrXspmTopTarget
 Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | where RiskLevel == 'High'" -ScenarioName "CustomQuery"
 ```
 
+#### Exclusion and isolation settings
+
+The default collection reads emit one object per group, in the order shown below.
+Each group carries an unmodified `Payload`, including successful empty arrays.
+If a selected read fails, the command emits no groups.
+
+| Command and mode | Group fields | Payload |
+| --- | --- | --- |
+| `Get-XdrEndpointConfigurationAttackDisruptionExclusion` | `Area` = `Device`, `Scope` = `IP`, `DeviceTag`, or `DefaultDeviceTag` | Native response with `Exclusions` or `DefaultIdentifiers` |
+| `Get-XdrEndpointConfigurationIsolationAllowRule` | `OsPlatform` = `Windows` or `MacOs` | Rules array |
+| `Get-XdrIdentityGlobalExclusion` | `Scope` = `Global`, `ExclusionType` = `User`, `Computer`, `DomainName`, or `Subnet` | Excluded entities array |
+| `Get-XdrIdentityDetectionExclusion -DetectionName <name>` | `Scope` = `Detection`, `DetectionName`, `ExclusionType` in catalog order | Excluded entities array for each advertised type |
+
+```powershell
+Get-XdrEndpointConfigurationAttackDisruptionExclusion
+Get-XdrEndpointConfigurationIsolationAllowRule
+Get-XdrIdentityGlobalExclusion
+
+# Browse the detection catalog without reading excluded entities
+$catalog = Get-XdrIdentityDetectionExclusion
+$subnetDetections = Get-XdrIdentityDetectionExclusion -ExclusionType Subnet
+
+# Read all advertised exclusion types for one exact catalog name
+if ($subnetDetections.Count -gt 0) {
+    Get-XdrIdentityDetectionExclusion -DetectionName $subnetDetections[0].SecurityAlertTypeName
+}
+```
+
+The no-argument identity detection command returns the native catalog array with
+`SecurityAlertTypeName` and `ExclusionTypes`. `-ListDetections` explicitly selects
+the same mode, and either form accepts `-ExclusionType` to filter the catalog.
+A detection that advertises no types returns zero groups when selected by name
+alone. A name missing from the catalog or an explicit unsupported type produces
+an error.
+
+Explicit `-Type` returns the native device response directly. Explicit
+`-OsPlatform`, global `-ExclusionType`, and detection `-DetectionName` together with
+`-ExclusionType` return their native arrays as single pipeline objects.
+
+```powershell
+$deviceTags = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag
+$windowsRules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+$globalSubnets = Get-XdrIdentityGlobalExclusion -ExclusionType Subnet
+if ($subnetDetections.Count -gt 0) {
+    $detectionSubnets = Get-XdrIdentityDetectionExclusion -DetectionName $subnetDetections[0].SecurityAlertTypeName -ExclusionType Subnet
+}
+```
+
 #### Cloud Apps
 
 ```powershell

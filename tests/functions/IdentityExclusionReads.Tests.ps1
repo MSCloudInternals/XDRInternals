@@ -12,6 +12,8 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
                 [pscustomobject]@{ SecurityAlertTypeName = 'FirstSecurityAlert'; ExclusionTypes = 'User, Computer, Subnet' }
                 [pscustomobject]@{ SecurityAlertTypeName = 'SecondSecurityAlert'; ExclusionTypes = 'DomainName' }
             )
+            UseTypedEntities = $false
+            FailType = $null
             Entities = @([pscustomobject]@{ Id = 'fixture'; ExclusionType = 'Subnet'; SystemDisplayName = 'fixture' })
             Fault = ''
         }
@@ -20,7 +22,16 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
             $query = $uriObject.Query
             $offset = [int][regex]::Match($query, '\$skip=(\d+)').Groups[1].Value
             $state = $global:__xdrIdentityExclusionReadTest
-            $items = if ($uriObject.AbsolutePath -like '*/SecurityAlertExclusionDatas/') { $state.Catalog } else { $state.Entities }
+            if ($uriObject.AbsolutePath -like '*/SecurityAlertExclusionDatas/') {
+                $items = $state.Catalog
+            } elseif ($state.UseTypedEntities) {
+                $filter = [uri]::UnescapeDataString($query)
+                $type = [regex]::Match($filter, "ExclusionType eq '([^']+)'").Groups[1].Value
+                if ($type -eq $state.FailType) { throw "Synthetic $type failure" }
+                $items = @($state.Entities | Where-Object ExclusionType -CEQ $type)
+            } else {
+                $items = $state.Entities
+            }
             $pageItems = @($items | Select-Object -Skip $offset -First 20)
             $total = $items.Count
             switch ($state.Fault) {
@@ -57,6 +68,84 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Uri -ceq 'https://security.microsoft.com/apiproxy/aatp/odata/SecurityAlertExclusionDatas/?$count=true&$top=20&$skip=60'
         }
+    }
+
+    It 'defaults to the native catalog and supports a type-only catalog filter' {
+        $all = @(Get-XdrIdentityDetectionExclusion)
+        $all.Count | Should -Be 1
+        ($all[0] -is [array]) | Should -BeTrue
+        ($all[0].SecurityAlertTypeName -join ',') | Should -BeExactly 'FirstSecurityAlert,SecondSecurityAlert'
+        $filtered = Get-XdrIdentityDetectionExclusion -ExclusionType domainname
+        ($filtered -is [array]) | Should -BeTrue
+        $filtered.Count | Should -Be 1
+        $filtered[0].SecurityAlertTypeName | Should -BeExactly 'SecondSecurityAlert'
+        $global:__xdrIdentityExclusionReadTest.Catalog[1].ExclusionTypes = 'None'
+        $noMatches = Get-XdrIdentityDetectionExclusion -ExclusionType DomainName
+        ($noMatches -is [array]) | Should -BeTrue
+        $noMatches.Count | Should -Be 0
+        $global:__xdrIdentityExclusionReadTest.Catalog = @()
+        $empty = Get-XdrIdentityDetectionExclusion
+        ($empty -is [array]) | Should -BeTrue
+        $empty.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Uri -like '*ExclusionEntityDatas/*' }
+    }
+
+    It 'binds catalog and detection selectors to separate modes' {
+        { Get-XdrIdentityDetectionExclusion -ListDetections -DetectionName FirstSecurityAlert } | Should -Throw
+        { Get-XdrIdentityDetectionExclusion -ListDetections:$false } | Should -Throw '*ListDetections*'
+        { Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType '' } | Should -Throw
+        { Get-XdrIdentityGlobalExclusion -ExclusionType '' } | Should -Throw
+        Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'emits all four Global types with native entity arrays including empty groups' {
+        $global:__xdrIdentityExclusionReadTest.UseTypedEntities = $true
+        $groups = @(Get-XdrIdentityGlobalExclusion)
+        ($groups.ExclusionType -join ',') | Should -BeExactly 'User,Computer,DomainName,Subnet'
+        ($groups.Scope -join ',') | Should -BeExactly 'Global,Global,Global,Global'
+        $groups[0].PSObject.Properties.Name | Should -Not -Contain 'DetectionName'
+        ($groups[0].Payload -is [array]) | Should -BeTrue
+        $groups[0].Payload.Count | Should -Be 0
+        $groups[3].Payload[0].Id | Should -BeExactly 'fixture'
+        $groups[3].Payload[0].PSObject.Properties.Name | Should -Not -Contain 'Scope'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4 -ParameterFilter {
+            $Uri -clike '*/ExclusionEntityDatas/Global?*'
+        }
+    }
+
+    It 'reads only the selected detection in advertised type order' {
+        $global:__xdrIdentityExclusionReadTest.UseTypedEntities = $true
+        $global:__xdrIdentityExclusionReadTest.Catalog[0].ExclusionTypes = 'Subnet,User, Computer'
+        $groups = @(Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert)
+        ($groups.ExclusionType -join ',') | Should -BeExactly 'Subnet,User,Computer'
+        ($groups.Scope -join ',') | Should -BeExactly 'Detection,Detection,Detection'
+        ($groups.DetectionName -join ',') | Should -BeExactly 'FirstSecurityAlert,FirstSecurityAlert,FirstSecurityAlert'
+        $groups[0].Payload[0].Id | Should -BeExactly 'fixture'
+        ($groups[1].Payload -is [array]) | Should -BeTrue
+        $groups[1].Payload.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3 -ParameterFilter {
+            $Uri -clike '*/ExclusionEntityDatas/FirstSecurityAlert?*'
+        }
+    }
+
+    It 'returns zero groups for None and rejects an explicit unsupported type or absent detection' {
+        $global:__xdrIdentityExclusionReadTest.Catalog[0].ExclusionTypes = 'None'
+        @(Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert).Count | Should -Be 0
+        { Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType User } |
+            Should -Throw '*does not advertise*'
+        { Get-XdrIdentityDetectionExclusion -DetectionName firstsecurityalert } | Should -Throw '*exact entry*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Uri -like '*ExclusionEntityDatas/*' }
+    }
+
+    It 'emits no groups if a later type fails in either aggregate mode' {
+        $global:__xdrIdentityExclusionReadTest.UseTypedEntities = $true
+        $global:__xdrIdentityExclusionReadTest.FailType = 'Computer'
+        $observed = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrIdentityGlobalExclusion | ForEach-Object { $observed.Add($_) } } | Should -Throw '*Synthetic Computer failure*'
+        { Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert | ForEach-Object { $observed.Add($_) } } |
+            Should -Throw '*Synthetic Computer failure*'
+        $observed.Count | Should -Be 0
     }
 
     It 'uses a verified explicit detection and byte-encoded type query' {

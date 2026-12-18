@@ -101,10 +101,39 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
         $rules.Id | Should -Be @(1, 2)
     }
 
+    It 'emits both platforms in order with native arrays, including a cached empty array' {
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { ,@([pscustomobject]@{ Id = 'mac-rule' }) } -ModuleName XDRInternals -ParameterFilter { $Uri -like '*osPlatform=MacOs' }
+
+        $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
+        $groups = @(Get-XdrEndpointConfigurationIsolationAllowRule)
+        ($groups.OsPlatform -join ',') | Should -BeExactly 'Windows,MacOs'
+        ($groups[0].Payload -is [array]) | Should -BeTrue
+        $groups[0].Payload.Count | Should -Be 0
+        ($groups[1].Payload -is [array]) | Should -BeTrue
+        $groups[1].Payload[0].Id | Should -BeExactly 'mac-rule'
+        $groups[1].Payload[0].PSObject.Properties.Name | Should -Not -Contain 'OsPlatform'
+        $explicit = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs)
+        $explicit.Count | Should -Be 1
+        [object]::ReferenceEquals($groups[1].Payload, $explicit[0]) | Should -BeTrue
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'emits neither group after a later platform fails' {
+        Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw 'Synthetic MacOs failure' } -ModuleName XDRInternals -ParameterFilter { $Uri -like '*osPlatform=MacOs' }
+        $observed = [System.Collections.Generic.List[object]]::new()
+        { Get-XdrEndpointConfigurationIsolationAllowRule -Force | ForEach-Object { $observed.Add($_) } } |
+            Should -Throw '*Synthetic MacOs failure*'
+        $observed.Count | Should -Be 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
     It 'rejects unsupported platforms before preparing a connection' {
         Mock Invoke-RestMethod { throw 'Unexpected request' } -ModuleName XDRInternals
 
         { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Linux } | Should -Throw
+        { Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform '' } | Should -Throw
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }

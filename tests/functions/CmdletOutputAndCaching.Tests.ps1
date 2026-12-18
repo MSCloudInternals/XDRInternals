@@ -211,6 +211,217 @@ filters:
         }
     }
 
+    It 'refreshes the correct rules cache and blocks a duplicate after New with <mode>' -ForEach @(
+        @{ mode = 'tenant headers only'; tenant = 'tenant-a' }
+        @{ mode = 'a selected tenant'; tenant = 'tenant-a'; selected = $true }
+        @{ mode = 'the unscoped default'; tenant = '' }
+        @{ mode = 'a forced Get after warming the cache'; tenant = 'tenant-a'; force = $true }
+        @{ mode = 'a connection replacement during POST'; tenant = 'tenant-a'; drift = $true }
+    ) {
+        $ruleName = 'Pester New Cache Rule'
+        $rulePath = Join-Path $TestDrive 'new-cache-rule.yaml'
+        @{
+            name = $ruleName; platform = 'Windows'; scope = 'Organization'; table = 'DeviceEvents'
+            actionType = 'RegistryValueSet'; filters = @{ operator = 'And'; expressions = @() }
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rulePath
+
+        function global:ConvertFrom-Yaml {
+            [CmdletBinding()]
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            ConvertFrom-Json -InputObject $Yaml -AsHashtable
+        }
+
+        $headers = if ($tenant) { @{ 'x-tid' = $tenant; 'tenant-id' = $tenant } } else { @{} }
+        $original = InModuleScope XDRInternals -Parameters @{ FixtureHeaders = $headers; Selected = $selected } {
+            param($FixtureHeaders, $Selected)
+
+            $previous = @{ Cache = $script:XdrCacheStore; Headers = $script:headers; Session = $script:session }
+            $script:XdrCacheStore = @{}
+            $script:headers = $FixtureHeaders
+            if ($Selected) {
+                Set-XdrCache -CacheKey 'XdrTenantId' -Value 'tenant-a' -TTLMinutes 5
+            }
+            Set-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId tenant-b -Value @(
+                [pscustomobject]@{ ruleName = 'Tenant B existing rule' }
+            ) -TTLMinutes 5
+            $previous
+        }
+        $state = @{ Gets = 0; Rules = @([pscustomobject]@{ ruleName = 'Existing rule' }) }
+
+        Mock Get-XdrTenantContext {
+            [pscustomobject]@{ AuthInfo = [pscustomobject]@{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw "Unexpected custom collection request: $Method $Uri" } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $state.Gets++
+            return ,$state.Rules
+        } -ModuleName XDRInternals -ParameterFilter {
+            $Method -eq 'Get' -and $Uri.AbsolutePath -eq '/apiproxy/mtp/mdeCustomCollection/rules'
+        }
+        Mock Invoke-RestMethod {
+            $body = ConvertFrom-Json -InputObject $Body
+            $created = [pscustomobject]@{ ruleId = '44444444-4444-4444-4444-444444444444'; ruleName = $body.ruleName }
+            $state.Rules += $created
+            if ($drift) {
+                InModuleScope XDRInternals {
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
+                    Set-XdrCache -CacheKey 'XdrTenantId' -Value 'tenant-b' -TTLMinutes 5
+                }
+            }
+            $created
+        } -ModuleName XDRInternals -ParameterFilter {
+            $Method -eq 'Post' -and $Uri.AbsolutePath -eq '/apiproxy/mtp/mdeCustomCollection/rules'
+        }
+
+        try {
+            (Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop).ruleName | Should -BeExactly 'Existing rule'
+            $created = New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false -ErrorAction Stop
+            $created.ruleName | Should -BeExactly $ruleName
+            $state.Gets | Should -Be 1
+
+            if ($drift) {
+                (Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop).ruleName | Should -BeExactly 'Tenant B existing rule'
+                InModuleScope XDRInternals -Parameters @{ Original = $original; FixtureHeaders = $headers } {
+                    param($Original, $FixtureHeaders)
+
+                    $script:session = $Original.Session
+                    $script:headers = $FixtureHeaders
+                    Clear-XdrCache -CacheKey 'XdrTenantId'
+                }
+            }
+
+            $warmRules = @(Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop)
+            $getsAfterWarming = $state.Gets
+            {
+                New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false -ErrorAction Stop
+            } | Should -Throw '*already exists*'
+            $warmRules.ruleName | Should -Contain $ruleName
+            $getsAfterWarming | Should -Be 2
+            $state.Gets | Should -Be $getsAfterWarming
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Method -eq 'Post' }
+
+            if ($force) {
+                @(Get-XdrEndpointConfigurationCustomCollectionRule -Force -ErrorAction Stop).ruleName | Should -Contain $ruleName
+                $state.Gets | Should -Be 3
+            }
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            InModuleScope XDRInternals -Parameters @{ Original = $original } {
+                param($Original)
+
+                $script:XdrCacheStore = $Original.Cache
+                $script:headers = $Original.Headers
+                $script:session = $Original.Session
+            }
+        }
+    }
+
+    It 'keeps a multi-rule New invocation on its original connection in <mode>' -ForEach @(
+        @{ mode = 'normal import'; expectedRequests = @('GET:tenant-a', 'POST:tenant-a', 'GET:tenant-a', 'POST:tenant-a', 'GET:tenant-a', 'POST:tenant-a') }
+        @{ mode = 'WhatIf'; preview = $true; expectedRequests = @('GET:tenant-a') }
+        @{ mode = 'filter conversion drift'; drift = $true; expectedRequests = @('GET:tenant-a', 'POST:tenant-a', 'GET:tenant-a') }
+    ) {
+        $names = @('First fixture', 'Switching fixture', 'Last fixture')
+        $rules = foreach ($ruleName in $names) {
+            @{
+                name = $ruleName; platform = 'Windows'; scope = 'Organization'; table = 'DeviceNetworkEvents'
+                actionType = 'ConnectionSuccess'
+                filters = @{
+                    operator = 'And'
+                    expressions = @(@{ filter = 'Equals'; source = 'InitiatingProcessFileName'; values = @("$ruleName.exe") })
+                }
+            }
+        }
+        $firstPath = Join-Path $TestDrive 'multi-rule-first.yaml'
+        $secondPath = Join-Path $TestDrive 'multi-rule-second.yaml'
+        ConvertTo-Json -InputObject @($rules[0], $rules[1]) -Depth 10 | Set-Content -LiteralPath $firstPath
+        ConvertTo-Json -InputObject @($rules[2]) -Depth 10 | Set-Content -LiteralPath $secondPath
+
+        function global:ConvertFrom-Yaml {
+            [CmdletBinding()]
+            param([string]$Yaml, [switch]$AllDocuments)
+
+            ConvertFrom-Json -InputObject $Yaml -AsHashtable
+        }
+
+        $original = InModuleScope XDRInternals {
+            $previous = @{ Cache = $script:XdrCacheStore; Headers = $script:headers; Session = $script:session }
+            $script:XdrCacheStore = @{}
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+            Set-XdrCache -CacheKey 'XdrTenantId' -Value 'tenant-a' -TTLMinutes 5
+            $previous
+        }
+        $state = @{ Requests = @(); Converted = @(); Created = @(); Preview = @() }
+        Mock Get-XdrTenantContext {
+            @{ AuthInfo = @{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat {
+            $fileName = $Filters.expressions[0].values[0]
+            $state.Converted += $fileName
+            if ($drift -and $fileName -eq 'Switching fixture.exe') {
+                InModuleScope XDRInternals {
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
+                    Set-XdrCache -CacheKey 'XdrTenantId' -Value 'tenant-b' -TTLMinutes 5
+                }
+            }
+            @{ parsed = $true }
+        } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $state.Requests += "$(([string]$Method).ToUpperInvariant()):$($Headers['x-tid'])"
+            if ($Method -eq 'Get') {
+                return ,$state.Created
+            }
+
+            $request = ConvertFrom-Json -InputObject $Body
+            $created = [pscustomobject]@{ ruleId = [guid]::NewGuid().Guid; ruleName = $request.ruleName }
+            $state.Created += $created
+            $created
+        } -ModuleName XDRInternals
+        Mock Write-Host {
+            $message = -join $Object
+            if ($message -like '{*') {
+                $state.Preview += ConvertFrom-Json -InputObject $message
+            }
+        } -ModuleName XDRInternals
+
+        try {
+            $result = @(@($firstPath, $secondPath) |
+                New-XdrEndpointConfigurationCustomCollectionRule -WhatIf:([bool]$preview) -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable creationErrors)
+            $state.Requests | Should -Be $expectedRequests
+            $errors = @($creationErrors | Where-Object { $_.Exception.Message -like 'Failed to create custom collection rule*' })
+            if ($drift) {
+                $result.ruleName | Should -BeExactly $names[0]
+                $errors | Should -HaveCount 2
+                $errors[0].Exception.Message | Should -Match 'Switching fixture.*XDR connection changed'
+                $errors[1].Exception.Message | Should -Match 'Last fixture.*XDR connection changed'
+                $state.Converted | Should -Be @('First fixture.exe', 'Switching fixture.exe')
+                Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter {
+                    $Method -eq 'Post' -and $Headers['x-tid'] -eq 'tenant-b'
+                }
+            } elseif ($preview) {
+                $errors | Should -HaveCount 0
+                $result | Should -HaveCount 0
+                $state.Preview.ruleName | Should -Be $names
+                @($state.Preview | Where-Object isEnabled) | Should -HaveCount 0
+            } else {
+                $errors | Should -HaveCount 0
+                $result.ruleName | Should -Be $names
+            }
+        } finally {
+            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            InModuleScope XDRInternals -Parameters @{ Original = $original } {
+                param($Original)
+
+                $script:XdrCacheStore = $Original.Cache
+                $script:headers = $Original.Headers
+                $script:session = $Original.Session
+            }
+        }
+    }
+
     It 'includes API error details when custom collection rule creation fails' {
         $rulePath = Join-Path $TestDrive 'custom-collection-rule-error.yaml'
         'name: Pester Error Rule' | Set-Content -Path $rulePath -Encoding UTF8
@@ -299,7 +510,17 @@ filters:
         $ruleErrors[0].Exception.Message | Should -Match "'Broken Rule'.*Missing required property: scope"
     }
 
-    It 'sends tags from YAML when creating a tag-scoped custom collection rule' {
+    It 'sends exact tags when creating a custom collection rule with <name>' -ForEach @(
+        @{ name = 'Organization and stale tags'; scope = 'Organization'; suppliedTags = @('Servers'); expectedTags = 'null' }
+        @{ name = 'a single selected tag'; scope = 'Tags'; suppliedTags = [System.Collections.Generic.List[object]]@('Servers'); expectedTags = '["Servers"]' }
+        @{ name = 'multiple selected tags'; scope = 'Tags'; suppliedTags = @('Servers', 'Pilot'); expectedTags = '["Servers","Pilot"]' }
+        @{ name = 'a scalar tag'; scope = 'Tags'; suppliedTags = 'Servers'; expectedTags = '["Servers"]' }
+        @{
+            name = 'ordered structured and primitive tags'; scope = 'Tags'
+            suppliedTags = [System.Collections.Generic.List[object]]@([pscustomobject][ordered]@{ name = 'Pilot'; ids = @(2, 1) }, 17, $true, 17)
+            expectedTags = '[{"name":"Pilot","ids":[2,1]},17,true,17]'
+        }
+    ) {
         $rulePath = Join-Path $TestDrive 'custom-collection-rule-tags.yaml'
         'name: Pester Tag Rule' | Set-Content -Path $rulePath -Encoding UTF8
 
@@ -313,17 +534,19 @@ filters:
 
         function global:ConvertFrom-Yaml {
             param([string]$Yaml, [switch]$AllDocuments)
+        }
 
+        Mock ConvertFrom-Yaml {
             @{
                 name       = 'Pester Tag Rule'
                 platform   = 'Windows'
-                scope      = 'Tags'
-                tags       = [System.Collections.Generic.List[object]]@('Servers')
+                scope      = $scope
+                tags       = $suppliedTags
                 table      = 'DeviceScriptEvents'
                 actionType = 'AmsiScriptContent'
                 filters    = @{ operator = 'And'; expressions = @() }
             }
-        }
+        } -ModuleName XDRInternals
 
         try {
             $null = New-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -Confirm:$false
@@ -332,7 +555,10 @@ filters:
         }
 
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-            $Method -eq 'Post' -and $Body -match '"tags":\s*\[\s*"Servers"\s*\]'
+            $request = ConvertFrom-Json -InputObject $Body -AsHashtable
+            $Method -eq 'Post' -and $Uri.AbsolutePath -eq '/apiproxy/mtp/mdeCustomCollection/rules' -and
+            $request.scope -ceq $scope -and $request.isEnabled -eq $false -and $request.Contains('tags') -and
+            (ConvertTo-Json -InputObject $request.tags -Compress) -ceq $expectedTags
         }
     }
 
@@ -397,6 +623,10 @@ filters:
     }
 
     It 'returns updated custom collection rules to the pipeline' {
+        Mock Get-XdrCache {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:headers = @{ 'x-tid' = 'custom-collection-fixture'; 'tenant-id' = 'custom-collection-fixture' }
+        }
         $existingRule = [pscustomobject]@{
             ruleId              = '22222222-2222-2222-2222-222222222222'
             ruleName            = 'Existing Rule'
@@ -450,59 +680,457 @@ filters:
         }
     }
 
-    It 'clears tags on YAML updates to Organization and inherits omitted tags for Tags scope' {
+    It 'sends exact tags for <name> through <inputKind>' -ForEach @(
+        foreach ($inputKind in 'YAML', 'InputObject') {
+            @{ inputKind = $inputKind; name = 'Organization and stale tags'; scope = 'Organization'; suppliedTags = @('Stale'); existingTags = @('Servers'); expectedTags = 'null' }
+            @{ inputKind = $inputKind; name = 'explicit selected tags'; scope = 'Tags'; suppliedTags = @('Pilot'); existingTags = @('Servers'); expectedTags = '["Pilot"]' }
+            @{ inputKind = $inputKind; name = 'omitted selected tags'; scope = 'Tags'; suppliedTags = $null; existingTags = @('Servers'); expectedTags = '["Servers"]' }
+            @{ inputKind = $inputKind; name = 'explicit null selected tags'; scope = 'Tags'; setNull = $true; suppliedTags = $null; existingTags = @('Servers'); expectedTags = '["Servers"]' }
+            @{ inputKind = $inputKind; name = 'a scalar tag'; scope = 'Tags'; suppliedTags = 'Pilot'; existingTags = @('Servers'); expectedTags = '["Pilot"]' }
+            @{
+                inputKind = $inputKind; name = 'ordered structured and primitive tags'; scope = 'Tags'
+                suppliedTags = [System.Collections.Generic.List[object]]@([ordered]@{ name = 'Pilot'; ids = @(2, 1) }, 17, $true, 17)
+                existingTags = @('Servers')
+                expectedTags = '[{"name":"Pilot","ids":[2,1]},17,true,17]'
+            }
+            @{ inputKind = $inputKind; name = 'empty selected tags'; scope = 'Tags'; suppliedTags = @(); existingTags = @('Servers', 'Pilot'); expectedTags = '["Servers","Pilot"]' }
+            @{ inputKind = $inputKind; name = 'missing selected tags with no fallback'; scope = 'Tags'; suppliedTags = @(); existingTags = @(); expectedTags = $null }
+        }
+    ) {
         $ruleId = '22222222-2222-2222-2222-222222222222'
-        $rulePath = Join-Path $TestDrive 'custom-collection-update.yaml'
-        $rule = [ordered]@{
-            name       = 'Existing Rule'
-            enabled    = $false
-            platform   = 'Windows'
-            scope      = 'Organization'
-            table      = 'DeviceEvents'
-            actionType = 'RegistryValueSet'
-            filters    = @{}
+        Mock Get-XdrCache {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:headers = @{ 'x-tid' = 'custom-collection-fixture'; 'tenant-id' = 'custom-collection-fixture' }
         }
         Mock Get-XdrTenantContext {
             @{ AuthInfo = @{ UserName = 'pester@contoso.com' } }
         } -ModuleName XDRInternals
         Mock Get-XdrEndpointConfigurationCustomCollectionRule {
             [pscustomobject]@{
-                ruleId = '22222222-2222-2222-2222-222222222222'
-                scope  = 'Tags'
-                tags   = @('Servers')
+                ruleId    = $ruleId
+                scope     = 'Tags'
+                tags      = $existingTags
+                version   = 3
+                updateKey = 'update-key'
             }
         } -ModuleName XDRInternals
         Mock ConvertTo-ApiFilterFormat { @{} } -ModuleName XDRInternals
         Mock Invoke-RestMethod {} -ModuleName XDRInternals
         Mock Clear-XdrCache {} -ModuleName XDRInternals
 
-        function global:ConvertFrom-Yaml {
-            [CmdletBinding()]
-            param([string]$Yaml)
+        if ($inputKind -eq 'YAML') {
+            $rule = @{
+                name       = 'Existing Rule'
+                enabled    = $false
+                platform   = 'Windows'
+                scope      = $scope
+                table      = 'DeviceEvents'
+                actionType = 'RegistryValueSet'
+                filters    = @{}
+            }
+            if ($setNull -or $null -ne $suppliedTags) {
+                $rule.tags = $suppliedTags
+            }
+            $rulePath = Join-Path $TestDrive 'custom-collection-update.yaml'
+            $rule | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $rulePath
+            $parameters = @{ FilePath = $rulePath; RuleId = $ruleId }
 
-            ConvertFrom-Json -InputObject $Yaml -AsHashtable
+            function global:ConvertFrom-Yaml {
+                [CmdletBinding()]
+                param([string]$Yaml)
+
+                ConvertFrom-Json -InputObject $Yaml -AsHashtable
+            }
+        } else {
+            $rule = [pscustomobject]@{
+                ruleId     = $ruleId
+                ruleName   = 'Existing Rule'
+                isEnabled  = $false
+                platform   = 'Windows'
+                scope      = $scope
+                table      = 'DeviceEvents'
+                actionType = 'RegistryValueSet'
+                filters    = @{}
+            }
+            if ($setNull -or $null -ne $suppliedTags) {
+                $rule | Add-Member -NotePropertyName tags -NotePropertyValue $suppliedTags
+            }
+            $parameters = @{ InputObject = $rule }
         }
 
         try {
-            $rule | ConvertTo-Json | Set-Content -LiteralPath $rulePath
-            Set-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -RuleId $ruleId -Confirm:$false -ErrorAction Stop
-
-            $rule.scope = 'Tags'
-            $rule | ConvertTo-Json | Set-Content -LiteralPath $rulePath
-            Set-XdrEndpointConfigurationCustomCollectionRule -FilePath $rulePath -RuleId $ruleId -Confirm:$false -ErrorAction Stop
+            if ($null -eq $expectedTags) {
+                { Set-XdrEndpointConfigurationCustomCollectionRule @parameters -BypassCache -Confirm:$false -ErrorAction Stop } |
+                    Should -Throw "*scope 'Tags' but no 'tags'*"
+                Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+                Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+            } else {
+                Set-XdrEndpointConfigurationCustomCollectionRule @parameters -Confirm:$false -ErrorAction Stop
+                Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                    $request = ConvertFrom-Json -InputObject $Body -AsHashtable
+                    $Method -eq 'Put' -and $Uri.AbsolutePath -eq "/apiproxy/mtp/mdeCustomCollection/rules/$ruleId" -and
+                    $request.scope -ceq $scope -and $request.isEnabled -eq $false -and $request.Contains('tags') -and
+                    (ConvertTo-Json -InputObject $request.tags -Compress) -ceq $expectedTags -and
+                    $request.version -eq 3 -and $request.updateKey -ceq 'update-key'
+                }
+                Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 1 -Exactly
+            }
+            if ($inputKind -eq 'InputObject') {
+                (ConvertTo-Json -InputObject $rule.tags -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $suppliedTags -Compress)
+            }
         } finally {
-            Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            if ($inputKind -eq 'YAML') {
+                Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'handles <name> through the real custom collection getter and cache (<inputKind>)' -ForEach @(
+        @{ name = 'a removed tags property'; edit = 'Remove' }
+        @{ name = 'an explicit null tags property'; edit = 'Null' }
+        @{ name = 'an empty tags collection'; edit = 'Empty' }
+        @{ name = 'an explicit scalar tag'; edit = 'Explicit'; expectedTags = '["Pilot"]' }
+        @{ name = 'a genuinely empty persisted selection'; edit = 'Empty'; persistedEmpty = $true; expectedError = "*scope 'Tags' but no 'tags'*" }
+        @{ name = 'a different persisted version'; edit = 'Empty'; refreshChanges = @{ version = 4 }; expectedError = '*while reloading its tags*' }
+        @{ name = 'a different persisted update key'; edit = 'Empty'; refreshChanges = @{ updateKey = 'new-key' }; expectedError = '*while reloading its tags*' }
+        @{ name = 'a different persisted scope'; edit = 'Empty'; refreshChanges = @{ scope = 'Organization' }; expectedError = '*while reloading its tags*' }
+        @{ name = 'a disappeared rule'; edit = 'Empty'; refreshChanges = @{ ruleId = '33333333-3333-3333-3333-333333333333' }; expectedError = '*while reloading its tags*' }
+        foreach ($case in @(
+            @{ name = 'versions and keys missing from both reads'; missingFields = @('version', 'updateKey') }
+            @{ name = 'an empty refreshed version array'; refreshChanges = @{ version = @() } }
+            @{ name = 'a singleton refreshed version array'; refreshChanges = @{ version = @(3) } }
+            @{ name = 'a string version in both reads'; cachedChanges = @{ version = '3' } }
+            @{ name = 'a negative version in both reads'; cachedChanges = @{ version = -1 } }
+            @{ name = 'an overflowing version in both reads'; cachedChanges = @{ version = 2147483648L } }
+            @{ name = 'a fractional version in both reads'; cachedChanges = @{ version = 3.5 } }
+            @{ name = 'an empty refreshed key array'; refreshChanges = @{ updateKey = @() } }
+            @{ name = 'a singleton refreshed key array'; refreshChanges = @{ updateKey = @('update-key') } }
+            @{ name = 'a blank key in both reads'; cachedChanges = @{ updateKey = ' ' } }
+            @{ name = 'an invisible character in a refreshed key'; refreshChanges = @{ updateKey = "update-`u{00AD}key" } }
+            @{ name = 'an empty refreshed scope array'; refreshChanges = @{ scope = @() } }
+            @{ name = 'an invisible character in a refreshed scope'; refreshChanges = @{ scope = "Ta`u{00AD}gs" } }
+            @{ name = 'an array containing the expected ID'; refreshChanges = @{ ruleId = @('22222222-2222-2222-2222-222222222222') } }
+            @{ name = 'an invisible character in a refreshed ID'; refreshChanges = @{ ruleId = "22222222-`u{00AD}2222-2222-2222-222222222222" } }
+        )) {
+            if ($case['cachedChanges'] -or $case['missingFields']) {
+                $case + @{ edit = 'Empty'; expectedError = '*invalid persisted*'; expectedReads = 1 }
+            } else {
+                $case + @{ edit = 'Empty'; expectedError = '*while reloading its tags*' }
+            }
+        }
+        @{ name = 'a detached caller ID with an invisible character'; edit = 'DetachedId'; expectedError = '*Expected exactly one*'; expectedReads = 1 }
+        foreach ($format in 'YAML', 'InputObject') {
+            foreach ($case in @(
+                @{ name = 'a rejected refresh with a missing key'; refreshChanges = @{ updateKey = $null }; retryError = '*invalid persisted*' }
+                @{ name = 'a rejected refresh with an invalid version'; refreshChanges = @{ version = -1 }; retryError = '*invalid persisted*' }
+                @{ name = 'a rejected refresh with an array scope'; refreshChanges = @{ scope = @('Tags') }; retryError = '*invalid persisted*' }
+                @{ name = 'a rejected refresh with an array ID'; refreshChanges = @{ ruleId = @('22222222-2222-2222-2222-222222222222') }; retryError = '*Expected exactly one*' }
+                @{ name = 'a rejected refresh with a wrapped rule'; wrapRefresh = $true; retryError = '*Expected exactly one*' }
+            )) {
+                $case + @{ inputKind = $format; edit = 'Empty'; expectedError = '*while reloading its tags*'; expectedReads = 3; evicted = $true }
+            }
+            @{
+                name = 'a connection replacement during recovery'; inputKind = $format
+                edit = 'Empty'; replaceConnection = $true; expectedError = '*XDR connection changed*'; expectedReads = 2; evicted = $true
+            }
+            @{
+                name = 'a cached rule with populated tags and an invalid update key'; inputKind = $format
+                edit = 'Keep'; cachedChanges = @{ updateKey = @() }; expectedError = '*invalid persisted*'
+                retryError = '*invalid persisted*'; expectedReads = 1
+            }
+        }
+        @{
+            name = 'a mixed pipeline after a connection replacement'; inputKind = 'InputObject'
+            edit = 'Empty'; replaceConnection = $true; mixedPipeline = $true; expectedError = '*XDR connection changed*'; expectedReads = 2; evicted = $true
+        }
+        @{
+            name = 'a YAML filter conversion changing connection without recovery'; inputKind = 'YAML'
+            edit = 'Keep'; replaceAfterRecovery = $true; expectedError = '*XDR connection changed*'; expectedReads = 1
+        }
+        @{
+            name = 'a redirect response during recovery'; inputKind = 'InputObject'
+            edit = 'Empty'; redirectRecovery = $true; expectedError = '*302*'; expectedReads = 2; evicted = $true
+        }
+        @{
+            name = 'a connection replacement after recovery'; inputKind = 'YAML'
+            edit = 'Empty'; replaceAfterRecovery = $true; expectedError = '*XDR connection changed*'; expectedReads = 2; evicted = $true
+        }
+        @{ name = 'an already forced read of a genuinely empty selection'; edit = 'Null'; persistedEmpty = $true; bypass = $true; expectedError = "*scope 'Tags' but no 'tags'*" }
+    ) {
+        $ruleId = '22222222-2222-2222-2222-222222222222'
+        $fixture = @{
+            ruleId              = $ruleId
+            ruleName            = 'Existing Rule'
+            isEnabled           = $false
+            platform            = 'Windows'
+            scope               = 'Tags'
+            table               = 'DeviceEvents'
+            actionType          = 'RegistryValueSet'
+            filters             = @{}
+            tags                = @([ordered]@{ name = 'Servers'; ids = @(2, 1) })
+            createdBy           = 'creator@contoso.com'
+            creationDateTimeUtc = '2026-01-01T00:00:00Z'
+            version             = 3
+            updateKey           = 'update-key'
+        }
+        if ($persistedEmpty) {
+            $fixture.tags = @()
+        }
+        foreach ($field in $missingFields) {
+            $fixture.Remove($field)
+        }
+        if ($cachedChanges) {
+            foreach ($field in $cachedChanges.Keys) {
+                $fixture[$field] = $cachedChanges[$field]
+            }
         }
 
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-            $request = ConvertFrom-Json -InputObject $Body -AsHashtable
-            $Method -eq 'Put' -and $request.scope -eq 'Organization' -and
-            $request.Contains('tags') -and $null -eq $request.tags
+        Mock Get-XdrTenantContext {
+            @{ AuthInfo = @{ UserName = 'pester@contoso.com' } }
+        } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            throw "Unexpected custom collection request: $Method $Uri"
+        } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            $readState.Count++
+            if ($readState.Count -gt 1) {
+                if (-not [object]::ReferenceEquals($WebSession, $originalSession) -or $Headers['x-tid'] -ne 'custom-collection-fixture') {
+                    throw 'Recovery did not use the original transport.'
+                }
+                if ($readState.Count -eq 2 -and -not $bypass -and $MaximumRedirection -ne 0) {
+                    throw 'Recovery did not disable HTTP redirects.'
+                }
+                if ($readState.Count -eq 2 -and -not $bypass) {
+                    # PowerShell changes the shared WebSession when MaximumRedirection is bound.
+                    $WebSession.MaximumRedirection = $MaximumRedirection
+                }
+                if ($redirectRecovery) {
+                    throw 'HTTP 302 redirect rejected.'
+                }
+                if ($replaceConnection) {
+                    InModuleScope XDRInternals {
+                        $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                        $script:headers = @{ 'x-tid' = 'other-tenant'; 'tenant-id' = 'other-tenant' }
+                        Set-XdrCache -CacheKey 'XdrTenantId' -Value 'other-tenant' -TTLMinutes 5
+                    }
+                }
+            }
+            $row = $fixture.Clone()
+            if ($readState.Count -gt 1 -and $refreshChanges) {
+                foreach ($field in $refreshChanges.Keys) {
+                    $row[$field] = $refreshChanges[$field]
+                }
+            }
+            if ($mixedPipeline) {
+                $secondRow = $fixture.Clone()
+                $secondRow.ruleId = '33333333-3333-3333-3333-333333333333'
+                $secondRow.ruleName = 'Second Rule'
+                $json = ConvertTo-Json -InputObject @($row, $secondRow) -Depth 10
+                ConvertFrom-Json -InputObject $json -NoEnumerate
+                return
+            }
+            $json = ConvertTo-Json -InputObject $row -Depth 10
+            if ($wrapRefresh -and $readState.Count -gt 1) {
+                ConvertFrom-Json -InputObject "[[$json]]" -NoEnumerate
+            } else {
+                ConvertFrom-Json -InputObject "[$json]" -NoEnumerate
+            }
+        } -ModuleName XDRInternals -ParameterFilter {
+            $Method -eq 'Get' -and $Uri.AbsolutePath -eq '/apiproxy/mtp/mdeCustomCollection/rules'
         }
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-            $request = ConvertFrom-Json -InputObject $Body -AsHashtable
-            $Method -eq 'Put' -and $request.scope -eq 'Tags' -and
-            $request.tags -is [array] -and $request.tags.Count -eq 1 -and $request.tags[0] -ceq 'Servers'
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ ruleId = $ruleId }
+        } -ModuleName XDRInternals -ParameterFilter {
+            $Method -eq 'Put' -and $Uri.AbsolutePath -eq "/apiproxy/mtp/mdeCustomCollection/rules/$ruleId"
+        }
+
+        if ($replaceAfterRecovery) {
+            Mock ConvertTo-ApiFilterFormat {
+                InModuleScope XDRInternals {
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'other-tenant'; 'tenant-id' = 'other-tenant' }
+                    Set-XdrCache -CacheKey 'XdrTenantId' -Value 'other-tenant' -TTLMinutes 5
+                }
+                @{}
+            } -ModuleName XDRInternals
+        }
+        $readState = @{ Count = 0 }
+        $originalSession = InModuleScope XDRInternals {
+            $script:headers = @{ 'x-tid' = 'custom-collection-fixture'; 'tenant-id' = 'custom-collection-fixture' }
+            $script:session.MaximumRedirection = 4
+            $script:session
+        }
+        $originalCache = InModuleScope XDRInternals {
+            $previousCache = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            Set-XdrCache -CacheKey 'XdrTenantId' -Value 'custom-collection-fixture' -TTLMinutes 5
+            Set-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId 'other-tenant' -Value 'other baseline' -TTLMinutes 5
+            return $previousCache
+        }
+        try {
+            $rules = @(Get-XdrEndpointConfigurationCustomCollectionRule -Force -ErrorAction Stop)
+            $rule = $rules[0]
+            switch ($edit) {
+                'Remove' { $rule.PSObject.Properties.Remove('tags') }
+                'Null' { $rule.tags = $null }
+                'Empty' { $rule.tags = @() }
+                'Explicit' { $rule.tags = 'Pilot' }
+            }
+            $cachedRules = @(Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop)
+            [object]::ReferenceEquals($rule, $cachedRules[0]) | Should -BeTrue
+            $readState.Count | Should -Be 1
+
+            $parameters = @{ BypassCache = [bool]$bypass; Confirm = $false; ErrorAction = 'Stop' }
+            if ($inputKind -eq 'YAML') {
+                function global:ConvertFrom-Yaml {
+                    param([string]$Yaml)
+                    ConvertFrom-Json -InputObject $Yaml -AsHashtable
+                }
+
+                $rulePath = Join-Path $TestDrive 'repeat-custom-collection.json'
+                @{
+                    name = $fixture.ruleName; enabled = $false; platform = $fixture.platform; scope = 'Tags'
+                    table = $fixture.table; actionType = $fixture.actionType; filters = @{ operator = 'And'; expressions = @() }
+                } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rulePath
+                $parameters.FilePath = $rulePath
+                $parameters.RuleId = $ruleId
+            } else {
+                $parameters.InputObject = $rule
+                if ($edit -eq 'DetachedId') {
+                    $detached = $rule.PSObject.Copy()
+                    $detached.ruleId = "22222222-`u{00AD}2222-2222-2222-222222222222"
+                    $parameters.InputObject = $detached
+                }
+            }
+
+            if ($expectedError) {
+                if ($mixedPipeline) {
+                    @($rule, $rules[1]) | Set-XdrEndpointConfigurationCustomCollectionRule -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable pipelineErrors
+                    $pipelineErrors = @($pipelineErrors | Where-Object { $_.Exception.Message -like 'Failed to update custom collection rule*' })
+                    $pipelineErrors | Should -HaveCount 2
+                    $pipelineErrors[0].Exception.Message | Should -BeLike $expectedError
+                    $pipelineErrors[1].Exception.Message | Should -BeLike $expectedError
+                } else {
+                    { Set-XdrEndpointConfigurationCustomCollectionRule @parameters } | Should -Throw $expectedError
+                }
+                if ($evicted) {
+                    InModuleScope XDRInternals { Get-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId 'custom-collection-fixture' } |
+                        Should -BeNullOrEmpty
+                    InModuleScope XDRInternals { (Get-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId 'other-tenant').Value } |
+                        Should -BeExactly 'other baseline'
+                }
+                if ($retryError) {
+                    { Set-XdrEndpointConfigurationCustomCollectionRule @parameters } | Should -Throw $retryError
+                }
+                Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Method -eq 'Put' }
+            } else {
+                if (-not $expectedTags) {
+                    $expectedTags = '[{"name":"Servers","ids":[2,1]}]'
+                }
+                $result = Set-XdrEndpointConfigurationCustomCollectionRule @parameters
+                $result.ruleId | Should -BeExactly $ruleId
+                Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                    if ($Method -ne 'Put') { return $false }
+                    $request = ConvertFrom-Json -InputObject $Body -AsHashtable
+                    $request.scope -ceq 'Tags' -and $request.isEnabled -eq $false -and
+                    [object]::ReferenceEquals($WebSession, $originalSession) -and $Headers['x-tid'] -ceq 'custom-collection-fixture' -and
+                    (ConvertTo-Json -InputObject $request.tags -Compress) -ceq $expectedTags -and
+                    $request.createdBy -ceq $fixture.createdBy -and $request.version -eq 3 -and $request.updateKey -ceq 'update-key'
+                }
+            }
+
+            if (-not $expectedReads) {
+                $expectedReads = if ($edit -eq 'Explicit') { 1 } else { 2 }
+            }
+            $readState.Count | Should -Be $expectedReads
+            $originalSession.MaximumRedirection | Should -Be 4
+        } finally {
+            if ($inputKind -eq 'YAML') {
+                Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            }
+            InModuleScope XDRInternals -Parameters @{ OriginalCache = $originalCache } {
+                param($OriginalCache)
+                $script:XdrCacheStore = $OriginalCache
+            }
+        }
+    }
+
+    It 'preserves tenant B rules across a drifting initial <entryPoint> read and Set retry' -ForEach @(
+        @{ entryPoint = 'Get' }
+        @{ entryPoint = 'Set object' }
+        @{ entryPoint = 'Set YAML' }
+    ) {
+        $ruleId = '22222222-2222-2222-2222-222222222222'
+        $ruleA = [pscustomobject]@{
+            ruleId = $ruleId; ruleName = 'A fixture'; isEnabled = $false; scope = 'Organization'
+            platform = 'Windows'; table = 'DeviceEvents'; actionType = 'RegistryValueSet'; filters = @{}
+            version = 3; updateKey = 'tenant-a-key'
+        }
+        $ruleB = [pscustomobject]@{
+            ruleId = '33333333-3333-3333-3333-333333333333'; ruleName = 'B fixture'; scope = 'Organization'
+            version = 6; updateKey = 'tenant-b-key'
+        }
+        $sessionA = InModuleScope XDRInternals {
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+            $script:session
+        }
+        $originalCache = InModuleScope XDRInternals -Parameters @{ RuleB = $ruleB } {
+            param($RuleB)
+            $previous = $script:XdrCacheStore
+            $script:XdrCacheStore = @{}
+            Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-a' -TTLMinutes 5
+            Set-XdrCache -CacheKey XdrEndpointConfigurationCustomCollectionRule -TenantId tenant-b -Value @($RuleB) -TTLMinutes 5
+            return $previous
+        }
+        Mock Get-XdrTenantContext { @{ AuthInfo = @{ UserName = 'pester@contoso.com' } } } -ModuleName XDRInternals
+        Mock ConvertTo-ApiFilterFormat { @{} } -ModuleName XDRInternals
+        Mock Invoke-RestMethod { throw 'Unexpected transport' } -ModuleName XDRInternals
+        Mock Invoke-RestMethod {
+            [object]::ReferenceEquals($WebSession, $sessionA) | Should -BeTrue
+            $Headers['tenant-id'] | Should -BeExactly 'tenant-a'
+            InModuleScope XDRInternals {
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
+                Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-b' -TTLMinutes 5
+            }
+            $ruleA
+        } -ModuleName XDRInternals -ParameterFilter { $Method -eq 'Get' }
+
+        try {
+            $parameters = @{ InputObject = $ruleA; Confirm = $false; ErrorAction = 'Stop' }
+            if ($entryPoint -eq 'Set YAML') {
+                function global:ConvertFrom-Yaml {
+                    param([string]$Yaml)
+                    ConvertFrom-Json -InputObject $Yaml -AsHashtable
+                }
+                $rulePath = Join-Path $TestDrive 'drifting-custom-collection.json'
+                @{
+                    name = $ruleA.ruleName; enabled = $false; platform = $ruleA.platform; scope = $ruleA.scope
+                    table = $ruleA.table; actionType = $ruleA.actionType; filters = @{}
+                } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rulePath
+                $parameters.Remove('InputObject')
+                $parameters.FilePath = $rulePath
+                $parameters.RuleId = $ruleId
+            }
+
+            if ($entryPoint -eq 'Get') {
+                { Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop } | Should -Throw '*XDR connection changed*'
+            } else {
+                { Set-XdrEndpointConfigurationCustomCollectionRule @parameters } | Should -Throw '*XDR connection changed*'
+            }
+            (Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop).updateKey | Should -BeExactly 'tenant-b-key'
+            { Set-XdrEndpointConfigurationCustomCollectionRule @parameters } | Should -Throw '*Expected exactly one custom collection rule*'
+            (Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop).updateKey | Should -BeExactly 'tenant-b-key'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Method -eq 'Get' }
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Method -eq 'Put' }
+        } finally {
+            if ($entryPoint -eq 'Set YAML') {
+                Remove-Item Function:\ConvertFrom-Yaml -ErrorAction SilentlyContinue
+            }
+            InModuleScope XDRInternals -Parameters @{ OriginalCache = $originalCache } {
+                param($OriginalCache)
+                $script:XdrCacheStore = $OriginalCache
+            }
         }
     }
 

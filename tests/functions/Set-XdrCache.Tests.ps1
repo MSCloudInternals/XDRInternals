@@ -72,6 +72,33 @@ Describe 'Get-XdrTenantContext caching' -Tag 'Functions', 'Cache' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Headers['tenant-id'] -eq 'tenant-b' }
     }
 
+    It 'preserves tenant B context when <origin> changes tenants during a read' -ForEach @(
+        @{ origin = 'a connected session'; bootstrap = $false }
+        @{ origin = 'an unscoped bootstrap session'; bootstrap = $true }
+    ) {
+        if (-not $bootstrap) {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        }
+        InModuleScope XDRInternals {
+            Set-XdrCache -CacheKey XdrTenantContext -TenantId tenant-b -Value @{ Tenant = 'original-b' } -TTLMinutes 5
+        }
+
+        Mock Invoke-RestMethod -ModuleName XDRInternals {
+            if ($bootstrap) {
+                InModuleScope XDRInternals {
+                    Set-XdrCache -CacheKey XdrTenantId -Value 'tenant-b' -TTLMinutes 5
+                }
+            } else {
+                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+            }
+            [pscustomobject]@{ Tenant = 'response-from-original-connection' }
+        }
+
+        { Get-XdrTenantContext -Force -ErrorAction Stop } | Should -Throw '*XDR connection changed*'
+        (Get-XdrTenantContext -ErrorAction Stop).Tenant | Should -BeExactly 'original-b'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
     It 'refreshes an expired context without forcing the read' {
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
         InModuleScope XDRInternals {

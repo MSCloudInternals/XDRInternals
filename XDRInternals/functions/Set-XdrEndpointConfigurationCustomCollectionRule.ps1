@@ -62,15 +62,19 @@
         - name: Rule name (string)
         - enabled: Rule enabled status (boolean)
         - platform: Target platform (Windows, Linux, macOS)
-        - scope: Rule scope (Organization)
+        - scope: Rule scope (Organization or Tags)
         - table: Target table (DeviceFileEvents, DeviceNetworkEvents, etc.)
         - actionType: Event type to collect
         - filters: Filter expressions object
 
         Optional YAML properties:
         - description: Rule description (string)
-        - tags: Device tags the rule applies to. When omitted, the existing rule's tags are kept.
-          Use the same structure that Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML exports.
+        - tags: Device tags the rule applies to. Use the same structure that
+          Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML exports.
+
+        With either input format, Organization scope clears tags. Tags scope uses the supplied
+        selection or reuses the existing tags when the input omits tags or supplies null or an
+        empty collection. Tags scope requires a selection before the update can be submitted.
 
         When using InputObject, the following API properties are required:
         - ruleId: The rule identifier (GUID)
@@ -94,7 +98,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Initialize-XdrCollectionReadConnection
 
         # Check if ConvertFrom-Yaml is available when using YAML parameter set
         if ($PSCmdlet.ParameterSetName -eq 'YAML' -and -not (Get-Command ConvertFrom-Yaml -ErrorAction SilentlyContinue)) {
@@ -106,14 +110,20 @@
         }
 
         # Get current user for lastModifiedBy field
+        Assert-XdrPortalConnection -Connection $connection
         $tenantContext = Get-XdrTenantContext -ErrorAction Stop -Force:$BypassCache
+        Assert-XdrPortalConnection -Connection $connection
         $lastModifiedBy = $tenantContext.AuthInfo.UserName
         if (-not $lastModifiedBy) {
             throw "Unable to determine current user principal name from tenant context"
         }
 
-        # Get all existing rules for validation
-        $existingRules = Get-XdrEndpointConfigurationCustomCollectionRule -Force:$BypassCache -ErrorAction Stop
+        Assert-XdrPortalConnection -Connection $connection
+        $existingRules = @(Get-XdrEndpointConfigurationCustomCollectionRule -Force:$BypassCache -ErrorAction Stop)
+        Assert-XdrPortalConnection -Connection $connection
+        $requestHeaders = @{} + $connection.Headers
+        $requestHeaders['x-tid'] = $connection.TenantId
+        $requestHeaders['tenant-id'] = $connection.TenantHeader
     }
 
     process {
@@ -130,6 +140,7 @@
 
                 foreach ($resolvedPath in $resolvedPaths) {
                     try {
+                        Assert-XdrPortalConnection -Connection $connection
                         Write-Verbose "Processing file: $($resolvedPath.Path)"
 
                         # Read YAML content
@@ -146,22 +157,9 @@
                             }
                         }
 
-                        # Verify the rule exists
-                        $existingRule = $existingRules | Where-Object { $_.ruleId -eq $RuleId }
-                        if (-not $existingRule) {
-                            throw "No custom collection rule found with ruleId '$RuleId'. Use New-XdrEndpointConfigurationCustomCollectionRule to create a new rule."
-                        }
+                        $existingRule = Get-XdrCustomCollectionRuleSnapshot -Rules $existingRules -RuleId $RuleId
 
-                        $tags = $null
-                        if ($rule.scope -ne 'Organization') {
-                            $tags = $existingRule.tags
-                            if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
-                                $tags = $rule.tags
-                            }
-                        }
-                        if ($rule.scope -eq 'Tags' -and ($null -eq $tags -or @($tags).Count -eq 0)) {
-                            throw "Rule '$($rule.name)' has scope 'Tags' but no 'tags' property. Add the device tags the rule applies to, or set scope to 'Organization'."
-                        }
+                        $tags = Resolve-XdrCustomCollectionRuleTagPayload -Scope $rule.scope -Tags $rule.tags -ExistingRule $existingRule -RefreshMissingTags:(-not $BypassCache) -Connection $connection -RequestHeaders $requestHeaders -RuleName $rule.name
 
                         # Build API request body
                         $body = @{
@@ -195,10 +193,9 @@
                         if ($PSCmdlet.ShouldProcess("$($rule.name) (ID: $RuleId)", "Update custom collection rule")) {
                             Write-Verbose "Updating custom collection rule: $($rule.name) (ID: $RuleId)"
 
-                            $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
-
-                            # Clear the cache for the Get cmdlet
-                            Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -ErrorAction SilentlyContinue
+                            Assert-XdrPortalConnection -Connection $connection
+                            $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $connection.Session -Headers $requestHeaders
+                            Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                             Write-Verbose "Successfully updated rule with ID: $($result.ruleId)"
                             $result
@@ -211,16 +208,8 @@
         } else {
             # Process PSObject
             try {
-                # Validate that InputObject has ruleId
-                if (-not $InputObject.ruleId) {
-                    throw "InputObject must contain a 'ruleId' property. Ensure you're passing an object from Get-XdrEndpointConfigurationCustomCollectionRule."
-                }
-
-                # Verify the rule exists
-                $existingRule = $existingRules | Where-Object { $_.ruleId -eq $InputObject.ruleId }
-                if (-not $existingRule) {
-                    throw "No custom collection rule found with ruleId '$($InputObject.ruleId)'. Use New-XdrEndpointConfigurationCustomCollectionRule to create a new rule."
-                }
+                Assert-XdrPortalConnection -Connection $connection
+                $existingRule = Get-XdrCustomCollectionRuleSnapshot -Rules $existingRules -RuleId $InputObject.ruleId
 
                 # Validate required properties
                 $requiredProps = @('ruleName', 'isEnabled', 'platform', 'scope', 'table', 'actionType', 'filters')
@@ -230,9 +219,14 @@
                     }
                 }
 
+                $tags = $InputObject.tags
+                if ($InputObject.scope -in 'Organization', 'Tags') {
+                    $tags = Resolve-XdrCustomCollectionRuleTagPayload -Scope $InputObject.scope -Tags $tags -ExistingRule $existingRule -RefreshMissingTags:(-not $BypassCache) -Connection $connection -RequestHeaders $requestHeaders -RuleName $InputObject.ruleName
+                }
+
                 # Build API request body
                 $body = @{
-                    ruleId              = $InputObject.ruleId
+                    ruleId              = $existingRule.ruleId
                     ruleName            = $InputObject.ruleName
                     ruleDescription     = if ($InputObject.ruleDescription) { $InputObject.ruleDescription } else { "" }
                     isEnabled           = $InputObject.isEnabled
@@ -241,7 +235,7 @@
                     actionType          = $InputObject.actionType
                     scope               = $InputObject.scope
                     filters             = $InputObject.filters
-                    tags                = $InputObject.tags
+                    tags                = $tags
                     createdBy           = $existingRule.createdBy
                     creationDateTimeUtc = $existingRule.creationDateTimeUtc
                     lastModifiedBy      = $lastModifiedBy
@@ -249,7 +243,7 @@
                     updateKey           = $existingRule.updateKey
                 } | ConvertTo-Json -Depth 20
 
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules/$($InputObject.ruleId)"
+                $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules/$($existingRule.ruleId)"
 
                 # If WhatIf is specified, output the JSON body
                 if ($WhatIfPreference) {
@@ -262,10 +256,9 @@
                 if ($PSCmdlet.ShouldProcess("$($InputObject.ruleName) (ID: $($InputObject.ruleId))", "Update custom collection rule")) {
                     Write-Verbose "Updating custom collection rule: $($InputObject.ruleName) (ID: $($InputObject.ruleId))"
 
-                    $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
-
-                    # Clear the cache for the Get cmdlet
-                    Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -ErrorAction SilentlyContinue
+                    Assert-XdrPortalConnection -Connection $connection
+                    $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $connection.Session -Headers $requestHeaders
+                    Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                     Write-Verbose "Successfully updated rule with ID: $($result.ruleId)"
                     $result

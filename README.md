@@ -48,8 +48,9 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 
 | Cmdlet | Description |
 | --- | --- |
-| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IPv4 host exclusions. |
-| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IPv4 host exclusion. |
+| Add-XdrConfigurationAttackDisruptionUserExclusion               | Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption. |
+| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IP host, subnet, domain, user, or computer exclusions. |
+| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IP host, subnet, domain, user, or computer exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
 | Connect-XdrByCredential                                         | Authenticates to Microsoft Defender XDR using username, password, and optional TOTP MFA. |
 | Connect-XdrByEstsCookie                                         | Establishes an authenticated session to the Microsoft Defender XDR portal. |
@@ -90,6 +91,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrConfigurationAttackDisruptionExclusion                   | Retrieves device and user exclusions from Microsoft Defender XDR automated attack disruption. |
 | Get-XdrConfigurationCriticalAssetManagementClassification       | Retrieves critical asset management classification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationCriticalAssetManagementClassificationSchema | Retrieves the schema for Critical Asset Management rules from Microsoft Defender XDR. |
+| Get-XdrConfigurationOAuthAppExclusion                           | Retrieves Microsoft Defender XDR automated response exclusions for OAuth apps. |
 | Get-XdrConfigurationPreviewFeatures                             | Retrieves the configuration for Defender XDR Preview features. |
 | Get-XdrConfigurationServiceAccountClassification                | Retrieves service account classification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationUnifiedRBACWorkload                         | Retrieves Unified RBAC workload configuration from Microsoft Defender XDR. |
@@ -131,6 +133,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrIdentityConfigurationRemediationActionAccount            | Retrieves the remediation action account configuration for Microsoft Defender for Identity. |
 | Get-XdrIdentityDetectionExclusion                               | Retrieves Defender for Identity detections or their excluded entities. |
 | Get-XdrIdentityDomainControllerCoverage                         | Retrieves domain controller coverage from Microsoft Defender for Identity. |
+| Get-XdrIdentityExclusionEntity                                  | Lists users or computers available to the Defender for Identity exclusion picker. |
 | Get-XdrIdentityGlobalExclusion                                  | Retrieves Defender for Identity global excluded entities. |
 | Get-XdrIdentityIdentity                                         | Retrieves identities from Microsoft Defender for Identity. |
 | Get-XdrIdentityOnboardingStatus                                 | Retrieves the onboarding status of Microsoft Defender for Identity. |
@@ -175,22 +178,30 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Merge-XdrIncident                                               | Merges multiple incidents into a single incident in Microsoft Defender XDR. |
 | Move-XdrAlertToIncident                                         | Moves alerts to a specific incident or creates a new one. |
 | New-XdrAdvancedHuntingFunction                                  | Creates a new Advanced Hunting function in Microsoft Defender XDR. |
+| New-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Creates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
+| New-XdrConfigurationAttackDisruptionIpExclusion                 | Creates an IP exclusion for Microsoft Defender XDR automatic attack disruption. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
+| New-XdrConfigurationOAuthAppExclusion                           | Creates an automated response exclusion for a Microsoft OAuth app. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |
 | New-XdrEndpointConfigurationIsolationAllowRule                  | Creates one Defender for Endpoint device isolation allow rule. |
 | New-XdrEndpointDeviceLiveResponseLibraryFile                    | Uploads a script file to the Live Response library. |
 | New-XdrEndpointDeviceRbacGroup                                  | Creates a device group in Defender for Endpoint used for RBAC and policies. |
 | New-XdrIdentityConfigurationRemediationActionAccount            | Registers a new remediation action account for Microsoft Defender for Identity. |
 | Remove-XdrAdvancedHuntingFunction                               | Removes an Advanced Hunting function from Microsoft Defender XDR. |
+| Remove-XdrConfigurationAttackDisruptionDeviceTagExclusion       | Removes a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
+| Remove-XdrConfigurationAttackDisruptionIpExclusion              | Removes one Microsoft Defender XDR automatic attack disruption IP exclusion. |
+| Remove-XdrConfigurationAttackDisruptionUserExclusion            | Removes a specific Microsoft Defender XDR automatic attack disruption user exclusion. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
+| Remove-XdrConfigurationOAuthAppExclusion                        | Removes a Microsoft Defender XDR OAuth app exclusion. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
-| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IPv4 host exclusions. |
-| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IPv4 host exclusion. |
+| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IP host, subnet, domain, user, or computer exclusions. |
+| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IP host, subnet, domain, user, or computer exclusion. |
 | Set-XdrAdvancedHuntingFunction                                  | Updates an existing Advanced Hunting function in Microsoft Defender XDR. |
 | Set-XdrAzureDataExplorerConnection                              | Configures Azure Data Explorer connection settings for export cmdlets. |
 | Set-XdrCloudAppsDiscoveredApp                                   | Updates a discovered app note in Microsoft Defender for Cloud Apps. |
+| Set-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Updates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | Set-XdrConfigurationCriticalAssetManagementClassification       | Updates critical asset management classification rule metadata in Microsoft Defender XDR. |
 | Set-XdrConfigurationPreviewFeatures                             | Sets the configuration for Defender XDR Preview features. |
 | Set-XdrConnectionSettings                                       | Creates XDR connection settings using authentication cookies. |

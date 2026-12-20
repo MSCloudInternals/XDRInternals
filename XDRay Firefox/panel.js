@@ -60,6 +60,9 @@ function processRequest(request) {
             url.searchParams.getAll('customizationType').length === 1 &&
             url.searchParams.get('customizationType') === 'IsolationAllowRules') ||
             /^\/apiproxy\/aatp\/odata\/(?:SecurityAlertExclusionDatas\/?|ExclusionEntityDatas\/[A-Za-z][A-Za-z0-9_]{0,127})$/.test(url.pathname));
+    const identityPicker = method === 'POST' &&
+        getDefenderRequestPath(url) === '/apiproxy/aatp/odata/SearchSecurityPrincipals' &&
+        url.pathname === '/apiproxy/aatp/odata/SearchSecurityPrincipals';
     const schemaRequest = url.pathname.toLowerCase() === '/apiproxy/hunting/huntingservice/schema';
 
     const headers = {};
@@ -183,11 +186,21 @@ function processRequest(request) {
                 body,
                 timestamp: new Date().toISOString()
             };
+            if (identityPicker) {
+                const pickerPost = request.request.postData;
+                requestData.body = pickerPost?.text ??
+                    (response?.success && response.method === method && !response.bodyFromFormData ? response.body : null);
+                requestData.endpointReplay = {
+                    contentType: pickerPost?.mimeType || headers['content-type'] || 'application/json',
+                    identityPicker: true
+                };
+            }
             if (matchedCmdlet === 'Get-XdrIdentityIdentity') {
                 applyIdentityInventoryReplay(requestData, matchedApiUri, request.request.postData, response);
             }
             if (rawCollectionReplay || matchedCmdlet === 'Get-XdrConfigurationAccount' ||
                 matchedCmdlet === 'Get-XdrConfigurationAdvancedFeatures' ||
+                matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState' ||
                 matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion' ||
                 matchedCmdlet === 'Get-XdrEndpointOnboardingActivator' ||
@@ -197,11 +210,12 @@ function processRequest(request) {
                 matchedCmdlet === 'Get-XdrEndpointConfigurationAttackDisruptionExclusion') {
                 const deviceContainment = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionDeviceState';
                 const unifiedExclusion = matchedCmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion';
-                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment || unifiedExclusion) &&
+                const oauthExclusion = matchedCmdlet === 'Get-XdrConfigurationOAuthAppExclusion';
+                const hasBodyMetadata = (matchedCmdlet === 'Get-XdrConfigurationAccount' || deviceContainment || unifiedExclusion || oauthExclusion) &&
                     (request.request.bodySize > 0 || Number(headers['content-length']) > 0);
                 // A known-empty capture must not reuse a previous same-URL request body.
                 const knownEmpty = !request.request.postData &&
-                    ((deviceContainment || unifiedExclusion) && request.request.bodySize === 0 ||
+                    ((deviceContainment || unifiedExclusion || (oauthExclusion && !hasBodyMetadata)) && request.request.bodySize === 0 ||
                         deviceContainment && !hasBodyMetadata && headers['content-length']?.trim() === '0');
                 applyEndpointGetterReplay(requestData, rawCollectionReplay ? null : matchedApiUri, request.request.postData,
                     knownEmpty ? null : response, hasBodyMetadata);
@@ -309,6 +323,9 @@ function generateEndpointReplay(data) {
     const literal = value => "'" + value.replace(/['\u2018-\u201B]/g, quote => quote + quote) + "'";
     let code = `Invoke-XdrRestMethod -Uri ${literal(data.url)} -Method ${literal(data.method)}`;
     if (data.endpointReplay.contentType) code += ` -ContentType ${literal(data.endpointReplay.contentType)}`;
+    if (data.endpointReplay.identityPicker && data.body == null) {
+        return '# Replay unavailable because the Identity Exclusion picker request body was not captured.';
+    }
     if (data.endpointReplay.identityInventory) {
         if (data.method === 'POST' && data.body == null) return '# Replay unavailable because the Identity Inventory request body was not captured.';
         code += ' -Headers (& (Get-Module XDRInternals) { $null = Initialize-XdrCollectionReadConnection; Get-XdrIdentityHeaders -IncludeTenantId:$false })';

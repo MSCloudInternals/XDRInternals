@@ -65,6 +65,7 @@ async function loadCapture(browser) {
 const endpoints = [
     ['Get-XdrConfigurationAccount', '/mtp/settings/GetUserSettings'],
     ['Get-XdrConfigurationAdvancedFeatures', '/mtp/settings/mtpAdvancedFeaturesSetting'],
+    ['Get-XdrConfigurationOAuthAppExclusion', '/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'],
     ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity', '-Area "User" -Scope "Specific"'],
     ['Get-XdrConfigurationAttackDisruptionExclusion', '/mtp/exclusionsApi/exclusions/Identity/global-exclusion', '-Area "User" -Scope "Global"'],
     ['Get-XdrConfigurationAttackDisruptionDeviceState', '/mtp/exclusionsApi/exclusions/device-containment'],
@@ -207,12 +208,18 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
         ];
 
         if (['Get-XdrConfigurationAccount', 'Get-XdrConfigurationAttackDisruptionDeviceState',
-            'Get-XdrConfigurationAttackDisruptionExclusion'].includes(cmdlet)) {
+            'Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
             cases.push(
                 ['GET with positive HAR bodySize and no body text', { method: 'GET', url, bodySize: 10 }],
                 ['GET with positive Content-Length and no body text', { method: 'GET', url,
                     headers: [{ name: 'Content-Length', value: '10' }] }]
             );
+        }
+
+        if (cmdlet === 'Get-XdrConfigurationOAuthAppExclusion') {
+            cases.push(['zero HAR bodySize with a positive Content-Length preserves the background body',
+                { method: 'GET', url, bodySize: 0, headers: [{ name: 'Content-Length', value: String(Buffer.byteLength(json)) }] },
+                cached('GET', json), json]);
         }
 
         test(`${browser} ${cmdlet}${typeArgument}: plain GET uses the named getter`, async () => {
@@ -222,7 +229,7 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             assert.equal(capture({ method: 'GET', url, bodySize: 0,
                 headers: [{ name: 'Content-Length', value: '0' }] }), getter);
             assert.equal(capture({ method: 'GET', url, bodySize: -1 }), getter);
-            if (cmdlet === 'Get-XdrConfigurationAttackDisruptionExclusion') {
+            if (['Get-XdrConfigurationAttackDisruptionExclusion', 'Get-XdrConfigurationOAuthAppExclusion'].includes(cmdlet)) {
                 assert.equal(capture({ method: 'GET', url, bodySize: 0 }, cached('GET', json)), getter);
             }
         });
@@ -267,6 +274,34 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             '# Get-XdrConfigurationAttackDisruptionDeviceState\nGet-XdrConfigurationAttackDisruptionDeviceState');
         assert.match(capture({ method: 'GET', url, bodySize: 0,
             headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
+    });
+
+    test(`${browser} executes a captured single MDI picker page with literal query and search values`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/aatp/odata/SearchSecurityPrincipals?$count=true&$top=20&$skip=40';
+        const body = JSON.stringify({ SearchType: 'Computer', Filter: "fixture $literal with a ' quote" });
+        const replay = capture({ method: 'POST', url, headers: [],
+            postData: { mimeType: 'application/json', text: body }
+        }, { method: 'GET', requestBody: raw('{}') });
+        assert.match(replay, /^Invoke-XdrRestMethod /);
+        const harness = String.raw`
+function Invoke-XdrRestMethod {
+    param([string]$Uri, [string]$Method, [string]$Body, [string]$ContentType)
+    ConvertTo-Json -InputObject $PSBoundParameters -Compress
+}
+& ([scriptblock]::Create($env:XDRAY_PICKER_COMMAND))
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_PICKER_COMMAND: replay },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), { Uri: url, Method: 'POST', Body: body, ContentType: 'application/json' });
+        assert.match(capture({ method: 'POST', url }, { method: 'GET', requestBody: raw(body) }),
+            /picker request body was not captured/);
     });
 
     test(`${browser} only exact activator list URLs use the getter`, async () => {

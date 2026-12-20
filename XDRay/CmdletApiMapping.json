@@ -293,6 +293,10 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/querybuilder/schema"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationOAuthAppExclusion",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationServiceAccountClassification",
     "ApiUri": "https://security.microsoft.com/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
   },

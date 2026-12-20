@@ -24,8 +24,8 @@
     }
 
     It 'lists native picker records and advances by actual row count' {
-        $first = [pscustomobject]@{ Id = $id; Type = 'User'; SystemDisplayName = 'Fixture user' }
-        $second = [pscustomobject]@{ Id = $secondId; Type = 'User'; SystemDisplayName = 'Second user' }
+        $first = [pscustomobject]@{ Id = $id; Type = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Fixture user' }
+        $second = [pscustomobject]@{ Id = $secondId; Type = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Second user' }
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($first) })
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($second) })
 
@@ -39,9 +39,23 @@
     }
 
     It 'fails the entire picker read on a repeated entity ID' {
-        $row = [pscustomobject]@{ Id = $id; Type = 'Computer' }
+        $row = [pscustomobject]@{ Id = $id; Type = 'Computer'; IsFullyResolved = $true }
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($row, $row) })
         { Get-XdrIdentityExclusionEntity -ExclusionType Computer } | Should -Throw '*invalid or duplicate entity*'
+    }
+
+    It 'returns unresolved native computer suggestions but rejects them as write targets' {
+        $opaque = 'computer  fixture-only'
+        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 1; value = @(
+            [pscustomobject]@{ Id = $opaque; Type = 'Computer'; IsFullyResolved = $false }
+        ) })
+
+        $records = Get-XdrIdentityExclusionEntity -ExclusionType Computer
+
+        $records[0].Id | Should -BeExactly $opaque
+        $records[0].IsFullyResolved | Should -BeFalse
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Computer -EntityId $opaque -Confirm:$false } | Should -Throw
+        $writes.Count | Should -Be 1
     }
 
     It 'rejects a picker error wrapped in an empty result' {
@@ -58,7 +72,7 @@
 
     It 'adds a picker user ID to the global collection and verifies membership' {
         $pages.Enqueue(@())
-        $pages.Enqueue(@([pscustomobject]@{ Id = $id; ExclusionType = 'User'; SystemDisplayName = 'Fixture' }))
+        $pages.Enqueue(@([pscustomobject]@{ Id = $id; ExclusionType = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Fixture' }))
 
         Add-XdrIdentityGlobalExclusion -ExclusionType User -EntityId $id -Confirm:$false
 

@@ -25,7 +25,7 @@
         accepted. Wildcards, IP addresses and trailing dots are rejected.
 
     .PARAMETER EntityId
-        One or more user or computer IDs returned by Get-XdrIdentityExclusionEntity.
+        One or more resolved user or computer GUIDs returned by Get-XdrIdentityExclusionEntity.
 
     .PARAMETER Confirm
         Prompts before connecting or changing the explicitly selected scope.

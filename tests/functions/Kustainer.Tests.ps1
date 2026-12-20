@@ -82,26 +82,41 @@ Describe 'Kustainer response contracts' {
         }
     }
 
-    It 'validates regular query completion even with Raw (HasErrors=<HasErrors>, Cancelled=<Cancelled>)' -ForEach @(
-        @{ HasErrors = $true; Cancelled = $false }
-        @{ HasErrors = $false; Cancelled = $true }
-        @{ HasErrors = $false; Cancelled = $false }
+    It 'preserves Raw metadata and validates completion (HasErrors=<HasErrors>, Cancelled=<Cancelled>, Level=<Level>)' -ForEach @(
+        @{ HasErrors = $false; Cancelled = $false; Level = 4 }
+        @{ HasErrors = $true; Cancelled = $false; Level = 4 }
+        @{ HasErrors = $false; Cancelled = $true; Level = 4 }
+        @{ HasErrors = $false; Cancelled = $false; Level = 2 }
     ) {
-        $script:queryCompletion = @{ FrameType = 'DataSetCompletion'; HasErrors = $HasErrors; Cancelled = $Cancelled }
-        Mock Invoke-XdrKustainerRestRequest {
-            ,@(
-                @{ FrameType = 'DataSetHeader' }
-                @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult' }
-                @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult' }
-                $script:queryCompletion
-            )
-        } -ModuleName XDRInternals
+        $script:rawQueryResponse = @(
+            @{ FrameType = 'DataSetHeader'; IsProgressive = $false }
+            foreach ($kind in 'PrimaryResult', 'PrimaryResult', 'QueryPlan', 'QueryTraceLog', 'QueryPerfLog') {
+                @{
+                    FrameType = 'DataTable'; TableKind = $kind
+                    Columns = @(@{ ColumnName = 'Value'; ColumnType = 'string' })
+                    Rows = @(,@("Fixture for $kind"))
+                }
+            }
+            @{
+                FrameType = 'DataTable'; TableKind = 'QueryCompletionInformation'
+                Columns = @(@{ ColumnName = 'Level'; ColumnType = 'int' })
+                Rows = @(,@($Level))
+            }
+            @{ FrameType = 'DataSetCompletion'; HasErrors = $HasErrors; Cancelled = $Cancelled }
+        )
+        Mock Invoke-XdrKustainerRestRequest { ,$script:rawQueryResponse } -ModuleName XDRInternals
         $target = @{ ClusterUri = 'http://localhost:8080'; Database = 'SyntheticDB'; Query = 'print 1'; Raw = $true }
         if ($HasErrors -or $Cancelled) {
             { Invoke-XdrKustainerQuery @target } | Should -Throw '*failed or was cancelled*'
         }
+        elseif ($Level -lt 4) {
+            { Invoke-XdrKustainerQuery @target } | Should -Throw '*completion information reported an error*'
+        }
         else {
-            (Invoke-XdrKustainerQuery @target).FrameType | Should -Be @('DataSetHeader', 'DataTable', 'DataTable', 'DataSetCompletion')
+            $output = @(Invoke-XdrKustainerQuery @target)
+            $output.Count | Should -Be 1
+            ConvertTo-Json -InputObject $output[0] -Depth 6 -Compress |
+                Should -BeExactly (ConvertTo-Json -InputObject $script:rawQueryResponse -Depth 6 -Compress)
         }
     }
 

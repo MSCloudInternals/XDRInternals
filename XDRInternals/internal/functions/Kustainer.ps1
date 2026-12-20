@@ -218,11 +218,20 @@ function ConvertFrom-XdrKustainerResponse {
         }
         else {
             if (-not [string]::Equals($frame.FrameType, 'DataTable', [StringComparison]::Ordinal) -or
-                $frame.TableKind -isnot [string] -or $frame.TableKind -cnotmatch '\A(?:PrimaryResult|QueryProperties|QueryCompletionInformation)\z') {
+                $frame.TableKind -isnot [string] -or
+                (-not $Raw -and $frame.TableKind -cnotmatch '\A(?:PrimaryResult|QueryProperties|QueryCompletionInformation)\z')) {
                 throw 'Kustainer returned an unexpected query frame or table discriminator.'
             }
-            if ($Raw) { continue }
-            if ([string]::Equals($frame.TableKind, 'PrimaryResult', [StringComparison]::Ordinal)) {
+            if ($frame.TableKind -ceq 'QueryCompletionInformation') {
+                foreach ($row in (ConvertFrom-XdrKustainerTable -Table $frame)) {
+                    if ((($row.Level -is [int] -or $row.Level -is [long]) -and $row.Level -lt 4) -or
+                        $row.LevelName -in 'Error', 'Fatal') {
+                        throw 'Kustainer query completion information reported an error. Partial results were discarded.'
+                    }
+                }
+            }
+            elseif ($Raw) { continue }
+            elseif ([string]::Equals($frame.TableKind, 'PrimaryResult', [StringComparison]::Ordinal)) {
                 if ($null -ne $primary) { throw 'Kustainer returned multiple PrimaryResult tables. Use Raw to retain all tables.' }
                 $primary = $frame
             }

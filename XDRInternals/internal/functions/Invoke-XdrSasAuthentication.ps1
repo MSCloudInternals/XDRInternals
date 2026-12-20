@@ -97,7 +97,7 @@ function Invoke-XdrSasBeginAuth {
             $beginAuth.SessionId = $AuthState.sessionId
         }
     } elseif (-not $beginAuth.Success -and $beginAuth.ErrCode -ne 0) {
-        throw "$FailureLabel BeginAuth failed (ErrCode: $($beginAuth.ErrCode)): $($beginAuth.Message)"
+        throw "$FailureLabel BeginAuth failed (ErrCode: $($beginAuth.ErrCode), ResultValue: $($beginAuth.ResultValue))."
     }
 
     Write-Verbose "BeginAuth response: Success=$($beginAuth.Success), ResultValue=$($beginAuth.ResultValue)"
@@ -233,7 +233,7 @@ function Invoke-XdrSasPushNotificationPolling {
         }
 
         if ($pollResult.ResultValue -ne 'AuthenticationPending') {
-            throw "$FailureLabel denied or failed: $($pollResult.ResultValue) - $($pollResult.Message)"
+            throw "$FailureLabel denied or failed (ErrCode: $($pollResult.ErrCode), ResultValue: $($pollResult.ResultValue))."
         }
 
         if (-not $pollResult.Retry) {

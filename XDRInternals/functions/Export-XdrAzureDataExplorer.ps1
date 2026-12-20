@@ -164,6 +164,14 @@
     )
 
     begin {
+        $cleanupExport = {
+            Clear-XdrAzureDataExplorerExportState `
+                -TableStates $tableStates `
+                -SessionStagingPath $sessionStagingPath `
+                -KeepTempFiles:$KeepTempFiles `
+                -CleanupCompleted ([ref]$cleanupCompleted)
+        }
+        try {
         $sessionStagingPath = $null
         $tableStates = @{}
         $cleanupCompleted = $false
@@ -360,9 +368,15 @@
                 $tableStates[$TableName].initialized = $true
             }
         }
+        } catch {
+            . $cleanupExport
+            throw
+        }
     }
 
     process {
+        $recordCompleted = $false
+        try {
         $null = Get-XdrAzureDataExplorerRemainingTime -Context $requestContext
         $targetTableName = $null
         $targetMappingName = $null
@@ -439,9 +453,18 @@
         if ($PassThru) {
             $Data
         }
+        $recordCompleted = $true
+        } catch {
+            . $cleanupExport
+            throw
+        } finally {
+            # Downstream pipeline cancellation bypasses catch and end.
+            if (-not $recordCompleted) { . $cleanupExport }
+        }
     }
 
     end {
+        try {
         foreach ($ts in $tableStates.Values) {
             & $closeStagedBlob $ts
         }
@@ -521,13 +544,8 @@
                 Write-Verbose "All Azure Data Explorer queued ingestion operations completed successfully."
             }
         }
-    }
-
-    clean {
-        Clear-XdrAzureDataExplorerExportState `
-            -TableStates $tableStates `
-            -SessionStagingPath $sessionStagingPath `
-            -KeepTempFiles:$KeepTempFiles `
-            -CleanupCompleted ([ref]$cleanupCompleted)
+        } finally {
+            . $cleanupExport
+        }
     }
 }

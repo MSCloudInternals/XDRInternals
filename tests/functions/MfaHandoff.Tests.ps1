@@ -282,6 +282,30 @@
         }
     }
 
+    Describe 'SAS error diagnostics' {
+        It 'reports <Stage> result fields without the service message' -ForEach @(
+            @{ Stage = 'BeginAuth' }, @{ Stage = 'EndAuth' }
+        ) {
+            Mock Invoke-RestMethod { @{ Success = $false; ErrCode = 500121; ResultValue = 'UserAuthFailed'; Message = 'fixture service detail' } }
+            Mock Start-Sleep {}
+            $request = @{
+                SelectedMethod = 'PhoneAppNotification'
+                AuthState = @{}
+                Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                Headers = @{}
+            }
+
+            $failure = {
+                if ($Stage -eq 'BeginAuth') {
+                    Invoke-XdrSasBeginAuth @request -BeginAuthUri 'https://example.invalid/begin'
+                } else {
+                    Invoke-XdrSasPushNotificationPolling @request -EndAuthUri 'https://example.invalid/end' -BeginAuth @{} -Deadline (Get-Date).AddMinutes(1)
+                }
+            } | Should -Throw '*ErrCode: 500121, ResultValue: UserAuthFailed*' -PassThru
+            $failure.Exception.Message | Should -Not -Match 'fixture service detail'
+        }
+    }
+
     Describe 'PhoneSignIn application confirmation and handoff' {
         It 'reports a challenge error code without exposing the response fields' {
             $script:XdrChallengeMarker = [guid]::NewGuid().ToString()

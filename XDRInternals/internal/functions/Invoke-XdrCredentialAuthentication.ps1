@@ -51,7 +51,13 @@ function Get-XdrTotpCode {
         }
         $Secret = $secrets[0]
     }
-    $cleanSecret = ($Secret.ToUpperInvariant() -replace '[\s-]', '').TrimEnd('=')
+    $normalizedSecret = $Secret.ToUpperInvariant() -replace '[\s-]', ''
+    $cleanSecret = $normalizedSecret.TrimEnd('=')
+    $padding = $normalizedSecret.Length - $cleanSecret.Length
+    if ($cleanSecret.Contains('=') -or ($padding -gt 0 -and
+            ($padding -ne ((8 - $cleanSecret.Length % 8) % 8) -or $padding -notin @(1, 3, 4, 6)))) {
+        throw 'The Base32 TOTP secret has invalid padding.'
+    }
     if ($cleanSecret.Length -eq 0 -or $cleanSecret.Length % 8 -in @(1, 3, 6)) {
         throw 'The Base32 TOTP secret has an invalid length.'
     }
@@ -376,6 +382,109 @@ function Invoke-XdrRedirectCapturingWebRequest {
         [switch]$AllowHttpErrorResponse
     )
 
+    $supportsSkipHttpError = (Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')
+    if (-not $supportsSkipHttpError) {
+        $legacyResponse = $null
+        try {
+            $legacyRequest = [Net.HttpWebRequest]::Create($Uri)
+            $legacyRequest.Method = $Method
+            $legacyRequest.AllowAutoRedirect = $MaximumRedirection -gt 0
+            if ($MaximumRedirection -gt 0) {
+                $legacyRequest.MaximumAutomaticRedirections = $MaximumRedirection
+            }
+            $legacyRequest.AutomaticDecompression = [Net.DecompressionMethods]'GZip, Deflate'
+            $requestHeaders = @{}
+            if ($Session) {
+                $legacyRequest.CookieContainer = $Session.Cookies
+                $legacyRequest.UserAgent = $Session.UserAgent
+                foreach ($name in $Session.Headers.Keys) { $requestHeaders[$name] = $Session.Headers[$name] }
+            }
+            if ($Headers) {
+                foreach ($name in $Headers.Keys) { $requestHeaders[$name] = $Headers[$name] }
+            }
+            foreach ($name in $requestHeaders.Keys) {
+                $value = $requestHeaders[$name] -join ', '
+                switch ($name) {
+                    'Accept' { $legacyRequest.Accept = $value }
+                    'Content-Type' { $legacyRequest.ContentType = $value }
+                    'Host' { $legacyRequest.Host = $value }
+                    'Referer' { $legacyRequest.Referer = $value }
+                    'User-Agent' { $legacyRequest.UserAgent = $value }
+                    default { $legacyRequest.Headers[$name] = $value }
+                }
+            }
+            if ($ContentType) { $legacyRequest.ContentType = $ContentType }
+            if ($null -ne $Body) {
+                if ($Body -is [System.Collections.IDictionary]) {
+                    $Body = ConvertTo-XdrFormUrlEncodedBody -Data $Body
+                }
+                if (-not $legacyRequest.ContentType -and $Method -eq 'POST') {
+                    $legacyRequest.ContentType = 'application/x-www-form-urlencoded'
+                }
+                [byte[]]$bytes = if ($Body -is [byte[]]) { $Body } else { [Text.Encoding]::UTF8.GetBytes([string]$Body) }
+                $legacyRequest.ContentLength = $bytes.Length
+                if ($bytes.Length -gt 0) {
+                    $requestStream = $legacyRequest.GetRequestStream()
+                    try { $requestStream.Write($bytes, 0, $bytes.Length) }
+                    finally { $requestStream.Dispose() }
+                }
+            }
+
+            try {
+                $legacyResponse = $legacyRequest.GetResponse()
+            } catch [Net.WebException] {
+                $legacyResponse = $_.Exception.GetBaseException().Response
+                $Error.Remove($_)
+            }
+            if ($legacyResponse) {
+                $status = [int]$legacyResponse.StatusCode
+                if (($status -ge 200 -and $status -lt 400) -or ($AllowHttpErrorResponse -and $status -ge 400 -and $status -lt 600)) {
+                    $responseHeaders = @{}
+                    foreach ($name in $legacyResponse.Headers.AllKeys) {
+                        $responseHeaders[$name] = $legacyResponse.Headers.GetValues($name)
+                    }
+                    $encoding = [Text.Encoding]::UTF8
+                    if ($legacyResponse.CharacterSet) {
+                        try { $encoding = [Text.Encoding]::GetEncoding($legacyResponse.CharacterSet) }
+                        catch { $Error.Remove($_) }
+                    }
+                    $response = [pscustomobject]@{
+                        StatusCode   = $status
+                        Headers      = $responseHeaders
+                        Content      = ''
+                        BaseResponse = [pscustomobject]@{ ResponseUri = $legacyResponse.ResponseUri }
+                    }
+                    $stream = $legacyResponse.GetResponseStream()
+                    if ($stream) {
+                        $buffer = [IO.MemoryStream]::new()
+                        try {
+                            $stream.CopyTo($buffer)
+                            $buffer.Position = 0
+                            $reader = [IO.StreamReader]::new($buffer, $encoding, $true, 1024, $true)
+                            try { $response.Content = $reader.ReadToEnd() }
+                            finally { $reader.Dispose() }
+                            if ($PSVersionTable.PSEdition -eq 'Desktop' -and $status -ge 200 -and $status -lt 300 -and
+                                $legacyResponse.ContentType -like 'text/html*') {
+                                # Preserve the input fields supplied by Invoke-WebRequest on successful HTML pages.
+                                $buffer.Position = 0
+                                $html = [Microsoft.PowerShell.Commands.BasicHtmlWebResponseObject]::new($legacyResponse, $buffer)
+                                $response | Add-Member -NotePropertyName InputFields -NotePropertyValue $html.InputFields
+                            }
+                        } finally {
+                            $buffer.Dispose()
+                        }
+                    }
+                    return $response
+                }
+            }
+        } catch {
+            $Error.Remove($_)
+        } finally {
+            if ($legacyResponse) { $legacyResponse.Close() }
+        }
+        throw 'Authentication web request failed.'
+    }
+
     $request = @{
         Uri                = $Uri
         Method             = $Method
@@ -385,8 +494,7 @@ function Invoke-XdrRedirectCapturingWebRequest {
         Debug              = $false
         ErrorAction        = 'SilentlyContinue'
     }
-    $supportsSkipHttpError = (Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')
-    if ($supportsSkipHttpError) { $request.SkipHttpErrorCheck = $true }
+    $request.SkipHttpErrorCheck = $true
     if ($null -ne $Session) { $request.WebSession = $Session }
     if ($null -ne $Body) { $request.Body = $Body }
     if ($null -ne $Headers) { $request.Headers = $Headers }
@@ -415,50 +523,6 @@ function Invoke-XdrRedirectCapturingWebRequest {
         foreach ($record in $transportErrors) { $Error.Remove($record) }
     }
 
-    foreach ($record in $transportErrors) {
-        $legacyResponse = $record.Exception.Response
-        if (-not $supportsSkipHttpError -and $record.Exception -is [Net.WebException] -and $null -ne $legacyResponse) {
-            $status = [int]$legacyResponse.StatusCode
-            if (($status -ge 300 -and $status -lt 400) -or ($AllowHttpErrorResponse -and $status -ge 400 -and $status -lt 600)) {
-                try {
-                    $responseUri = $legacyResponse.ResponseUri
-                    $headers = @{}
-                    foreach ($name in $legacyResponse.Headers.AllKeys) {
-                        $headers[$name] = $legacyResponse.Headers.GetValues($name)
-                    }
-                    $content = $null
-                    try {
-                        $stream = $legacyResponse.GetResponseStream()
-                        if ($null -ne $stream) {
-                            $encoding = [Text.Encoding]::UTF8
-                            if ($legacyResponse.CharacterSet) {
-                                try { $encoding = [Text.Encoding]::GetEncoding($legacyResponse.CharacterSet) }
-                                catch { $Error.Remove($_) }
-                            }
-                            $reader = [IO.StreamReader]::new($stream, $encoding)
-                            try { $content = $reader.ReadToEnd() }
-                            finally { $reader.Dispose() }
-                        }
-                    } catch [System.ObjectDisposedException] {
-                        $Error.Remove($_)
-                    }
-                    if (-not $content) { $content = [string]$record.ErrorDetails.Message }
-                    return [pscustomobject]@{
-                        StatusCode   = $status
-                        Headers      = $headers
-                        Content      = $content
-                        BaseResponse = [pscustomobject]@{ ResponseUri = $responseUri }
-                    }
-                } catch {
-                    $Error.Remove($_)
-                    throw 'Could not read the authentication HTTP response.'
-                } finally {
-                    $legacyResponse.Close()
-                }
-            }
-            $legacyResponse.Close()
-        }
-    }
     throw 'Authentication web request failed.'
 }
 
@@ -603,7 +667,7 @@ function Resolve-XdrAuthenticationResponse {
             throw "Entra returned HTTP $status. $diagnostic"
         }
 
-        $location = if ($null -eq $currentResponse.StatusCode -or ($status -ge 300 -and $status -lt 400)) {
+        $location = if ($null -ne $currentResponse.StatusCode -and $status -ge 300 -and $status -lt 400) {
             Get-XdrResponseLocation -Response $currentResponse
         }
         if ($ValidateConfirmation) {

@@ -333,7 +333,9 @@ function Send-XdrSentinelBatch {
             "Preparation failed before sending $($Originals.Count) input items to ${LogType}_CL."
         }
         $exception = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
-            $status = [int]($response.StatusCode ?? $_.Exception.StatusCode ?? $_.Exception.Response.StatusCode)
+            $status = [int]$(if ($null -ne $response.StatusCode) { $response.StatusCode }
+                elseif ($null -ne $_.Exception.StatusCode) { $_.Exception.StatusCode }
+                else { $_.Exception.Response.StatusCode })
             if ($status) { $detail += " The original POST returned HTTP $status." }
             [System.InvalidOperationException]::new($detail)
         }

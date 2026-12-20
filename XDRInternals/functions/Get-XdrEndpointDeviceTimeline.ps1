@@ -305,7 +305,7 @@
             ExportEventType = $EventType
             ExportMatcher = if ($PSBoundParameters.ContainsKey('ExportPath') -and $PSBoundParameters.ContainsKey('EventType')) {
                 $matchesEventType.ToString()
-            }
+            } else { $null }
             GenerateIdentityEvents = -not $SkipIdentityEvents.IsPresent
             IncludeIdentityEvents  = -not $SkipIdentityEvents.IsPresent
             SupportMdiOnlyEvents   = -not $SkipMdiOnlyEvents.IsPresent

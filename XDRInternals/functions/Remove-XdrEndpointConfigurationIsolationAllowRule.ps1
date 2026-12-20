@@ -58,7 +58,7 @@
 
     process {
         $platform = if ($OsPlatform -eq 'Windows') { 'Windows' } else { 'MacOs' }
-        $connection ??= Get-XdrPortalConnectionSnapshot
+        if ($null -eq $connection) { $connection = Get-XdrPortalConnectionSnapshot }
         $tenantId = $connection.TenantId
         if (-not $PSCmdlet.ShouldProcess("$platform isolation allow rule $Id in tenant $tenantId", 'Remove rule')) {
             return

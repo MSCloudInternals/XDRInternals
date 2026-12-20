@@ -23,63 +23,6 @@ Describe 'Windows PowerShell auth syntax' {
 }
 
 InModuleScope XDRInternals {
-    Describe 'Shared authentication web transport' {
-        BeforeAll {
-            if (-not ('XdrLegacyAuthResponseFixture' -as [type])) {
-                Add-Type -TypeDefinition @'
-using System;
-using System.IO;
-using System.Net;
-using System.Text;
-
-public sealed class XdrLegacyAuthResponseFixture : WebResponse
-{
-    private readonly WebHeaderCollection headers = new WebHeaderCollection();
-    public int StatusCode { get; private set; }
-    public override WebHeaderCollection Headers { get { return headers; } }
-    public override Uri ResponseUri { get { return new Uri("https://example.invalid/start"); } }
-    public string CharacterSet { get { return "utf-8"; } }
-
-    public XdrLegacyAuthResponseFixture(int status)
-    {
-        StatusCode = status;
-        if (status == 302) headers.Add("Location", "/next");
-    }
-
-    public override Stream GetResponseStream()
-    {
-        return new MemoryStream(Encoding.UTF8.GetBytes("{\"pgid\":\"ConvergedTFA\"}"));
-    }
-}
-'@
-            }
-        }
-
-        BeforeEach {
-            Mock Get-Command { @{ Parameters = @{} } } -ParameterFilter { $Name -eq 'Invoke-WebRequest' }
-            Mock Invoke-WebRequest {
-                $status = [int]([uri]$Uri).Segments[-1]
-                $response = [XdrLegacyAuthResponseFixture]::new($status)
-                throw [System.Net.WebException]::new('Fixture HTTP response', $null, [System.Net.WebExceptionStatus]::ProtocolError, $response)
-            }
-        }
-
-        It 'captures a legacy redirect and its relative location by default' {
-            $response = Invoke-XdrRedirectCapturingWebRequest -Uri 'https://example.invalid/302' -Method Get
-            $response.StatusCode | Should -Be 302
-            Get-XdrResponseLocation $response | Should -Be '/next'
-            $response.BaseResponse.ResponseUri.AbsolutePath | Should -Be '/start'
-        }
-
-        It 'captures a legacy HTTP <Status> body only on request' -ForEach @(@{Status = 400}, @{Status = 503}) {
-            $uri = "https://example.invalid/$Status"
-            $response = Invoke-XdrRedirectCapturingWebRequest -Uri $uri -Method Post -AllowHttpErrorResponse
-            $response.StatusCode | Should -Be $Status
-            (Get-XdrAuthStateFromResponse $response).pgid | Should -Be 'ConvergedTFA'
-            { Invoke-XdrRedirectCapturingWebRequest -Uri $uri -Method Post } | Should -Throw '*web request failed*'
-        }
-    }
-
     Describe 'Authentication web transport over loopback' {
         BeforeAll {
             function Invoke-XdrLoopbackAuthRequest {
@@ -96,11 +39,13 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
                         $stream.ReadTimeout = 3000
                         $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII)
                         while ($reader.ReadLine()) {}
-                        $reason = @{ 302 = 'Found'; 400 = 'Bad Request'; 500 = 'Internal Server Error' }[$Status]
+                        $reason = @{ 200 = 'OK'; 302 = 'Found'; 400 = 'Bad Request'; 500 = 'Internal Server Error' }[$Status]
                         $headers = if ($Status -eq 302) { "Location: /next`r`n" } else { '' }
-                        $body = '{"pgid":"ConvergedTFA"}'
+                        $contentType = if ($Status -eq 500) { 'text/html' } else { 'application/json' }
+                        $body = if ($Status -eq 500) { '<html><body>fixture server error</body></html>' }
+                            else { '{"pgid":"ConvergedTFA"}' }
                         $bytes = [Text.Encoding]::ASCII.GetBytes(
-                            "HTTP/1.1 $Status $reason`r`n${headers}Content-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
+                            "HTTP/1.1 $Status $reason`r`n${headers}Content-Type: $contentType`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
                         $stream.Write($bytes, 0, $bytes.Length)
                     } finally {
                         $client.Dispose()
@@ -137,8 +82,38 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
         It 'returns real HTTP <Status> only when explicitly allowed' -ForEach @(@{Status = 400}, @{Status = 500}) {
             $response = Invoke-XdrLoopbackAuthRequest -Status $Status -AllowHttpErrorResponse
             [int]$response.StatusCode | Should -Be $Status
-            (Get-XdrAuthStateFromResponse $response).pgid | Should -Be 'ConvergedTFA'
+            if ($Status -eq 400) {
+                (Get-XdrAuthStateFromResponse $response).pgid | Should -Be 'ConvergedTFA'
+            } else {
+                $response.Content | Should -BeExactly '<html><body>fixture server error</body></html>'
+            }
             { Invoke-XdrLoopbackAuthRequest -Status $Status } | Should -Throw '*Authentication web request failed*'
+        }
+
+        Context 'Windows PowerShell transport' {
+            BeforeEach {
+                Mock Get-Command { Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
+                Mock Get-Command { @{ Parameters = @{} } } -ParameterFilter { $Name -eq 'Invoke-WebRequest' }
+            }
+
+            It 'preserves the real HTML error body and suppresses raw transport errors' {
+                $originalErrorCount = $Error.Count
+                $response = Invoke-XdrLoopbackAuthRequest -Status 500 -AllowHttpErrorResponse
+                $response.StatusCode | Should -Be 500
+                $response.Content | Should -BeExactly '<html><body>fixture server error</body></html>'
+                $Error.Count | Should -Be $originalErrorCount
+
+                $failure = { Invoke-XdrLoopbackAuthRequest -Status 500 } |
+                    Should -Throw 'Authentication web request failed.' -PassThru
+                $failure.Exception.Message | Should -BeExactly 'Authentication web request failed.'
+            }
+
+            It 'captures an HTTP <Status> from the legacy transport' -ForEach @(@{ Status = 200 }, @{ Status = 302 }) {
+                $response = Invoke-XdrLoopbackAuthRequest -Status $Status
+                $response.StatusCode | Should -Be $Status
+                $response.BaseResponse.ResponseUri.AbsolutePath | Should -Be '/start'
+                if ($Status -eq 302) { Get-XdrResponseLocation $response | Should -Be '/next' }
+            }
         }
     }
 
@@ -153,6 +128,14 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
             $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             { Resolve-XdrAuthenticationResponse -Response $response -Session $session -RejectErrors } |
                 Should -Throw "*HTTP $Status*pgid=ConvergedTFA*iErrorCode=53003*sErrTxt=AADSTS53003*"
+            Should -Invoke Invoke-XdrRedirectCapturingWebRequest -Times 0 -Exactly
+        }
+
+        It 'ignores a location header when the status is missing' {
+            Mock Invoke-XdrRedirectCapturingWebRequest { throw 'A response without a status must never be followed.' }
+            $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $response = @{ Headers = @{ Location = '/continue' }; Content = '{"pgid":"ConvergedTFA"}' }
+            (Resolve-XdrAuthenticationResponse -Response $response -Session $session).AuthState.pgid | Should -Be 'ConvergedTFA'
             Should -Invoke Invoke-XdrRedirectCapturingWebRequest -Times 0 -Exactly
         }
     }
@@ -241,6 +224,18 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
         ) {
             $invalid = $script:rfcBase32.Substring(0, $Length)
             { Get-XdrTotpCode -Secret $invalid } | Should -Throw '*Base32 TOTP secret has an invalid length*'
+        }
+
+        It 'rejects malformed Base32 padding' -ForEach @(
+            @{ Invalid = 'AA=' }, @{ Invalid = 'A=AA' }, @{ Invalid = 'AAA=====' }, @{ Invalid = 'AAAAAAAA========' }
+        ) {
+            { Get-XdrTotpCode -Secret $Invalid } | Should -Throw '*Base32 TOTP secret has invalid padding*'
+        }
+
+        It 'accepts a correctly padded RFC 4648 key' {
+            $time = [DateTimeOffset]::FromUnixTimeSeconds(59)
+            $unpadded = Get-XdrTotpCode -Secret 'AA' -Timestamp $time
+            ((Get-XdrTotpCode -Secret 'AA======' -Timestamp $time) -ceq $unpadded) | Should -BeTrue
         }
 
         It 'rejects duplicate otpauth secret parameters after decoding their names' {

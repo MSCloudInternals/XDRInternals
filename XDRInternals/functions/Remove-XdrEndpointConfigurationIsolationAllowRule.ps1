@@ -45,6 +45,15 @@
 
     begin {
         $connection = $null
+
+        function Find-IsolationAllowRule {
+            Assert-XdrPortalConnection -Connection $connection
+            $listUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
+            $rules = Invoke-RestMethod -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
+            if ($rulesById.ContainsKey($Id)) { $rulesById[$Id] }
+        }
     }
 
     process {
@@ -60,15 +69,6 @@
         Assert-XdrPortalConnection -Connection $connection
 
         $orgId = Get-XdrIsolationAllowRuleOrganization -Connection $connection
-
-        function Find-IsolationAllowRule {
-            Assert-XdrPortalConnection -Connection $connection
-            $listUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
-            $rules = Invoke-RestMethod -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
-            Assert-XdrPortalConnection -Connection $connection
-            $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
-            if ($rulesById.ContainsKey($Id)) { $rulesById[$Id] }
-        }
 
         $matchingRules = @(Find-IsolationAllowRule)
         if ($matchingRules.Count -ne 1) {
@@ -93,6 +93,4 @@
             Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
         }
     }
-
-    end {}
 }

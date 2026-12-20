@@ -124,6 +124,7 @@
         @{ Label = 'an unclosed array after a comma'; Json = '[{"Id":1},' }
         @{ Label = 'an incomplete final object'; Json = '[{"Id":1},{"Id":2' }
         @{ Label = 'a trailing comma'; Json = '[{"Id":1},]' }
+        @{ Label = 'duplicate JSON keys'; Json = '[{"Id":1,"Id":2}]' }
         @{ Label = 'a nested array entry'; Json = '[[]]' }
         @{ Label = 'a primitive entry'; Json = '[1]' }
     ) {

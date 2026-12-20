@@ -57,8 +57,9 @@
     $knownSettings = 'RedirectAlertsToAttackStory', 'IsEnhancedTelemetryEnabled',
         'ExcludeSentinelAlertsFromXDRCorrelation', 'SurfaceAlertDesc', 'UseCasesOverIncidents'
     $hasKnownSetting = $false
-    foreach ($key in $settings.PSObject.Properties.Name) {
-        $value = $settings.PSObject.Properties[$key].Value
+    foreach ($property in $settings.PSObject.Properties) {
+        $key = $property.Name
+        $value = $property.Value
         if (($key -eq 'error' -and $null -ne $value) -or ($key -eq 'success' -and $value -is [bool] -and -not $value)) {
             throw 'The Defender XDR advanced features response reported a failure.'
         }

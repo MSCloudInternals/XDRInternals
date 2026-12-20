@@ -79,11 +79,12 @@
         }
 
         $content = $response.Content
-        # ConvertFrom-Json can accept truncated arrays and trailing commas.
-        if ([string]::IsNullOrWhiteSpace($content) -or -not (Test-Json -Json $content -ErrorAction Ignore)) {
-            throw 'The Windows onboarding activator list returned invalid JSON.'
-        }
+        # Validate before ConvertFrom-Json can collapse duplicate property names.
         try {
+            $options = [System.Text.Json.JsonDocumentOptions]::new()
+            $options.AllowDuplicateProperties = $false
+            $document = [System.Text.Json.JsonDocument]::Parse([string]$content, $options)
+            $document.Dispose()
             $result = ConvertFrom-Json -InputObject $content -NoEnumerate -DateKind String -ErrorAction Stop
         } catch {
             throw 'The Windows onboarding activator list returned invalid JSON.'

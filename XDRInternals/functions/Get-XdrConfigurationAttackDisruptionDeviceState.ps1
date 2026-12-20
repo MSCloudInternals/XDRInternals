@@ -50,8 +50,9 @@
         throw 'Expected a Defender XDR device containment settings object with a Boolean IsAutomatedIrContainDeviceEnabled property.'
     }
 
-    foreach ($key in $settings.PSObject.Properties.Name) {
-        $value = $settings.PSObject.Properties[$key].Value
+    foreach ($property in $settings.PSObject.Properties) {
+        $key = $property.Name
+        $value = $property.Value
         if (($key -eq 'error' -and $null -ne $value) -or
             ($key -eq 'success' -and (($value -is [bool] -and -not $value) -or
                 ($value -is [string] -and $value -eq 'false')))) {

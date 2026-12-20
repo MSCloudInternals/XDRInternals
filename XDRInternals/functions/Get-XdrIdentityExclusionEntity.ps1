@@ -55,7 +55,7 @@
         $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -Body $body -WebSession $connection.Session -Headers $connection.Headers -TimeoutSeconds 30 -ErrorAction Stop
         Assert-XdrPortalConnection -Connection $connection
         Assert-XdrIdentityExclusionPage -Page $response
-        if ($null -eq $total) { $total = $response.'@odata.count' }
+        $total ??= $response.'@odata.count'
         $remaining = $total - $items.Count
         if ($response.'@odata.count' -ne $total -or $response.value.Length -gt [Math]::Min($remaining, $pageSize) -or
             ($response.value.Length -eq 0 -and $remaining -gt 0)) {
@@ -81,6 +81,6 @@
     } while ($items.Count -lt $total)
 
     foreach ($item in $items) {
-        [pscustomobject]$item
+        $item
     }
 }

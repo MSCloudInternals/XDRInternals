@@ -6,7 +6,7 @@
         Checks response metadata for errors, continuation markers, and inconsistent
         counts before the caller returns or caches the payload.
     .PARAMETER Payload
-        The native response object or parsed dictionary.
+        The native response as a PSCustomObject.
     .PARAMETER SettingName
         The setting name used in error messages.
     .PARAMETER CollectionCount

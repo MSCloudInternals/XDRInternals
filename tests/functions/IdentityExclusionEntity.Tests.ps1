@@ -26,10 +26,10 @@
         } -ModuleName XDRInternals
     }
 
-    It 'lists native picker records and advances by actual row count' {
+    It 'accepts picker metadata and advances by actual row count' {
         $first = [pscustomobject]@{ Id = $id; Type = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Fixture user' }
         $second = [pscustomobject]@{ Id = $secondId; Type = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Second user' }
-        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($first) })
+        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($first); '@odata.etag' = 'fixture'; serviceVersion = '1' })
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($second) })
 
         $records = @(Get-XdrIdentityExclusionEntity -ExclusionType User -Search fixture)
@@ -88,8 +88,13 @@
         $writes.Count | Should -Be 1
     }
 
-    It 'rejects a picker error wrapped in an empty result' {
-        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 0; value = @(); error = 'Service error' })
+    It 'rejects picker pages with <Fault>' -ForEach @(
+        @{ Fault = 'an explicit error'; Page = @{ '@odata.count' = 0; value = @(); error = 'Service error' } }
+        @{ Fault = 'missing value'; Page = @{ '@odata.count' = 0 } }
+        @{ Fault = 'missing count'; Page = @{ value = @() } }
+        @{ Fault = 'a continuation'; Page = @{ '@odata.count' = 0; value = @(); '@odata.nextLink' = 'https://example.invalid/' } }
+    ) {
+        $pickerReplies.Enqueue([pscustomobject]$Page)
         { Get-XdrIdentityExclusionEntity -ExclusionType User } | Should -Throw '*Invalid identity exclusion page*'
     }
 
@@ -140,6 +145,58 @@
         $writes[0].Uri.AbsolutePath | Should -BeExactly '/apiproxy/aatp/api/workspace/configuration/exclusion/FixtureDetection'
         $writes[0].Payload.ExclusionType | Should -BeExactly 'Computer'
         $writes[0].Payload.ExcludedEntityIdentifiers | Should -BeExactly $id.ToUpperInvariant()
+    }
+
+    It 'pipes multiple picker users into <Action> for <Scope> with preview and verified writes' -ForEach @(
+        @{ Action = 'Add'; Scope = 'Global'; Method = 'Post' }
+        @{ Action = 'Remove'; Scope = 'Global'; Method = 'Delete' }
+        @{ Action = 'Add'; Scope = 'FixtureDetection'; Method = 'Post' }
+        @{ Action = 'Remove'; Scope = 'FixtureDetection'; Method = 'Delete' }
+    ) {
+        $arguments = @{}
+        if ($Scope -eq 'Global') {
+            $command = "$Action-XdrIdentityGlobalExclusion"
+        } else {
+            $command = "$Action-XdrIdentityDetectionExclusion"
+            $arguments.DetectionName = $Scope
+        }
+        $rows = @(@($id, $secondId) | ForEach-Object {
+            [pscustomobject]@{ Id = $_; Type = 'User'; IsFullyResolved = $true }
+        })
+        $reply = [pscustomobject]@{ '@odata.count' = $rows.Count; value = $rows }
+        $pickerReplies.Enqueue($reply)
+        $pickerReplies.Enqueue($reply)
+
+        Get-XdrIdentityExclusionEntity -ExclusionType User | & $command @arguments -WhatIf
+        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+
+        $members = @($rows | ForEach-Object {
+            [pscustomobject]@{ Id = $_.Id; ExclusionType = $_.Type; IsFullyResolved = $true }
+        })
+        $before = @()
+        foreach ($member in $members) {
+            $after = $before + $member
+            if ($Action -eq 'Add') {
+                $pages.Enqueue($before)
+                $pages.Enqueue($after)
+            } else {
+                $pages.Enqueue(@($members | Where-Object { $_.Id -notin $before.Id }))
+                $pages.Enqueue(@($members | Where-Object { $_.Id -notin $after.Id }))
+            }
+            $before = $after
+        }
+
+        Get-XdrIdentityExclusionEntity -ExclusionType User | & $command @arguments -Confirm:$false
+
+        $mutations = @($writes | Where-Object { $_.Uri.AbsolutePath -like '*/configuration/exclusion/*' })
+        $mutations.Count | Should -Be 2
+        foreach ($i in 0..1) {
+            $mutations[$i].Method | Should -BeExactly $Method
+            $mutations[$i].Uri.AbsolutePath | Should -BeExactly "/apiproxy/aatp/api/workspace/configuration/exclusion/$Scope"
+            $mutations[$i].Payload.ExclusionType | Should -BeExactly 'User'
+            $mutations[$i].Payload.ExcludedEntityIdentifiers | Should -BeExactly $rows[$i].Id
+        }
+        $pages.Count | Should -Be 0
     }
 
     It 'rejects duplicate IDs and mismatched types before connecting' {

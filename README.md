@@ -48,7 +48,6 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 
 | Cmdlet | Description |
 | --- | --- |
-| Add-XdrConfigurationAttackDisruptionUserExclusion               | Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption. |
 | Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IP host, subnet, domain, user, or computer exclusions. |
 | Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IP host, subnet, domain, user, or computer exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
@@ -180,6 +179,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrAdvancedHuntingFunction                                  | Creates a new Advanced Hunting function in Microsoft Defender XDR. |
 | New-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Creates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | New-XdrConfigurationAttackDisruptionIpExclusion                 | Creates an IP exclusion for Microsoft Defender XDR automatic attack disruption. |
+| New-XdrConfigurationAttackDisruptionUserExclusion               | Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
 | New-XdrConfigurationOAuthAppExclusion                           | Creates an automated response exclusion for a Microsoft OAuth app. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |

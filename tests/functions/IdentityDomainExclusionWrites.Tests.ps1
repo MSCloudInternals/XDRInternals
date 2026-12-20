@@ -33,7 +33,7 @@
         $inventory.Enqueue(@($unrelated, $one))
         $inventory.Enqueue(@($unrelated, $one, $two))
 
-        $returned = Add-XdrIdentityGlobalExclusion -ExclusionType DomainName -DomainName one.example, 'bücher.example' -Confirm:$false
+        $returned = Add-XdrIdentityGlobalExclusion -DomainName one.example, 'bücher.example' -Confirm:$false
 
         $returned | Should -BeNullOrEmpty
         $requests.Count | Should -Be 2
@@ -52,7 +52,7 @@
         $inventory.Enqueue(@($unrelated, $one))
         $inventory.Enqueue(@($unrelated))
 
-        Remove-XdrIdentityDetectionExclusion -DetectionName FixtureDetection -ExclusionType DomainName -DomainName one.example -Confirm:$false
+        Remove-XdrIdentityDetectionExclusion -DetectionName FixtureDetection -DomainName one.example -Confirm:$false
 
         $requests.Count | Should -Be 1
         $requests[0].Uri.AbsolutePath | Should -BeExactly '/apiproxy/aatp/api/workspace/configuration/exclusion/FixtureDetection'

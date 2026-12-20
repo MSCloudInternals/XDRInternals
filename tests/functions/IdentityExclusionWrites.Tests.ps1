@@ -68,7 +68,7 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
 
     It 'sends one native-shaped detection POST and DELETE for two exact owned IPv4 hosts' {
         $state = $global:__xdrIdentityExclusionWriteTest
-        Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType subnet -IpAddress @('192.0.2.56', '198.51.100.56/32') -Confirm:$false
+        Add-XdrIdentityDetectionExclusion FirstSecurityAlert subnet @('192.0.2.56', '198.51.100.56/32') -Confirm:$false
         $state.FirstSecurityAlert.Count | Should -Be 2
         $state.Requests[0].Scope | Should -BeExactly 'FirstSecurityAlert'
         $state.Requests[0].Payload.ExclusionType | Should -Be @('Subnet')
@@ -128,9 +128,9 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
 
     It 'uses explicit singleton Global scope and preserves unrelated membership' {
         $state = $global:__xdrIdentityExclusionWriteTest
-        Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56/32' -Confirm:$false
+        Add-XdrIdentityGlobalExclusion -IpAddress '198.51.100.56/32' -Confirm:$false
         $state.Global.Id | Should -Be @('192.0.2.1', '198.51.100.56')
-        Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '198.51.100.56' -Confirm:$false
+        Remove-XdrIdentityGlobalExclusion -IpAddress '198.51.100.56' -Confirm:$false
         $state.Global.Id | Should -Be @('192.0.2.1')
         @($state.Requests | Where-Object Scope -EQ 'Global').Count | Should -Be 2
         $state.Requests[0].Payload.ExcludedEntityIdentifiers | Should -Be @('198.51.100.56/32')
@@ -195,6 +195,36 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
         Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'infers IP and domain types and rejects mismatches for <Command>' -ForEach @(
+        @{ Command = 'Add-XdrIdentityGlobalExclusion'; Arguments = @{} }
+        @{ Command = 'Remove-XdrIdentityGlobalExclusion'; Arguments = @{} }
+        @{ Command = 'Add-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert' } }
+        @{ Command = 'Remove-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert' } }
+    ) {
+        & $Command @Arguments -IpAddress '192.0.2.4' -WhatIf
+        & $Command @Arguments -DomainName 'example.com' -WhatIf
+        [pscustomobject]@{ IpAddress = '192.0.2.4'; DetectionName = 'FirstSecurityAlert' } | & $Command -WhatIf
+        [pscustomobject]@{ DomainName = 'example.com'; DetectionName = 'FirstSecurityAlert' } | & $Command -WhatIf
+        { & $Command @Arguments -ExclusionType User -IpAddress '192.0.2.4' -WhatIf } | Should -Throw '*only the Subnet*'
+        { & $Command @Arguments -ExclusionType Computer -DomainName 'example.com' -WhatIf } | Should -Throw '*ExclusionType DomainName*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It '<Command> completes and validates the four exclusion types' -ForEach @(
+        @{ Command = 'Get-XdrIdentityGlobalExclusion'; Arguments = @{} }
+        @{ Command = 'Get-XdrIdentityDetectionExclusion'; Arguments = @{} }
+        @{ Command = 'Add-XdrIdentityGlobalExclusion'; Arguments = @{ IpAddress = '192.0.2.4'; WhatIf = $true } }
+        @{ Command = 'Remove-XdrIdentityGlobalExclusion'; Arguments = @{ IpAddress = '192.0.2.4'; WhatIf = $true } }
+        @{ Command = 'Add-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert'; IpAddress = '192.0.2.4'; WhatIf = $true } }
+        @{ Command = 'Remove-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert'; IpAddress = '192.0.2.4'; WhatIf = $true } }
+    ) {
+        $line = "$Command -ExclusionType "
+        $completions = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null).CompletionMatches
+        ($completions.CompletionText | Sort-Object) | Should -Be @('Computer', 'DomainName', 'Subnet', 'User')
+        { & $Command @Arguments -ExclusionType Unsupported } | Should -Throw -ErrorId 'ParameterArgumentValidationError,*'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
 

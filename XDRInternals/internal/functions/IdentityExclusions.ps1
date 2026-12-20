@@ -275,10 +275,9 @@ function Assert-XdrIdentityExclusionPage {
     if ($page -isnot [System.Management.Automation.PSCustomObject]) {
         throw 'Invalid identity exclusion page. Expected an OData object.'
     }
-    $pageFields = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $pageFields.UnionWith([string[]]$page.PSObject.Properties.Name)
-    if (-not $pageFields.Contains('value') -or -not $pageFields.Contains('@odata.count') -or
-        -not $pageFields.IsSubsetOf([string[]]@('@odata.context', '@odata.count', '@odata.nextLink', 'value')) -or
+    $pageFields = $page.PSObject.Properties.Name
+    if ('value' -cnotin $pageFields -or '@odata.count' -cnotin $pageFields -or
+        ($null -ne $page.PSObject.Properties['error'] -and $null -ne $page.error) -or
         $page.value -isnot [array] -or
         ($page.'@odata.count' -isnot [int] -and $page.'@odata.count' -isnot [long]) -or
         $page.'@odata.count' -lt 0 -or $page.'@odata.count' -gt $script:XdrIdentityExclusionReadLimit -or

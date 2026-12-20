@@ -34,7 +34,7 @@
         $reads.Enqueue(@())
         $reads.Enqueue(@($rule))
 
-        $result = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Notes $notes -Confirm:$false
+        $result = New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Notes $notes -Confirm:$false
 
         $result.Id | Should -BeExactly $ruleId
         $writes.Count | Should -Be 1
@@ -50,7 +50,7 @@
         $rule.Identifiers[0].Id = $sid
         $reads.Enqueue(@($rule))
 
-        { Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Sid $sid -Confirm:$false } |
+        { New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Sid $sid -Confirm:$false } |
             Should -Throw '*already has a Defender XDR exclusion*'
         $writes.Count | Should -Be 0
     }
@@ -59,7 +59,7 @@
         $reads.Enqueue(@())
         $rule.Identifiers = @(@{ ProviderSource = 'AWS IAM'; Arn = 'arn:aws:iam:-:123456789012:user/fixture' })
         $reads.Enqueue(@($rule))
-        $null = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AwsArn 'arn:aws:iam::123456789012:user/fixture' -Notes $notes -Confirm:$false
+        $null = New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AwsArn 'arn:aws:iam::123456789012:user/fixture' -Notes $notes -Confirm:$false
         $posted = $writes[0].Payload.ExclusionsToAdd[0].identifiers[0]
         $posted.ProviderSource | Should -BeExactly 'AWS IAM'
         $posted.DomainName | Should -BeExactly 'AWS IAM'
@@ -70,7 +70,7 @@
         $reads.Enqueue(@())
         $rule.Identifiers = @(@{ ProviderSource = 'Okta'; OktaUserId = '00uFixture' })
         $reads.Enqueue(@($rule))
-        $null = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -OktaUserId '00uFixture' -DomainName 'corp.example.test' -Notes $notes -Confirm:$false
+        $null = New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -OktaUserId '00uFixture' -DomainName 'corp.example.test' -Notes $notes -Confirm:$false
         $posted = $writes[0].Payload.ExclusionsToAdd[0].identifiers[0]
         $posted.ProviderSource | Should -BeExactly 'Okta'
         $posted.OktaUserId | Should -BeExactly '00uFixture'
@@ -82,7 +82,7 @@
         $rule.Identifiers[0].AadId = 'a458568c-179c-40c4-ac99-e4efcc458d06'
         $reads.Enqueue(@($rule))
 
-        { Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Notes $notes -Confirm:$false } |
+        { New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Notes $notes -Confirm:$false } |
             Should -Throw '*did not verify a unique newly added user exclusion*'
         $writes.Count | Should -Be 1
     }
@@ -100,9 +100,11 @@
     }
 
     It 'does not connect under valid previews or incomplete Microsoft input' {
-        Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -Sid $sid -WhatIf
+        New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -Sid $sid -WhatIf
+        New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AwsArn 'arn:aws:iam::123456789012:user/fixture' -WhatIf
+        New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -OktaUserId '00uFixture' -WhatIf
         Remove-XdrConfigurationAttackDisruptionUserExclusion -Id $ruleId -WhatIf
-        { Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -WhatIf } |
+        { New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -WhatIf } |
             Should -Throw '*user object ID, an account SID, or both*'
         Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Times 0 -Exactly
     }

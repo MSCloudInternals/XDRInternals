@@ -39,6 +39,8 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
                 'oversized page' { $pageItems = @($items) }
                 'wrapped page' { return ,@([pscustomobject]@{ '@odata.count' = $total; value = $pageItems }) }
                 'changed count' { if ($offset) { $total++ } }
+                'missing value' { return [pscustomobject]@{ '@odata.count' = $total } }
+                'missing count' { return [pscustomobject]@{ value = $pageItems } }
                 'malformed value' { return [pscustomobject]@{ '@odata.count' = 1; value = $items[0] } }
                 'next link' { return [pscustomobject]@{ '@odata.count' = $total; value = $pageItems; '@odata.nextLink' = 'https://example.invalid/' } }
                 'error envelope' { return [pscustomobject]@{ '@odata.count' = 0; value = @(); error = [pscustomobject]@{ code = 'fixture' } } }
@@ -50,7 +52,7 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
                 'over cap' { $total = 4001 }
                 'http' { if ($offset) { throw 'Synthetic transport error' } }
             }
-            [pscustomobject]@{ '@odata.count' = $total; value = $pageItems }
+            [pscustomobject]@{ '@odata.count' = $total; value = $pageItems; '@odata.etag' = 'fixture'; serviceVersion = '1'; error = $null }
         } -ModuleName XDRInternals
     }
 
@@ -232,6 +234,8 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         @{ Fault = 'oversized page' }
         @{ Fault = 'wrapped page' }
         @{ Fault = 'changed count' }
+        @{ Fault = 'missing value' }
+        @{ Fault = 'missing count' }
         @{ Fault = 'malformed value' }
         @{ Fault = 'next link' }
         @{ Fault = 'over cap' }

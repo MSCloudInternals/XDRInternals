@@ -1,28 +1,28 @@
 ﻿function Remove-XdrIdentityDetectionExclusion {
     <#
     .SYNOPSIS
-        Removes detection-specific Defender for Identity IP host or domain exclusions.
+        Removes detection-specific Defender for Identity IP host, subnet, or domain exclusions.
 
     .DESCRIPTION
-        Removes explicitly supplied IPv4 host exclusions in a detection-specific scope.
-        Checks every input before writing. The command sends at most two hosts per
+        Removes explicitly supplied IP host or subnet exclusions in a detection-specific scope.
+        Checks every input before writing. The command sends at most two IP entries per
         request in input order and verifies membership between requests. If a
         request cannot be verified, it stops and reports the submitted positions.
         The module verifies scoped Subnet collections of up to 4,000 rows.
         Concurrent edits of the same exclusion collection should be coordinated.
-        Subnet accepts IPv4 hosts. DomainName accepts one or more fully qualified
-        domain names, including internationalized DNS names, and verifies each change
-        before sending the next. Use the current catalog and Microsoft guidance
+        Subnet accepts IPv4 and IPv6 hosts and CIDR networks. DomainName accepts
+        fully qualified DNS names, including internationalized names, and verifies
+        each change before sending the next. Use the current catalog and Microsoft guidance
         to verify that the detection still uses legacy exclusions.
 
     .PARAMETER DetectionName
         The exact SecurityAlertTypeName from the current exclusion catalog.
 
     .PARAMETER ExclusionType
-        Select Subnet for IPv4 hosts or DomainName for DNS domain names.
+        Select Subnet for IP hosts or CIDR networks, or DomainName for DNS names.
 
     .PARAMETER IpAddress
-        Specify one or more distinct canonical IPv4 hosts. A /32 suffix is optional.
+        One or more distinct IPv4 or IPv6 address literals or CIDR networks.
 
     .PARAMETER DomainName
         One or more fully qualified DNS domain names. Internationalized names are
@@ -71,8 +71,8 @@
         }
         return
     }
-    $targets = Resolve-XdrIdentityExclusionHost -ExclusionType $ExclusionType -IpAddress $IpAddress
-    if ($PSCmdlet.ShouldProcess("identity detection $DetectionName ($($targets.Count) IPv4 host exclusions)", 'Remove exclusions')) {
+    $targets = Resolve-XdrIdentityExclusionSubnet -ExclusionType $ExclusionType -IpAddress $IpAddress
+    if ($PSCmdlet.ShouldProcess("identity detection $DetectionName ($($targets.Count) IP exclusions)", 'Remove exclusions')) {
         Invoke-XdrIdentitySubnetExclusionChange -Scope $DetectionName -Action Remove -Targets $targets
     }
 }

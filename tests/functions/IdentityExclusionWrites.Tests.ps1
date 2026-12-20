@@ -111,7 +111,7 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         $state.FailOnRequest = 3
         $addresses = @(1..108 | ForEach-Object { '203.0.113.{0}' -f $_ })
         { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $addresses -Confirm:$false } |
-            Should -Throw '*4 earlier hosts were verified*positions 5 through 6 were attempted*102 later hosts were not submitted*1 of 2*'
+            Should -Throw '*4 earlier entries were verified*positions 5 through 6 were attempted*102 later entries were not submitted*1 of 2*'
         $state.Requests.Count | Should -Be 3
         $state.FirstSecurityAlert.Count | Should -Be 5
         $state.Requests[2].Payload.ExcludedEntityIdentifiers | Should -Be @('203.0.113.5/32', '203.0.113.6/32')
@@ -137,6 +137,48 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         ($state.Requests[0].Payload.ExcludedEntityIdentifiers -is [array]) | Should -BeTrue
     }
 
+    It 'creates and removes mixed IPv4 and IPv6 hosts and CIDRs in Global' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $targets = @('192.0.2.8', '192.0.2.128/27', '2001:0DB8::8', '2001:db8:1::/64')
+
+        Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress $targets -Confirm:$false
+        $state.Requests.Count | Should -Be 1
+        $state.Requests[0].Payload.ExcludedEntityIdentifiers | Should -Be @('192.0.2.8/32', '192.0.2.128/27', '2001:db8::8', '2001:db8:1::/64')
+        $state.Global.Count | Should -Be 5
+        Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress $targets -Confirm:$false
+        $state.Requests[1].Payload.ExcludedEntityIdentifiers | Should -Be @('192.0.2.8', '192.0.2.128/27', '2001:db8::8', '2001:db8:1::/64')
+        $state.Global.Id | Should -Be @('192.0.2.1')
+    }
+
+    It 'prevents equivalent IPv6 targets and inconsistent address family representations' {
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress @('2001:db8::8/128', '2001:0db8:0::8') -Confirm:$false } |
+            Should -Throw '*distinct IPv4 or IPv6*'
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress @('2001:db8::1/64', '2001:db8::2/64') -Confirm:$false } |
+            Should -Throw '*distinct IPv4 or IPv6*'
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '2001:db8::8/129' -Confirm:$false } |
+            Should -Throw '*prefix outside the address family range*'
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress 'fe80::8%1' -Confirm:$false } | Should -Throw '*unscoped IPv6*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'removes an equivalent IPv6 range by the exact persisted ID' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state.Global += [pscustomobject]@{
+            Id = '2001:0db8:0000::/64'; SystemDisplayName = '2001:db8::/64'; ExclusionType = 'Subnet'
+        }
+        Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '2001:db8::/64' -Confirm:$false
+        $state.Requests[0].Payload.ExcludedEntityIdentifiers | Should -Be @('2001:0db8:0000::/64')
+        $state.Global.Id | Should -Be @('192.0.2.1')
+    }
+
+    It 'rejects an IPv6 target already covered by an existing IPv6 exclusion' {
+        $state = $global:__xdrIdentityExclusionWriteTest
+        $state.Global += [pscustomobject]@{ Id = '2001:db8::/64'; SystemDisplayName = $null; ExclusionType = 'Subnet' }
+        { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '2001:DB8::0008' -Confirm:$false } |
+            Should -Throw '*already contains a requested*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Method -ne 'Get' }
+    }
+
     It 'does not connect or write under WhatIf on any public mutation' {
         Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
         Remove-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress '192.0.2.56' -WhatIf
@@ -146,11 +188,11 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
 
-    It 'rejects unsupported types, a scope alias, duplicates and broad input before connecting' {
+    It 'rejects unsupported types, a scope alias, duplicates and malformed literals before connecting' {
         { Add-XdrIdentityGlobalExclusion -ExclusionType DomainName -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*only the Subnet*'
         { Add-XdrIdentityDetectionExclusion -DetectionName Global -ExclusionType Subnet -IpAddress '192.0.2.56' } | Should -Throw '*explicit Global*'
         { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('192.0.2.56', '192.0.2.56/32') } | Should -Throw '*distinct IPv4*'
-        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.0/24' -Confirm:$false } | Should -Throw '*without broad prefixes*'
+        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.0/33' -Confirm:$false } | Should -Throw '*prefix outside the address family range*'
         { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '::ffff:192.0.2.56' -Confirm:$false } | Should -Throw '*canonical IPv4*'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
@@ -160,7 +202,7 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
             Id = '192.0.2.0/24'; SystemDisplayName = '192.0.2.0/24'; ExclusionType = 'Subnet'
         })
         { Add-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*already contains*'
-        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*exact IPv4 host*'
+        { Remove-XdrIdentityGlobalExclusion -ExclusionType Subnet -IpAddress '192.0.2.56' -Confirm:$false } | Should -Throw '*exact IP host or network*'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -ne 'Get' }
     }
 
@@ -232,7 +274,7 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         $state = $global:__xdrIdentityExclusionWriteTest
         $state.Fault = 'invalid display readback'
         { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress @('203.0.113.56', '203.0.113.57', '203.0.113.58') } |
-            Should -Throw '*1 later hosts were not submitted*could not be reconciled*'
+            Should -Throw '*1 later entries were not submitted*could not be reconciled*'
         $state.Requests.Count | Should -Be 1
     }
 

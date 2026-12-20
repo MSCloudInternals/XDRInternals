@@ -74,11 +74,15 @@
         Invoke-RestMethod -Uri $Uri -Method $Method @bodyArguments -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
     }
     catch {
-        $exception = $_.Exception
-        $status = [int]($exception.Response.StatusCode ?? $exception.StatusCode)
         if ($ReadOnly) {
             throw
         }
+
+        $exception = $_.Exception
+        $status = $exception.Response.StatusCode
+        if ($null -eq $status) { $status = $exception.StatusCode }
+        $status = [int]$status
+        $requestError = [string]$exception.PSObject.Properties['HttpRequestError'].Value
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
@@ -86,10 +90,9 @@
         } elseif ($exception -is [TimeoutException] -or
             ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
             $reason = 'The Defender request timed out.'
-        } elseif (($exception -is [System.Net.Http.HttpRequestException] -or
-                $exception -is [System.Net.Http.HttpIOException]) -and
-            ($exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
-                ($exception.HttpRequestError -eq 'Unknown' -and $exception.InnerException -is [System.IO.IOException]))) {
+        } elseif ($requestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+            ($requestError -in '', 'Unknown' -and $exception -is [System.Net.Http.HttpRequestException] -and
+                $exception.InnerException -is [System.IO.IOException])) {
             $reason = 'The Defender response was interrupted or could not be read.'
         } else {
             throw

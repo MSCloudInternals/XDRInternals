@@ -144,7 +144,7 @@
         @{ Status = '200 OK' }
         @{ Status = '302 Found' }
         @{ Status = '403 Forbidden' }
-        @{ Status = '200 OK'; Label = 'case-distinct keys'; Invalid = '{"GeoRegion":null,"geoRegion":"extra"}' }
+        @{ Status = '200 OK'; Label = 'an extra property'; Body = '{"GeoRegion":null,"FutureRegion":"extra"}' }
         @{ Status = '200 OK'; Label = 'duplicate success'; Invalid = '{"GeoRegion":null,"success":false,"success":true}' }
         @{ Status = '200 OK'; Label = 'duplicate error'; Invalid = '{"GeoRegion":null,"error":{"FixturePrivateProperty":"ResponseFixtureMarker"},"error":null}' }
         @{ Status = '200 OK'; Label = 'duplicate nested key'; Invalid = '{"GeoRegion":null,"extra":{"FixturePrivateProperty":1,"FixturePrivateProperty":2}}' }

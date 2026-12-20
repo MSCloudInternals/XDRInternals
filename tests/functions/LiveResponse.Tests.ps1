@@ -1536,7 +1536,7 @@ Describe 'Live Response background workers over localhost HTTP' {
         Import-Module "$global:testroot\..\XDRInternals\XDRInternals.psd1" -Force
     }
 
-    It 'opens <Count> session(s) and executes multi-session commands in real workers' -ForEach @(
+    It 'opens <Count> session(s) and executes a command in each over localhost HTTP' -ForEach @(
         @{ Count = 1 }
         @{ Count = 2 }
     ) {
@@ -1583,13 +1583,16 @@ Describe 'Live Response background workers over localhost HTTP' {
                     }
                 }
             }
-            $expectedRequests = if ($Count -eq 1) { 4 } else { 12 }
+            $expectedRequests = 6 * $Count
             $operation = $server.AddScript($serve).AddArgument($listener).AddArgument($expectedRequests).BeginInvoke()
 
             Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-            Mock Get-XdrRequestContextSnapshot {
-                @{ BaseUrl = $baseUrl; CookieData = @(); HeadersData = @{}; UserAgent = 'XDRInternals-Loopback' }
-            } -ModuleName XDRInternals
+            InModuleScope XDRInternals -Parameters @{ FixtureBaseUrl = "$baseUrl///" } {
+                $script:XdrBaseUrl = $FixtureBaseUrl
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:session.UserAgent = 'XDRInternals-Loopback'
+                $script:headers = @{}
+            }
             $devices = 1..$Count | ForEach-Object {
                 [pscustomobject]@{
                     DeviceId   = ('{0:x40}' -f $_)
@@ -1606,23 +1609,27 @@ Describe 'Live Response background workers over localhost HTTP' {
                 $_.AvailableCommands | Should -Be 'dir'
             }
 
-            if ($Count -gt 1) {
-                $results = @($sessions | Invoke-XdrEndpointDeviceLiveResponseCommand -Command dir -RawCommandResult -ErrorAction Stop)
-                $results.Count | Should -Be $Count
-                $results | ForEach-Object {
-                    $_.PSObject.TypeNames[0] | Should -Be 'XdrEndpointDeviceLiveResponseCommand'
-                    $_.command_id | Should -Match '^dir-\d+$'
-                }
+            $results = @($sessions | Invoke-XdrEndpointDeviceLiveResponseCommand -Command dir -RawCommandResult -ErrorAction Stop)
+            $results.Count | Should -Be $Count
+            $results | ForEach-Object {
+                $_.PSObject.TypeNames[0] | Should -Be 'XdrEndpointDeviceLiveResponseCommand'
+                $_.command_id | Should -Match '^dir-\d+$'
             }
 
             $operation.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
             $trace = $server.EndInvoke($operation)
             $trace.Count | Should -Be $expectedRequests
+            $trace | ForEach-Object { $_.Request | Should -Match '^(GET|POST) /apiproxy/' }
             $trace.UserAgent | Select-Object -Unique | Should -Be 'XDRInternals-Loopback'
         } finally {
             $listener.Stop()
             if ($operation -and -not $operation.IsCompleted) { $server.Stop() }
             $server.Dispose()
+            InModuleScope XDRInternals {
+                $script:XdrBaseUrl = $null
+                $script:session = $null
+                $script:headers = $null
+            }
         }
     }
 }

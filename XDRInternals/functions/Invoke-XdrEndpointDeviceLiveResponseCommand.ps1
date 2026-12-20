@@ -628,7 +628,7 @@
             $pollIntervalSeconds = [int]$Item.PollIntervalSeconds
             $backgroundMode = [bool]$Item.BackgroundMode
 
-            $baseUrl = if ($SharedParameters.BaseUrl) { $SharedParameters.BaseUrl } else { 'https://security.microsoft.com' }
+            $baseUrl = $SharedParameters.BaseUrl
             $headers = $SharedParameters.HeadersData
             $webSession = $SharedParameters.WebSession
             if (-not $webSession) {
@@ -1015,7 +1015,8 @@
         if ($pendingRequests.Count -eq 1) {
             try {
                 $singleResult = & $invokeCommandScript -Item $pendingRequests[0] -SharedParameters @{
-                    WebSession   = $script:session
+                    BaseUrl     = Get-XdrPortalBaseUrl
+                    WebSession  = $script:session
                     HeadersData = $script:headers
                 }
             } catch {

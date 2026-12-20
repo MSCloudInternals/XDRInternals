@@ -26,11 +26,7 @@
         throw 'No active XDR request headers are available. Authenticate first.'
     }
 
-    $baseUrl = if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
-        "$($script:XdrBaseUrl)".TrimEnd('/')
-    } else {
-        'https://security.microsoft.com'
-    }
+    $baseUrl = Get-XdrPortalBaseUrl
 
     $cookieData = @()
     $cookieUri = [System.Uri]$baseUrl
@@ -54,4 +50,12 @@
         HeadersData = $headersData
         UserAgent   = [string]$script:session.UserAgent
     }
+}
+
+function Get-XdrPortalBaseUrl {
+    if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
+        return "$($script:XdrBaseUrl)".TrimEnd('/')
+    }
+
+    'https://security.microsoft.com'
 }

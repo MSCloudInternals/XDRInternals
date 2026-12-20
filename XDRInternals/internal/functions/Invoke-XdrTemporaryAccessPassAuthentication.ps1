@@ -55,9 +55,19 @@
     $session.UserAgent = $UserAgent
 
     $verifierBytes = [byte[]]::new(32)
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($verifierBytes)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($verifierBytes)
+    } finally {
+        $rng.Dispose()
+    }
     $codeVerifier = ConvertTo-XdrBase64Url -Bytes $verifierBytes
-    $challengeBytes = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::ASCII.GetBytes($codeVerifier))
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $challengeBytes = $sha256.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($codeVerifier))
+    } finally {
+        $sha256.Dispose()
+    }
     $codeChallenge = ConvertTo-XdrBase64Url -Bytes $challengeBytes
 
     $authUrl = "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/authorize?" +
@@ -119,63 +129,51 @@
     $currentBody = $encodedLoginBody
 
     for ($step = 0; $step -lt 15; $step++) {
-        try {
-            $requestParams = @{
-                Uri                = $currentUrl
-                Method             = $currentMethod
-                WebSession         = $session
-                UseBasicParsing    = $true
-                MaximumRedirection = 0
-                Verbose            = $false
-            }
-            if ($currentMethod -eq 'POST' -and $null -ne $currentBody) {
-                $requestParams['Body'] = $currentBody
-                $requestParams['ContentType'] = 'application/x-www-form-urlencoded'
-            }
+        $requestParams = @{
+            Uri                    = $currentUrl
+            Method                 = $currentMethod
+            Session                = $session
+            AllowHttpErrorResponse = $true
+        }
+        if ($currentMethod -eq 'POST' -and $null -ne $currentBody) {
+            $requestParams['Body'] = $currentBody
+            $requestParams['ContentType'] = 'application/x-www-form-urlencoded'
+        }
 
-            $response = Invoke-WebRequest @requestParams -ErrorAction Stop
-            $parsedState = Get-XdrAuthStateFromResponse -Response $response
-
-            $formPost = Get-XdrHtmlFormPost -Response $response
-            if ($response.StatusCode -eq 200 -and $formPost) {
-                $currentUrl = Resolve-XdrAuthAbsoluteUri -Uri $formPost.Action -BaseUri $currentUrl
-                $currentMethod = 'POST'
-                $currentBody = $formPost.Body
-                continue
-            }
-
-            if ($parsedState -and $parsedState.sErrorCode) {
-                throw "TAP authentication failed ($($parsedState.sErrorCode)): $($parsedState.sErrTxt)"
-            }
-
-            break
-        } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-            $response = $_.Exception.Response
-            $statusCode = [int]$response.StatusCode
-
-            if ($statusCode -lt 300 -or $statusCode -ge 400) {
-                throw
-            }
-
+        $response = Invoke-XdrRedirectCapturingWebRequest @requestParams
+        $status = [int]$response.StatusCode
+        if ($status -ge 300 -and $status -lt 400) {
             $location = Get-XdrResponseLocation -Response $response
             if (-not $location) {
                 throw 'TAP authentication redirected without a Location header.'
             }
 
             $resolvedLocation = Resolve-XdrAuthAbsoluteUri -Uri $location -BaseUri $currentUrl
-            if ($resolvedLocation -match '[#?&]code=') {
-                break
+            if ($resolvedLocation -match '[#?&]error=') {
+                throw 'Entra returned an error during TAP authentication.'
             }
-
-            if ($resolvedLocation -match 'error=') {
-                throw "TAP authentication failed: $resolvedLocation"
-            }
+            if ($resolvedLocation -match '[#?&]code=') { break }
 
             $currentUrl = $resolvedLocation
             $currentMethod = 'GET'
             $currentBody = $null
             continue
         }
+
+        $parsedState = Get-XdrAuthStateFromResponse -Response $response
+        if ($status -ge 400 -or ($parsedState.sErrorCode -and [string]$parsedState.sErrorCode -ne '0')) {
+            $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState $parsedState
+            throw "TAP authentication failed (HTTP $status). $diagnostic"
+        }
+
+        $formPost = Get-XdrHtmlFormPost -Response $response
+        if ($status -eq 200 -and $formPost) {
+            $currentUrl = Resolve-XdrAuthAbsoluteUri -Uri $formPost.Action -BaseUri $currentUrl
+            $currentMethod = 'POST'
+            $currentBody = $formPost.Body
+            continue
+        }
+        break
     }
 
     $bestCookie = Get-XdrBestEstsCookieValue -Session $session

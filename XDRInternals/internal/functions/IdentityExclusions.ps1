@@ -363,7 +363,7 @@ function Get-XdrIdentityExclusionPageSet {
         [pscustomobject]$Connection
     )
 
-    $Connection ??= Get-XdrPortalConnectionSnapshot
+    if ($null -eq $Connection) { $Connection = Get-XdrPortalConnectionSnapshot }
 
     $base = 'https://security.microsoft.com/apiproxy/aatp/odata'
     $pageSize = 20
@@ -389,7 +389,7 @@ function Get-XdrIdentityExclusionPageSet {
 
         Assert-XdrIdentityExclusionPage -Page $page
 
-        $total ??= [int]$page.'@odata.count'
+        if ($null -eq $total) { $total = [int]$page.'@odata.count' }
         $remaining = $total - $allItems.Count
         $returned = $page.value.Length
         if ($page.'@odata.count' -ne $total -or $returned -gt [Math]::Min($pageSize, $remaining) -or

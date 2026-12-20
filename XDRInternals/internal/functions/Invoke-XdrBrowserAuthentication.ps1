@@ -178,7 +178,7 @@ function Resolve-XdrBrowserPath {
         throw "Browser executable '$BrowserPath' was not found. Specify a valid path or command name."
     }
 
-    if ($IsWindows) {
+    if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
         return Resolve-XdrWindowsBrowserPath
     }
 
@@ -197,7 +197,7 @@ function Get-XdrBrowserDefaultProfilePath {
     [CmdletBinding()]
     param()
 
-    if ($IsWindows) {
+    if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
         return Join-Path $env:LOCALAPPDATA 'XdrInternals\BrowserProfile'
     }
 
@@ -232,7 +232,7 @@ function Get-XdrBrowserNamedProfilePath {
 }
 
 function Read-XdrBrowserJsonConfigurationFile {
-    [OutputType([hashtable])]
+    [OutputType([hashtable], [System.Collections.IDictionary])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -246,6 +246,13 @@ function Read-XdrBrowserJsonConfigurationFile {
     $content = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace($content)) {
         return @{}
+    }
+
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        Add-Type -AssemblyName System.Web.Extensions
+        $serializer = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength = [int]::MaxValue
+        return $serializer.DeserializeObject($content)
     }
 
     return (ConvertFrom-Json -InputObject $content -AsHashtable -Depth 100)
@@ -521,7 +528,7 @@ function Start-XdrBrowserProcess {
 
     $formattedArgumentList = Format-XdrProcessArgumentList -ArgumentList $ArgumentList
 
-    if ($SuppressBrowserOutput -and -not $IsWindows) {
+    if ($SuppressBrowserOutput -and (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) {
         $redirectConfiguration = New-XdrBrowserProcessRedirectConfiguration
         $process = Start-Process -FilePath $BrowserPath -ArgumentList $formattedArgumentList -PassThru -RedirectStandardOutput $redirectConfiguration.StandardOutputPath -RedirectStandardError $redirectConfiguration.StandardErrorPath
         $null = $process | Add-Member -NotePropertyName StandardOutputPath -NotePropertyValue $redirectConfiguration.StandardOutputPath -PassThru
@@ -662,7 +669,7 @@ function Test-XdrBrowserProcessOutputSuppression {
     [CmdletBinding()]
     param()
 
-    return (-not $IsWindows) -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
+    return (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop') -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
 }
 
 function Test-XdrBrowserAuthenticationCompletion {
@@ -734,22 +741,24 @@ function Get-XdrBrowserCdpResource {
         throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
     }
 
+    if (-not ('System.Net.Http.HttpClient' -as [type])) { Add-Type -AssemblyName System.Net.Http }
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.UseProxy = $false
     $handler.AllowAutoRedirect = $false
     $client = [Net.Http.HttpClient]::new($handler)
-    $cancellation = [Threading.CancellationTokenSource]::new($timeoutMilliseconds)
     try {
-        # GetStringAsync includes reading the complete body in the cancellation budget.
-        $json = $client.GetStringAsync("http://127.0.0.1:$Port/json/$Resource", $cancellation.Token).GetAwaiter().GetResult()
+        # GetStringAsync includes reading the complete body in the client timeout.
+        $client.Timeout = [TimeSpan]::FromMilliseconds($timeoutMilliseconds)
+        $resourceUri = [uri]"http://127.0.0.1:$Port/json/$Resource"
+        $json = $client.GetStringAsync($resourceUri).GetAwaiter().GetResult()
         ConvertFrom-Json -InputObject $json -ErrorAction Stop
     } catch {
-        if ($cancellation.IsCancellationRequested) {
+        $failure = $_.Exception.GetBaseException()
+        if ($failure -is [OperationCanceledException] -or $failure -is [TimeoutException]) {
             throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
         }
         throw
     } finally {
-        $cancellation.Dispose()
         $client.Dispose()
     }
 }
@@ -953,7 +962,7 @@ function Invoke-XdrBrowserCdpCommand {
             } while (-not $result.EndOfMessage)
 
             $json = [Text.Encoding]::UTF8.GetString($messageBuffer.GetBuffer(), 0, [int]$messageBuffer.Length)
-            $response = ConvertFrom-Json -InputObject $json -Depth 20 -ErrorAction Stop
+            $response = ConvertFrom-Json -InputObject $json -ErrorAction Stop
             if ($response.id -ne $requestId) {
                 continue
             }
@@ -1254,7 +1263,7 @@ function Invoke-XdrBrowserAuthentication {
             EstsAuthCookieValue = if ($selectedEstsCookie) { $selectedEstsCookie.value } else { $null }
             SccAuthCookieValue  = $selectedSccAuth
             XsrfToken           = $selectedXsrfToken
-            RetainedProfilePath = if (-not $profileConfiguration.CleanupProfileOnExit) { $profileDirectory }
+            RetainedProfilePath = if (-not $profileConfiguration.CleanupProfileOnExit) { $profileDirectory } else { $null }
         }
     } finally {
         if ($browserProcess) {

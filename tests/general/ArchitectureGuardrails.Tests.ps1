@@ -91,3 +91,56 @@
         $violations | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Windows PowerShell 5.1 syntax' {
+    BeforeAll {
+        function Find-XdrIncompatibleWindowsSyntax {
+            param($Ast)
+
+            # PSUseCompatibleSyntax does not flag these constructs.
+            $Ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.NamedBlockAst] -and $args[0].BlockKind -eq 'Clean'
+            }, $true)
+            foreach ($table in $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.HashtableAst] }, $true)) {
+                foreach ($pair in $table.KeyValuePairs) {
+                    if ($pair.Item2 -is [System.Management.Automation.Language.IfStatementAst] -and -not $pair.Item2.ElseClause) {
+                        $pair.Item2
+                    }
+                }
+            }
+        }
+
+        $syntaxSettings = @{
+            IncludeRules = @('PSUseCompatibleSyntax')
+            Rules = @{ PSUseCompatibleSyntax = @{ Enable = $true; TargetVersions = @('5.1') } }
+        }
+    }
+
+    It 'detects the incompatible syntax in <Source>' -ForEach @(
+        @{ Source = '$value ?? 1'; Analyzer = $true }
+        @{ Source = '$value ??= 1'; Analyzer = $true }
+        @{ Source = '@{ value = if ($condition) { 1 } }'; Analyzer = $false }
+        @{ Source = 'function Test-Syntax { process {} clean {} }'; Analyzer = $false }
+    ) {
+        if ($Analyzer) {
+            @(Invoke-ScriptAnalyzer -ScriptDefinition $Source -Settings $syntaxSettings).Count | Should -BeGreaterThan 0
+        } else {
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($Source, [ref]$null, [ref]$null)
+            @(Find-XdrIncompatibleWindowsSyntax $ast).Count | Should -BeGreaterThan 0
+        }
+    }
+
+    It 'finds no incompatible syntax in module scripts' {
+        $root = Join-Path $PSScriptRoot '../../XDRInternals'
+        $violations = @(
+            Invoke-ScriptAnalyzer -Path $root -Recurse -Settings $syntaxSettings |
+                Where-Object ScriptName -like '*.ps1' | ForEach-Object { "$($_.ScriptName):$($_.Line): $($_.Message)" }
+            foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.ps1' -File -Recurse) {
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+                Find-XdrIncompatibleWindowsSyntax $ast |
+                    ForEach-Object { "$($file.Name):$($_.Extent.StartLineNumber): $($_.Extent.Text)" }
+            }
+        )
+        $violations | Should -BeNullOrEmpty
+    }
+}

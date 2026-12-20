@@ -1307,17 +1307,10 @@
             }
         }
 
-        It 'omits unsupported SkipHttpErrorCheck and reads Location from BaseResponse' {
-            Mock Get-Command {
+        It 'reads the callback Location from the shared transport BaseResponse' {
+            Mock Invoke-XdrRedirectCapturingWebRequest {
                 [pscustomobject]@{
-                    Parameters = @{}
-                }
-            } -ModuleName XDRInternals -ParameterFilter {
-                $Name -eq 'Invoke-WebRequest'
-            }
-
-            Mock Invoke-WebRequest {
-                [pscustomobject]@{
+                    StatusCode   = 302
                     Headers      = @{}
                     BaseResponse = [pscustomobject]@{
                         ResponseUri = [uri]'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize'
@@ -1342,9 +1335,7 @@
                 $token | Should -Be 'ests-session-token'
             }
 
-            Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
-                -not $PSBoundParameters.ContainsKey('SkipHttpErrorCheck')
-            }
+            Should -Invoke Invoke-XdrRedirectCapturingWebRequest -ModuleName XDRInternals -Times 1 -Exactly
         }
     }
 

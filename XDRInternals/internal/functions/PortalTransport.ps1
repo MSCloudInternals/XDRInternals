@@ -175,7 +175,7 @@ function Invoke-XdrPortalWriteRequest {
         Invoke-XdrPortalRequest @PSBoundParameters
     } catch {
         $exception = $_.Exception
-        $status = [int]($exception.StatusCode ?? $exception.Response.StatusCode)
+        $status = [int]$(if ($null -ne $exception.StatusCode) { $exception.StatusCode } else { $exception.Response.StatusCode })
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
@@ -395,8 +395,8 @@ function Get-XdrPortalConnectionSnapshot {
     $properties = [ordered]@{
         Session      = $script:session
         Headers      = $script:headers
-        TenantId     = if ($script:headers) { $script:headers['x-tid'] }
-        TenantHeader = if ($script:headers) { $script:headers['tenant-id'] }
+        TenantId     = if ($script:headers) { $script:headers['x-tid'] } else { $null }
+        TenantHeader = if ($script:headers) { $script:headers['tenant-id'] } else { $null }
     }
 
     if ($IncludeCacheScope) {

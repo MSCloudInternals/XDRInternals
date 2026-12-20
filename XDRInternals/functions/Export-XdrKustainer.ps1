@@ -110,6 +110,14 @@
     )
 
     begin {
+        $cleanupExport = {
+            Clear-XdrAzureDataExplorerExportState `
+                -TableStates $tableStates `
+                -SessionStagingPath $sessionStagingPath `
+                -KeepTempFiles:$KeepTempFiles `
+                -CleanupCompleted ([ref]$cleanupCompleted)
+        }
+        try {
         $sessionStagingPath = $null
         $cleanupCompleted = $false
         $tableStates = @{}
@@ -229,9 +237,15 @@
 
 
         }
+        } catch {
+            . $cleanupExport
+            throw
+        }
     }
 
     process {
+        $recordCompleted = $false
+        try {
         $targetTableName = $null
         $targetMappingName = $null
         $targetProfile = $null
@@ -242,6 +256,7 @@
                 if (-not $TableName) {
                     Write-Warning 'No table profile matched for event and no -TableName fallback was specified. Skipping event.'
                     if ($PassThru) { $Data }
+                    $recordCompleted = $true
                     return
                 }
 
@@ -311,9 +326,18 @@
         if ($PassThru) {
             $Data
         }
+        $recordCompleted = $true
+        } catch {
+            . $cleanupExport
+            throw
+        } finally {
+            # Downstream pipeline cancellation bypasses catch and end.
+            if (-not $recordCompleted) { . $cleanupExport }
+        }
     }
 
     end {
+        try {
         foreach ($tableState in $tableStates.Values) {
             & $closeStagedBatch $tableState
         }
@@ -323,13 +347,8 @@
                 Write-Verbose "Ingested $($tableState.recordCount) record(s) into Kustainer table '$($tableState.tableName)' using inline ingestion."
             }
         }
-    }
-
-    clean {
-        Clear-XdrAzureDataExplorerExportState `
-            -TableStates $tableStates `
-            -SessionStagingPath $sessionStagingPath `
-            -KeepTempFiles:$KeepTempFiles `
-            -CleanupCompleted ([ref]$cleanupCompleted)
+        } finally {
+            . $cleanupExport
+        }
     }
 }

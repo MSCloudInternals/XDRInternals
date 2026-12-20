@@ -8,16 +8,18 @@
     }
 
     try {
-        return $Response.Content | ConvertFrom-Json -Depth 30
+        return $Response.Content | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        Write-Verbose "Response content was not a plain JSON payload: $($_.Exception.Message)"
+        $Error.Remove($_)
+        Write-Verbose 'Response content was not a plain JSON payload.'
     }
 
     if ($Response.Content -match '{(.*)}') {
         try {
-            return $Matches[0] | ConvertFrom-Json -Depth 30
+            return $Matches[0] | ConvertFrom-Json -ErrorAction Stop
         } catch {
-            Write-Verbose "Embedded JSON payload could not be parsed: $($_.Exception.Message)"
+            $Error.Remove($_)
+            Write-Verbose 'Embedded JSON payload could not be parsed.'
         }
     }
 
@@ -264,18 +266,25 @@ function Invoke-XdrPhoneSignInStartRemoteNgcChallenge {
 
     $challengeResponse = $null
     $sessionLookupKey = $null
-    $lastError = $null
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $challengeResponse = Invoke-RestMethod -Uri $challengeUri -Method Post -WebSession $Session -Headers $headers -Body $challengeBody -ContentType 'application/json; charset=UTF-8' -ErrorAction Stop
+        try {
+            $challengeResponse = Invoke-RestMethod -Uri $challengeUri -Method Post -WebSession $Session -Headers $headers -Body $challengeBody -ContentType 'application/json; charset=UTF-8' -Verbose:$false -Debug:$false -ErrorAction Stop
+        } catch {
+            $Error.Remove($_)
+            throw 'Phone sign-in challenge request failed.'
+        }
 
-        if ($challengeResponse.error -and $challengeResponse.error.code) {
-            $lastError = "Phone sign-in challenge start failed ($($challengeResponse.error.code)): $($challengeResponse.error.message)"
+        if ($challengeResponse.error.code) {
             if ($attempt -lt 2) {
-                Write-Verbose "GetOneTimeCode attempt $attempt returned error $($challengeResponse.error.code), retrying..."
+                Write-Verbose "GetOneTimeCode attempt $attempt returned an error, retrying..."
                 Start-Sleep -Seconds 2
                 continue
             }
-            throw $lastError
+            $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState @{
+                errorCode = $challengeResponse.error.code
+                strServiceExceptionMessage = $challengeResponse.error.message
+            }
+            throw "Phone sign-in challenge start failed. $diagnostic"
         }
 
         $sessionLookupKey = if (-not [string]::IsNullOrWhiteSpace([string]$challengeResponse.RemoteNgcParams.SessionIdentifier)) {
@@ -317,8 +326,12 @@ function Invoke-XdrPhoneSignInStartRemoteNgcChallenge {
     }
 
     if ([string]::IsNullOrWhiteSpace($sessionLookupKey)) {
-        $summary = $challengeResponse | ConvertTo-Json -Compress -Depth 10
-        throw "Phone sign-in challenge start did not return an active RemoteNGC session. Response: $summary"
+        $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState @{
+            errorCode = $challengeResponse.ErrorCode
+            iErrorCode = $challengeResponse.ErrCode
+            strServiceExceptionMessage = $challengeResponse.Message
+        }
+        throw "Phone sign-in challenge start did not return an active RemoteNGC session. $diagnostic"
     }
 
     return [pscustomobject]@{
@@ -430,7 +443,7 @@ function Invoke-XdrPhoneSignInFidoBootstrap {
         -Accept 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7' `
         -IncludeUpgradeInsecureRequests
 
-    $verifyResponse = Invoke-WebRequest -UseBasicParsing -Uri 'https://login.microsoft.com/common/fido/get?uiflavor=Web' -Method Post -Body $verifyBody -Headers $verifyHeaders -WebSession $Session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+    $verifyResponse = Invoke-XdrRedirectCapturingWebRequest -Uri 'https://login.microsoft.com/common/fido/get?uiflavor=Web' -Method Post -Body $verifyBody -Headers $verifyHeaders -Session $Session -AllowHttpErrorResponse
     if ($verifyResponse.StatusCode -ge 400) {
         throw "Phone sign-in initialization failed with HTTP $($verifyResponse.StatusCode)."
     }
@@ -711,9 +724,16 @@ function Complete-XdrPhoneSignInAuthentication {
     if ($state.pgid -ceq 'CmsiInterrupt') {
         $confirmation = Invoke-XdrEntraApplicationConfirmation -AuthState $state -AuthorizationUri $AuthorizationUri `
             -ExpectedClientId '80ccca67-54bd-44ab-8625-4b79c4dc7775' -Session $Session
-        if ($confirmation.AuthState.pgid -ceq 'CmsiInterrupt') {
+        $state = $confirmation.AuthState
+        if ($state.pgid -ceq 'CmsiInterrupt') {
             throw 'Entra repeated the application confirmation prompt.'
         }
+        Assert-XdrAuthenticationStateHasNoError -AuthState $state
+    }
+
+    if ($state.pgid) {
+        $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState $state
+        throw "Entra phone sign-in did not complete. $diagnostic Review the sign-in requirements and complete any required action in the browser."
     }
 
     $cookie = Get-XdrBestEstsCookieValue -Session $Session
@@ -780,7 +800,7 @@ function Invoke-XdrPhoneSignInAuthentication {
     $authorizeUri = "$authorizeLocation&login_hint=$([uri]::EscapeDataString($Username))"
 
     Write-Host "Starting phone sign-in for $Username..."
-    $authResponse = Invoke-WebRequest -UseBasicParsing -Uri $authorizeUri -Method Get -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+    $authResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $authorizeUri -Method Get -Session $session -AllowHttpErrorResponse
     $authState = Get-XdrAuthStateFromResponse -Response $authResponse
     if (-not $authState) {
         throw 'Unexpected response from the Defender portal authorize flow.'

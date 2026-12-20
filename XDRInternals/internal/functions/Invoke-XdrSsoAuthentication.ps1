@@ -2,7 +2,7 @@
     [CmdletBinding()]
     param()
 
-    if ($IsWindows) {
+    if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
         return Join-Path $env:LOCALAPPDATA 'XdrInternals\SsoEdgeProfile'
     }
 
@@ -33,7 +33,7 @@ function Start-XdrSsoBrowserProcess {
 
     $formattedArgumentList = Format-XdrProcessArgumentList -ArgumentList $ArgumentList
 
-    if ($Visible -or -not $IsWindows) {
+    if ($Visible -or (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) {
         return Start-Process -FilePath $BrowserPath -ArgumentList $formattedArgumentList -PassThru
     }
 
@@ -52,7 +52,7 @@ function Initialize-XdrSsoProfile {
         $null = New-Item -ItemType Directory -Path $ProfilePath -Force
     }
 
-    if (-not $IsWindows) {
+    if ((-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) {
         return
     }
 
@@ -327,7 +327,7 @@ function Invoke-XdrSsoAuthentication {
         [string]$UserAgent
     )
 
-    if (-not ($IsWindows -or $IsMacOS -or $IsLinux)) {
+    if (-not ($IsWindows -or $IsMacOS -or $IsLinux -or $PSVersionTable.PSEdition -eq 'Desktop')) {
         throw 'Connect-XdrBySSO is not supported on this operating system.'
     }
 

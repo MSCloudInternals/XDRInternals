@@ -277,6 +277,8 @@ function Invoke-XdrSasProcessAuth {
 
         [Nullable[long]]$MfaLastPollEnd,
 
+        [uri]$NativeCallback,
+
         [string]$MissingProcessRequestMessage = 'Authentication completed, but no ProcessAuth request state was returned.'
     )
 
@@ -285,14 +287,16 @@ function Invoke-XdrSasProcessAuth {
         throw $MissingProcessRequestMessage
     }
 
-    $processBody = Get-XdrProcessAuthRequestBody `
-        -SelectedMethod $SelectedMethod `
-        -Username $Username `
-        -ProcessRequest $processRequest `
-        -BeginAuth $BeginAuth `
-        -AuthState $AuthState `
-        -MfaLastPollStart $MfaLastPollStart `
-        -MfaLastPollEnd $MfaLastPollEnd
+    $bodyParameters = @{
+        SelectedMethod   = $SelectedMethod
+        Username         = $Username
+        ProcessRequest   = $processRequest
+        BeginAuth        = $BeginAuth
+        AuthState        = $AuthState
+        MfaLastPollStart = $MfaLastPollStart
+        MfaLastPollEnd   = $MfaLastPollEnd
+    }
+    $processBody = Get-XdrProcessAuthRequestBody @bodyParameters
 
     $processContentType = if ($processBody -is [string]) {
         'application/json'
@@ -307,36 +311,12 @@ function Invoke-XdrSasProcessAuth {
         -Body $processBody `
         -ContentType $processContentType `
         -Headers $Headers `
-        -Session $Session
+        -Session $Session -AllowHttpErrorResponse
 
     $processResponseState = Get-XdrAuthStateFromResponse -Response $processResponse
 
     if (Test-XdrProcessAuthRetryableError -ParsedState $processResponseState) {
-        $formProcessBody = [ordered]@{
-            type         = 22
-            request      = $processRequest
-            flowToken    = $BeginAuth.FlowToken
-            canary       = $AuthState.canary
-            hpgrequestid = $AuthState.correlationId
-        }
-
-        if ($SelectedMethod -eq 'PhoneAppNotification') {
-            $formProcessBody['mfaAuthMethod'] = $SelectedMethod
-            $formProcessBody['login'] = $Username
-            $formProcessBody['sacxt'] = ''
-            $formProcessBody['hideSmsInMfaProofs'] = 'false'
-            if ($null -ne $MfaLastPollStart) {
-                $formProcessBody['mfaLastPollStart'] = [string]$MfaLastPollStart
-            }
-            if ($null -ne $MfaLastPollEnd) {
-                $formProcessBody['mfaLastPollEnd'] = [string]$MfaLastPollEnd
-            }
-            if ($null -ne $AuthState.i19) {
-                $formProcessBody['i19'] = [string]$AuthState.i19
-            }
-        } else {
-            $formProcessBody['ctx'] = $BeginAuth.Ctx
-        }
+        $formProcessBody = Get-XdrProcessAuthRequestBody @bodyParameters -AsForm
 
         Write-Verbose 'ProcessAuth returned a retryable request parsing error. Retrying with login-form style field names.'
         $processResponse = Invoke-XdrRedirectCapturingWebRequest `
@@ -345,13 +325,13 @@ function Invoke-XdrSasProcessAuth {
             -Body $formProcessBody `
             -ContentType 'application/x-www-form-urlencoded' `
             -Headers $Headers `
-            -Session $Session
+            -Session $Session -AllowHttpErrorResponse
 
         $processResponseState = Get-XdrAuthStateFromResponse -Response $processResponse
     }
 
     return [pscustomobject]@{
-        Outcome              = Resolve-XdrAuthenticationResponse -Response $processResponse -Session $Session -RejectErrors
+        Outcome              = Resolve-XdrAuthenticationResponse -Response $processResponse -Session $Session -NativeCallback $NativeCallback -RejectErrors
         ProcessResponse      = $processResponse
         ProcessResponseState = $processResponseState
     }

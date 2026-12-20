@@ -102,6 +102,7 @@
 
     Describe 'Credential application confirmation' {
         BeforeEach {
+            $script:XdrRetryProcessAuth = $false
             $script:XdrCredentialFixturePage = @{
                 pgid = 'CmsiInterrupt'
                 canary = 'fixture-canary'
@@ -199,14 +200,50 @@
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like 'msauth.*' }
         }
 
+        It 'blocks an unhandled page after a supported interrupt' {
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/appverify' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                @{StatusCode = 200; Content = '{"pgid":"DeviceRegistrationInterrupt","sErrTxt":"Additional action required"}'}
+            }
+            { Connect-XdrByCredential @script:credentialArgs } |
+                Should -Throw '*pgid=DeviceRegistrationInterrupt*sErrTxt present*'
+            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+        }
+
+        It 'accepts <Label> directly after credential submission' -ForEach @(
+            @{Label = 'a terminal page without a page ID'; Response = @{StatusCode = 200; Content = '<html></html>'}}
+            @{Label = 'a native callback'; Response = @{
+                StatusCode = 302
+                Headers = @{ Location = 'msauth.com.msauth.unsignedapp://auth?code=fixture' }
+            }}
+        ) {
+            $script:XdrDirectCompletion = $Response
+            Mock Invoke-WebRequest -ParameterFilter { $Uri -like '*/common/login' } {
+                $WebSession.Cookies.Add([uri]'https://login.microsoftonline.com', [Net.Cookie]::new('ESTSAUTH', 'fixture-cookie'))
+                return $script:XdrDirectCompletion
+            }
+            Connect-XdrByCredential @script:credentialArgs | Should -BeExactly 'fixture-connected'
+            Should -Invoke Connect-XdrByEstsCookie -Times 1 -Exactly
+        }
+
         It 'handles <Label> after password plus <Method>' -ForEach @(
             @{Label = 'automatic confirmation'; Method = 'PhoneAppNotification'; ExpectedError = $null; Posts = 1}
             @{Label = 'automatic confirmation'; Method = 'PhoneAppOTP'; ExpectedError = $null; Posts = 1}
             @{Label = 'completion error after retry'; Method = 'PhoneAppNotification'; ExpectedError = '*unsuccessful authentication response*'; Posts = 0}
+            @{Label = 'stalled OTP after retry'; Method = 'PhoneAppOTP'; Page = 'ConvergedTFA'; ExpectedError = '*pgid=ConvergedTFA*correlationId=*'; Posts = 0}
+            @{Label = 'unhandled interrupt'; Method = 'PhoneAppOTP'; Page = 'DeviceRegistrationInterrupt'; ExpectedError = '*pgid=DeviceRegistrationInterrupt*iErrorCode=53003*strMainMessage=AADSTS53003*'; Posts = 0}
         ) {
             $confirmationState = $script:XdrCredentialFixturePage.Clone()
-            $script:XdrRetryProcessAuth = $Label -eq 'completion error after retry'
-            if ($script:XdrRetryProcessAuth) { $confirmationState.errorCode = 53003 }
+            $script:XdrRetryProcessAuth = $Label -like '*after retry'
+            if ($Label -eq 'completion error after retry') { $confirmationState.errorCode = 53003 }
+            if ($Page) {
+                $confirmationState.pgid = $Page
+                $confirmationState.correlationId = [guid]::NewGuid().ToString()
+            }
+            if ($Label -eq 'unhandled interrupt') {
+                $confirmationState.iErrorCode = 53003
+                $confirmationState.strMainMessage = 'AADSTS53003: sign-in was blocked.'
+            }
             $script:XdrMfaCompletionBody = $confirmationState | ConvertTo-Json -Compress
             $script:XdrCredentialFixturePage = @{
                 pgid = 'ConvergedTFA'
@@ -218,7 +255,7 @@
                 [pscustomobject]@{ SessionId = 'fixture-session'; FlowToken = 'fixture-flow'; Ctx = 'fixture-context' }
             }
             Mock Invoke-XdrSasPushNotificationPolling { @{ BeginAuth = [pscustomobject]@{ FlowToken = 'approved' } } }
-            Mock Get-XdrTotpCode { '123456' }
+            Mock Get-XdrTotpCode { 'fixture-verification-result' }
             Mock Invoke-RestMethod { [pscustomobject]@{ Success = $true; ResultValue = 'Success'; FlowToken = 'approved' } }
 
             if ($ExpectedError) {
@@ -227,7 +264,7 @@
             } else {
                 $output = @(Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' -Verbose 4>&1)
                 $output[-1] | Should -BeExactly 'fixture-connected'
-                ($output -join ' ') | Should -Not -Match '123456'
+                ($output -join ' ') | Should -Not -Match 'fixture-verification-result'
             }
             Should -Invoke Invoke-WebRequest -Times $Posts -Exactly -ParameterFilter { $Uri -like '*/appverify' }
             Should -Invoke Invoke-WebRequest -Times (1 + [int]$script:XdrRetryProcessAuth) -Exactly -ParameterFilter {
@@ -235,7 +272,7 @@
             }
             if ($method -eq 'PhoneAppOTP') {
                 Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
-                    $Uri -like '*/SAS/EndAuth' -and ($Body | ConvertFrom-Json).AdditionalAuthData -eq '123456'
+                    $Uri -like '*/SAS/EndAuth' -and ($Body | ConvertFrom-Json).AdditionalAuthData -eq 'fixture-verification-result'
                 }
                 Should -Invoke Invoke-XdrSasPushNotificationPolling -Times 0 -Exactly
             } else {

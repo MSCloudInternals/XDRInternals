@@ -322,37 +322,16 @@ function Invoke-XdrPasskeyLoginRequest {
 
     $current = Assert-XdrPasskeyEntraUri $Uri
     for ($redirects = 0; $redirects -le 10; $redirects++) {
-        $request = @{
-            Uri = $current.AbsoluteUri
-            Method = $Method
-            WebSession = $Session
-            MaximumRedirection = 0
-            SkipHttpErrorCheck = $true
-            UseBasicParsing = $true
-            Verbose = $false
-            Debug = $false
-        }
-        if ($null -ne $Body) { $request.Body = $Body }
-        $transportErrors = @()
         try {
-            # PowerShell emits a nonterminating error alongside the response when redirects are disabled.
-            $responses = @(Invoke-WebRequest @request -ErrorAction SilentlyContinue -ErrorVariable transportErrors)
-            if ($responses.Count -ne 1 -or $null -eq $responses[0]) { throw 'Missing or ambiguous response.' }
-            $response = $responses[0]
+            $response = Invoke-XdrRedirectCapturingWebRequest -Uri $current.AbsoluteUri -Method $Method -Session $Session -Body $Body -AllowHttpErrorResponse
             $status = $response.StatusCode
             if (($status -isnot [int] -and $status -isnot [System.Net.HttpStatusCode]) -or
                 [int]$status -lt 200 -or [int]$status -ge 400) {
                 throw 'Unsuccessful response.'
             }
-            foreach ($record in $transportErrors) {
-                if ($record.FullyQualifiedErrorId -cne 'MaximumRedirectExceeded,Microsoft.PowerShell.Commands.InvokeWebRequestCommand' -or
-                    $status -notin @(301, 302, 303, 307, 308)) { throw 'Unexpected transport error.' }
-            }
         } catch {
             $Error.Remove($_)
             throw 'Entra passkey request failed; details suppressed.'
-        } finally {
-            foreach ($record in $transportErrors) { $Error.Remove($record) }
         }
 
         if ([int]$status -lt 300) {

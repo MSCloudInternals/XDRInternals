@@ -178,7 +178,7 @@ function Resolve-XdrBrowserPath {
         throw "Browser executable '$BrowserPath' was not found. Specify a valid path or command name."
     }
 
-    if ($IsWindows) {
+    if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
         return Resolve-XdrWindowsBrowserPath
     }
 
@@ -197,7 +197,7 @@ function Get-XdrBrowserDefaultProfilePath {
     [CmdletBinding()]
     param()
 
-    if ($IsWindows) {
+    if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
         return Join-Path $env:LOCALAPPDATA 'XdrInternals\BrowserProfile'
     }
 
@@ -232,7 +232,7 @@ function Get-XdrBrowserNamedProfilePath {
 }
 
 function Read-XdrBrowserJsonConfigurationFile {
-    [OutputType([hashtable])]
+    [OutputType([System.Collections.IDictionary])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -246,6 +246,13 @@ function Read-XdrBrowserJsonConfigurationFile {
     $content = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace($content)) {
         return @{}
+    }
+
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        Add-Type -AssemblyName System.Web.Extensions
+        $serializer = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength = [int]::MaxValue
+        return $serializer.DeserializeObject($content)
     }
 
     return (ConvertFrom-Json -InputObject $content -AsHashtable -Depth 100)
@@ -521,7 +528,7 @@ function Start-XdrBrowserProcess {
 
     $formattedArgumentList = Format-XdrProcessArgumentList -ArgumentList $ArgumentList
 
-    if ($SuppressBrowserOutput -and -not $IsWindows) {
+    if ($SuppressBrowserOutput -and (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) {
         $redirectConfiguration = New-XdrBrowserProcessRedirectConfiguration
         $process = Start-Process -FilePath $BrowserPath -ArgumentList $formattedArgumentList -PassThru -RedirectStandardOutput $redirectConfiguration.StandardOutputPath -RedirectStandardError $redirectConfiguration.StandardErrorPath
         $null = $process | Add-Member -NotePropertyName StandardOutputPath -NotePropertyValue $redirectConfiguration.StandardOutputPath -PassThru
@@ -662,7 +669,7 @@ function Test-XdrBrowserProcessOutputSuppression {
     [CmdletBinding()]
     param()
 
-    return (-not $IsWindows) -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
+    return ((-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
 }
 
 function Test-XdrBrowserAuthenticationCompletion {

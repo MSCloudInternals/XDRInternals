@@ -430,7 +430,7 @@ function Invoke-XdrPhoneSignInFidoBootstrap {
         -Accept 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7' `
         -IncludeUpgradeInsecureRequests
 
-    $verifyResponse = Invoke-WebRequest -UseBasicParsing -Uri 'https://login.microsoft.com/common/fido/get?uiflavor=Web' -Method Post -Body $verifyBody -Headers $verifyHeaders -WebSession $Session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+    $verifyResponse = Invoke-XdrRedirectCapturingWebRequest -Uri 'https://login.microsoft.com/common/fido/get?uiflavor=Web' -Method Post -Body $verifyBody -Headers $verifyHeaders -Session $Session -AllowHttpErrorResponse
     if ($verifyResponse.StatusCode -ge 400) {
         throw "Phone sign-in initialization failed with HTTP $($verifyResponse.StatusCode)."
     }
@@ -780,7 +780,7 @@ function Invoke-XdrPhoneSignInAuthentication {
     $authorizeUri = "$authorizeLocation&login_hint=$([uri]::EscapeDataString($Username))"
 
     Write-Host "Starting phone sign-in for $Username..."
-    $authResponse = Invoke-WebRequest -UseBasicParsing -Uri $authorizeUri -Method Get -WebSession $session -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false
+    $authResponse = Invoke-XdrRedirectCapturingWebRequest -Uri $authorizeUri -Method Get -Session $session -AllowHttpErrorResponse
     $authState = Get-XdrAuthStateFromResponse -Response $authResponse
     if (-not $authState) {
         throw 'Unexpected response from the Defender portal authorize flow.'

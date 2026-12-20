@@ -194,7 +194,7 @@
                     $closeUri = "$ApiRoot/close_session?useV2Api=false&useV3Api=true"
                     & $writeRequest -Uri $closeUri -Method Post -Body $closeBody -WebSession $WebSession -Headers $Headers -TimeoutSeconds 15 | Out-Null
                 } catch {
-                    throw "$($connectionError.Exception.Message) Cleanup of session '$SessionId' could not be confirmed."
+                    throw "$($connectionError.Exception.Message) Cleanup of session '$SessionId' could not be confirmed. Verify the session state in the original tenant before retrying cleanup."
                 }
                 throw $connectionError
             }

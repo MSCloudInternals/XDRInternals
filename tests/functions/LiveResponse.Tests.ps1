@@ -1312,9 +1312,11 @@ Describe 'Live Response polling outcomes' {
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Uri -like '*close_session*' }
     }
 
-    It 'closes only the newly returned ID on connect failure (NonInteractive=<NonInteractive>)' -ForEach @(
-        @{ NonInteractive = $false }
-        @{ NonInteractive = $true }
+    It 'closes only the newly returned ID on connect failure (NonInteractive=<NonInteractive>, Timeout=<CleanupTimeout>)' -ForEach @(
+        @{ NonInteractive = $false; CleanupTimeout = $false }
+        @{ NonInteractive = $true; CleanupTimeout = $false }
+        @{ NonInteractive = $false; CleanupTimeout = $true }
+        @{ NonInteractive = $true; CleanupTimeout = $true }
     ) {
         Mock Start-Sleep {} -ModuleName XDRInternals
         Mock Get-XdrEndpointDevice { [pscustomobject]@{ ComputerDnsName = 'fixture'; LastSeen = '2026-12-16T00:00:00Z'; OsPlatform = 'Linux' } } -ModuleName XDRInternals
@@ -1331,15 +1333,24 @@ Describe 'Live Response polling outcomes' {
             if ($Uri -like '*/commands/connect`?*') {
                 return [pscustomobject]@{ command_id = 'connect'; status = 5; error_message = '<portal-link>{"id":"CLR-other-session"}</portal-link>' }
             }
-            if ($Uri -like '*close_session*') { return }
+            if ($Uri -like '*close_session*') {
+                if ($CleanupTimeout) {
+                    throw [System.Threading.Tasks.TaskCanceledException]::new('fixture timeout', [TimeoutException]::new())
+                }
+                return
+            }
             throw "Unexpected transport: $Uri"
         }
         Mock Invoke-RestMethod $respond -ModuleName XDRInternals
         Mock Invoke-XdrLiveResponsePollRequest $respond -ModuleName XDRInternals
 
+        $expectedMessage = '*CLR-other-session*CLR-owned*'
+        if ($CleanupTimeout) {
+            $expectedMessage += "Cleanup of session 'CLR-owned' could not be confirmed. Verify the session state in the original tenant before retrying cleanup."
+        }
         {
             Connect-XdrEndpointDeviceLiveResponse -DeviceId ('a' * 40) -DeviceName fixture -LastSeen '2026-12-16T00:00:00Z' -OsPlatform Linux -NonInteractive:$NonInteractive -NoStatusTable -Confirm:$false -ErrorAction Stop
-        } | Should -Throw '*CLR-other-session*CLR-owned*'
+        } | Should -Throw $expectedMessage
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*close_session*' }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $Uri -like '*close_session*' -and ($Body | ConvertFrom-Json).session_id -ceq 'CLR-owned' -and

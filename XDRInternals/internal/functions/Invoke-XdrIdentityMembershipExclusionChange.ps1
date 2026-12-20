@@ -70,9 +70,12 @@
             }
             if ($ExclusionType -cne 'DomainName') {
                 $entityId = [guid]::Empty
-                if ($key -isnot [string] -or -not [guid]::TryParseExact($key, 'D', [ref]$entityId) -or
-                    $entityId -eq [guid]::Empty -or
-                    -not [string]::Equals($key, $entityId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
+                if ($key -isnot [string] -or [string]::IsNullOrWhiteSpace($key) -or $key -match '[\u0000-\u001f\u007f]') {
+                    throw 'The Defender for Identity collection contains an invalid security principal ID.'
+                }
+                # Legacy exclusions may contain opaque IDs. Only resolved GUIDs can be targeted.
+                if ([guid]::TryParse($key, [ref]$entityId) -and ($entityId -eq [guid]::Empty -or
+                    -not [string]::Equals($key, $entityId.ToString('D'), [StringComparison]::OrdinalIgnoreCase))) {
                     throw 'The Defender for Identity collection contains an invalid security principal ID.'
                 }
             }

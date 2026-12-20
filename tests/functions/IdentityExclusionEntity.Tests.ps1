@@ -70,6 +70,22 @@
         $writes.Count | Should -Be 0
     }
 
+    It 'preserves an unrelated opaque computer exclusion when adding and removing a resolved computer' {
+        $legacy = [pscustomobject]@{ Id = 'computer  legacy-fixture'; ExclusionType = 'Computer'; IsFullyResolved = $false }
+        $resolved = [pscustomobject]@{ Id = $id; ExclusionType = 'Computer'; IsFullyResolved = $true }
+        $pages.Enqueue(@($legacy))
+        $pages.Enqueue(@($legacy, $resolved))
+        $pages.Enqueue(@($legacy, $resolved))
+        $pages.Enqueue(@($legacy))
+
+        Add-XdrIdentityGlobalExclusion -ExclusionType Computer -EntityId $id -Confirm:$false
+        Remove-XdrIdentityGlobalExclusion -ExclusionType Computer -EntityId $id -Confirm:$false
+
+        $writes.Count | Should -Be 2
+        $writes[0].Payload.ExcludedEntityIdentifiers | Should -BeExactly $id
+        $writes[1].Payload.ExcludedEntityIdentifiers | Should -BeExactly $id
+    }
+
     It 'adds a picker user ID to the global collection and verifies membership' {
         $pages.Enqueue(@())
         $pages.Enqueue(@([pscustomobject]@{ Id = $id; ExclusionType = 'User'; IsFullyResolved = $true; SystemDisplayName = 'Fixture' }))

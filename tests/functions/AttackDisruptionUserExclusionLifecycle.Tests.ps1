@@ -62,6 +62,7 @@
         $null = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AwsArn 'arn:aws:iam::123456789012:user/fixture' -Notes $notes -Confirm:$false
         $posted = $writes[0].Payload.ExclusionsToAdd[0].identifiers[0]
         $posted.ProviderSource | Should -BeExactly 'AWS IAM'
+        $posted.DomainName | Should -BeExactly 'AWS IAM'
         $posted.Arn | Should -BeExactly 'arn:aws:iam:-:123456789012:user/fixture'
     }
 

@@ -86,6 +86,7 @@
         }
         'Aws' {
             $identifier.ProviderSource = 'AWS IAM'
+            $identifier.DomainName = 'AWS IAM'
             $identifier.Arn = $AwsArn -creplace '^arn:aws:iam:[^:]*:', 'arn:aws:iam:-:'
         }
         'Okta' {

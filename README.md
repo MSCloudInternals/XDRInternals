@@ -176,6 +176,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Merge-XdrIncident                                               | Merges multiple incidents into a single incident in Microsoft Defender XDR. |
 | Move-XdrAlertToIncident                                         | Moves alerts to a specific incident or creates a new one. |
 | New-XdrAdvancedHuntingFunction                                  | Creates a new Advanced Hunting function in Microsoft Defender XDR. |
+| New-XdrConfigurationAttackDisruptionIpExclusion                 | Creates an IP exclusion for Microsoft Defender XDR automatic attack disruption. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
 | New-XdrConfigurationOAuthAppExclusion                           | Creates an automated response exclusion for a Microsoft OAuth app. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |
@@ -184,6 +185,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrEndpointDeviceRbacGroup                                  | Creates a device group in Defender for Endpoint used for RBAC and policies. |
 | New-XdrIdentityConfigurationRemediationActionAccount            | Registers a new remediation action account for Microsoft Defender for Identity. |
 | Remove-XdrAdvancedHuntingFunction                               | Removes an Advanced Hunting function from Microsoft Defender XDR. |
+| Remove-XdrConfigurationAttackDisruptionIpExclusion              | Removes one Microsoft Defender XDR automatic attack disruption IP exclusion. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrConfigurationOAuthAppExclusion                        | Removes a Microsoft Defender XDR OAuth app exclusion. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |

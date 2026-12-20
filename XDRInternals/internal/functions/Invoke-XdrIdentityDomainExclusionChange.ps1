@@ -95,11 +95,21 @@
             }
             foreach ($key in $before.get_Keys()) {
                 if ([string]::Equals($key, $domain, [StringComparison]::OrdinalIgnoreCase)) { continue }
-                if (-not $after.ContainsKey($key) -or -not [string]::Equals(
-                    (ConvertTo-Json -InputObject $before[$key] -Depth 20 -Compress -WarningAction Stop),
-                    (ConvertTo-Json -InputObject $after[$key] -Depth 20 -Compress -WarningAction Stop),
-                    [StringComparison]::Ordinal)) {
+                if (-not $after.ContainsKey($key)) {
                     throw 'Fresh reads did not confirm preservation of unrelated exclusions.'
+                }
+                $existing = [System.Text.Json.JsonDocument]::Parse((ConvertTo-Json -InputObject $before[$key] -Depth 20 -Compress -WarningAction Stop))
+                try {
+                    $current = [System.Text.Json.JsonDocument]::Parse((ConvertTo-Json -InputObject $after[$key] -Depth 20 -Compress -WarningAction Stop))
+                    try {
+                        if (-not [System.Text.Json.JsonElement]::DeepEquals($existing.RootElement, $current.RootElement)) {
+                            throw 'Fresh reads did not confirm preservation of unrelated exclusions.'
+                        }
+                    } finally {
+                        $current.Dispose()
+                    }
+                } finally {
+                    $existing.Dispose()
                 }
             }
         } catch {

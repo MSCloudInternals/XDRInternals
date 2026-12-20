@@ -74,6 +74,19 @@
         $requests.Count | Should -Be 0
     }
 
+    It 'accepts unchanged rows whose properties arrived in another order' {
+        $reordered = [pscustomobject][ordered]@{
+            SystemDisplayName = 'existing.example'; DomainName = 'existing.example'
+            ExclusionType = 'DomainName'; Id = 'existing.example'
+        }
+        $inventory.Enqueue(@($unrelated))
+        $inventory.Enqueue(@($reordered, $one))
+
+        Add-XdrIdentityGlobalExclusion -ExclusionType DomainName -DomainName one.example -Confirm:$false
+
+        $requests.Count | Should -Be 1
+    }
+
     It 'stops subsequent writes when unrelated rows change' {
         $edited = [pscustomobject][ordered]@{ Id = 'existing.example'; ExclusionType = 'DomainName'; DomainName = 'existing.example'; SystemDisplayName = 'changed' }
         $inventory.Enqueue(@($unrelated))

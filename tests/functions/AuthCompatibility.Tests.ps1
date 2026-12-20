@@ -111,7 +111,7 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
             }) -join ''
         }
 
-        AfterAll { Remove-Variable -Name rfcBase32 -Scope Script -ErrorAction SilentlyContinue }
+        AfterAll { $script:rfcBase32 = $null }
 
         It 'matches the RFC 6238 SHA-1 vectors for 8 digits and their 6-digit truncations' {
             # Checksum of the six Appendix B results and their six-digit suffixes, interleaved.

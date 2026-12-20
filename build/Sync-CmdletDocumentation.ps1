@@ -682,6 +682,11 @@ foreach ($file in $cmdletFiles) {
             })
         }
     }
+    if ($cmdletName -eq 'Get-XdrIdentityExclusionEntity') {
+        # The cmdlet exhausts the finder collection. A captured picker request
+        # represents one page, so leave that request on native replay.
+        $apiMappings.Clear()
+    }
     $cmdlets += [PSCustomObject]@{
         Name        = $cmdletName
         Synopsis    = $synopsis

@@ -1,11 +1,11 @@
-﻿function Invoke-XdrIdentityDomainExclusionChange {
+﻿function Invoke-XdrIdentityMembershipExclusionChange {
     <#
     .SYNOPSIS
-        Applies and verifies scoped Defender for Identity domain exclusion changes.
+        Applies and verifies scoped Defender for Identity domain, user and computer exclusions.
 
     .DESCRIPTION
         Pins the tenant connection, checks the complete scope and sends one protected
-        request per validated domain. Verifies membership and other rows after each request.
+        request per validated identifier. Verifies membership and other rows after each request.
 
     .PARAMETER Scope
         Global or an exact detection name from the current exclusion catalog.
@@ -13,11 +13,14 @@
     .PARAMETER Action
         Add or Remove.
 
+    .PARAMETER ExclusionType
+        DomainName, User, or Computer.
+
     .PARAMETER Targets
-        Distinct fully qualified ASCII DNS domain names.
+        Distinct DNS domains or security principal IDs from the native picker.
 
     .EXAMPLE
-        Invoke-XdrIdentityDomainExclusionChange -Scope Global -Action Add -Targets 'example.com'
+        Invoke-XdrIdentityMembershipExclusionChange -Scope Global -Action Add -ExclusionType DomainName -Targets 'example.com'
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -31,70 +34,78 @@
         [string]$Action,
 
         [Parameter(Mandatory)]
+        [ValidateSet('DomainName', 'User', 'Computer', IgnoreCase = $false)]
+        [string]$ExclusionType,
+
+        [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string[]]$Targets
     )
 
+    $typeLabel = if ($ExclusionType -ceq 'DomainName') { 'domain' } else { $ExclusionType }
     $connection = Initialize-XdrCollectionReadConnection
     if ($Scope -cne 'Global') {
         $catalog = Get-XdrIdentityExclusionPageSet -Connection $connection -Catalog
         $detection = $catalog | Where-Object { [string]::Equals($_.SecurityAlertTypeName, $Scope, [StringComparison]::Ordinal) }
-        if ($null -eq $detection -or 'DomainName' -cnotin ($detection.ExclusionTypes -split ', ?')) {
-            throw 'The current exclusion catalog does not advertise domains for this detection.'
+        if ($null -eq $detection -or $ExclusionType -cnotin ($detection.ExclusionTypes -split ', ?')) {
+            throw "The current exclusion catalog does not advertise $($typeLabel)s for this detection."
         }
     }
 
-    function Read-DomainExclusionIndex {
+    function Read-IdentityMembershipIndex {
         Assert-XdrPortalConnection -Connection $connection
-        $rows = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $Scope -ExclusionType DomainName
+        $rows = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $Scope -ExclusionType $ExclusionType
         Assert-XdrPortalConnection -Connection $connection
 
         $index = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($row in $rows) {
-            $key = (ConvertTo-XdrIdentityExclusionDomainName -DomainName $row.Id)[0]
-            if ($null -ne $row.DomainName -and ($row.DomainName -isnot [string] -or
-                -not [string]::Equals((ConvertTo-XdrIdentityExclusionDomainName -DomainName $row.DomainName)[0],
-                    $key, [StringComparison]::OrdinalIgnoreCase))) {
-                throw 'A Defender for Identity domain exclusion has conflicting identifiers.'
+            $key = $row.Id
+            if ($ExclusionType -ceq 'DomainName') {
+                $key = (ConvertTo-XdrIdentityExclusionDomainName -DomainName $key)[0]
+                if ($null -ne $row.DomainName -and ($row.DomainName -isnot [string] -or
+                    -not [string]::Equals((ConvertTo-XdrIdentityExclusionDomainName -DomainName $row.DomainName)[0],
+                        $key, [StringComparison]::OrdinalIgnoreCase))) {
+                    throw 'A Defender for Identity domain exclusion has conflicting identifiers.'
+                }
             }
             if (-not $index.TryAdd($key, $row)) {
-                throw 'The Defender for Identity domain exclusions contain duplicate effective domains.'
+                throw 'The Defender for Identity collection contains duplicate effective identifiers.'
             }
         }
         return $index
     }
 
-    $before = Read-DomainExclusionIndex
+    $before = Read-IdentityMembershipIndex
     $adding = $Action -eq 'Add'
     if ($adding -and ([long]$before.Count + $Targets.Length) -gt $script:XdrIdentityExclusionReadLimit) {
         throw "The requested additions would exceed the verified $script:XdrIdentityExclusionReadLimit-row limit for this exclusion collection."
     }
-    foreach ($domain in $Targets) {
-        if ($before.ContainsKey($domain) -eq $adding) {
-            if ($adding) { throw "Domain '$domain' is already excluded in the selected scope." }
-            throw "No matching domain exclusion for '$domain' exists in the selected scope."
+    foreach ($target in $Targets) {
+        if ($before.ContainsKey($target) -eq $adding) {
+            if ($adding) { throw "Identifier '$target' is already excluded in the selected scope." }
+            throw "No matching $typeLabel exclusion for '$target' exists in the selected scope."
         }
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/aatp/api/workspace/configuration/exclusion/{0}' -f [uri]::EscapeDataString($Scope)
     $method = if ($adding) { 'Post' } else { 'Delete' }
     $verifiedCount = 0
-    foreach ($domain in $Targets) {
-        $wireId = if ($adding) { $domain } else { $before[$domain].Id }
+    foreach ($target in $Targets) {
+        $wireId = if ($adding) { $target } else { $before[$target].Id }
         $body = ConvertTo-Json -InputObject @{
-            ExclusionType = @('DomainName')
+            ExclusionType = @($ExclusionType)
             ExcludedEntityIdentifiers = @($wireId)
         } -Depth 4 -Compress
         Assert-XdrPortalConnection -Connection $connection
         try {
             $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $connection.Session -Headers $connection.Headers -TimeoutSeconds 30 -ErrorAction Stop
-            $after = Read-DomainExclusionIndex
+            $after = Read-IdentityMembershipIndex
             $expectedCount = if ($adding) { $before.Count + 1 } else { $before.Count - 1 }
-            if ($after.Count -ne $expectedCount -or $after.ContainsKey($domain) -ne $adding) {
+            if ($after.Count -ne $expectedCount -or $after.ContainsKey($target) -ne $adding) {
                 throw 'Fresh reads did not confirm the requested membership change.'
             }
             foreach ($key in $before.get_Keys()) {
-                if ([string]::Equals($key, $domain, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                if ([string]::Equals($key, $target, [StringComparison]::OrdinalIgnoreCase)) { continue }
                 if (-not $after.ContainsKey($key) -or -not [string]::Equals(
                     (ConvertTo-XdrIdentityExclusionFingerprint -InputObject $before[$key]),
                     (ConvertTo-XdrIdentityExclusionFingerprint -InputObject $after[$key]),
@@ -104,7 +115,7 @@
             }
         } catch {
             throw [System.InvalidOperationException]::new(
-                "The domain change for '$domain' was not verified. Verified $verifiedCount of $($Targets.Length) previous changes. Read the scope before retrying.",
+                "The exclusion change for '$target' was not verified. Verified $verifiedCount of $($Targets.Length) previous changes. Read the scope before retrying.",
                 $_.Exception
             )
         }

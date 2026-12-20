@@ -269,6 +269,19 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
     });
 
+    test(`${browser} preserves a captured single MDI picker page`, async () => {
+        const capture = await loadCapture(browser);
+        const url = 'https://security.microsoft.com/apiproxy/aatp/odata/SearchSecurityPrincipals?$count=true&$top=20&$skip=40';
+        const body = JSON.stringify({ SearchType: 'Computer', Filter: 'fixture' });
+        const replay = capture({ method: 'POST', url, headers: [],
+            postData: { mimeType: 'application/json', text: body }
+        }, { method: 'POST', requestBody: raw(body) });
+        assert.match(replay, /^Invoke-XdrRestMethod /);
+        assert.ok(replay.includes(url));
+        assert.match(replay, / -Method "POST"/i);
+        assert.match(replay, /SearchType.*Computer.*Filter.*fixture/);
+    });
+
     test(`${browser} only exact activator list URLs use the getter`, async () => {
         const capture = await loadCapture(browser);
         const root = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator';

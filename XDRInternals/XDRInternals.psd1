@@ -145,6 +145,7 @@
         "Get-XdrIdentityConfigurationRemediationActionAccount",
         "Get-XdrIdentityDetectionExclusion",
         "Get-XdrIdentityDomainControllerCoverage",
+        "Get-XdrIdentityExclusionEntity",
         "Get-XdrIdentityGlobalExclusion",
         "Get-XdrIdentityIdentity",
         "Get-XdrIdentityOnboardingStatus",

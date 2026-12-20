@@ -1,23 +1,23 @@
 ﻿function Remove-XdrIdentityGlobalExclusion {
     <#
     .SYNOPSIS
-        Removes a global Defender for Identity IP host or domain exclusion.
+        Removes a global Defender for Identity IP host, subnet, or domain exclusion.
 
     .DESCRIPTION
-        Removes one explicitly supplied IPv4 host exclusion in the global scope.
-        Uses a complete current read and verifies the exact resulting membership.
+        Removes explicitly supplied IP host or subnet exclusions in the global scope.
+        Sends up to four IP entries per request and verifies membership after each request.
         The module verifies scoped Subnet collections of up to 4,000 rows.
         Concurrent edits of the same exclusion collection should be coordinated.
-        Subnet accepts IPv4 hosts. DomainName accepts one or more fully qualified
-        domain names, including internationalized DNS names, and verifies each change
-        before sending the next. Use the current catalog and Microsoft guidance
+        Subnet accepts IPv4 and IPv6 hosts and CIDR networks. DomainName accepts
+        fully qualified DNS names, including internationalized names, and verifies
+        each change before sending the next. Use the current catalog and Microsoft guidance
         to verify that the detection still uses legacy exclusions.
 
     .PARAMETER ExclusionType
-        Select Subnet for IPv4 hosts or DomainName for DNS domain names.
+        Select Subnet for IP hosts or CIDR networks, or DomainName for DNS names.
 
     .PARAMETER IpAddress
-        Specify one canonical IPv4 host. A /32 suffix is optional.
+        One or more distinct IPv4 or IPv6 address literals or CIDR networks.
 
     .PARAMETER DomainName
         One or more fully qualified DNS domain names. Internationalized names are
@@ -42,7 +42,7 @@
 
         [Parameter(Mandatory, Position = 1, ParameterSetName = 'Subnet')]
         [ValidateNotNullOrEmpty()]
-        [string]$IpAddress,
+        [string[]]$IpAddress,
 
         [Parameter(Mandatory, ParameterSetName = 'DomainName')]
         [ValidateNotNullOrEmpty()]
@@ -59,8 +59,8 @@
         }
         return
     }
-    $targets = Resolve-XdrIdentityExclusionHost -ExclusionType $ExclusionType -IpAddress $IpAddress
-    if ($PSCmdlet.ShouldProcess("global identity exclusions (one IPv4 host)", 'Remove exclusions')) {
+    $targets = Resolve-XdrIdentityExclusionSubnet -ExclusionType $ExclusionType -IpAddress $IpAddress
+    if ($PSCmdlet.ShouldProcess("global identity exclusions ($($targets.Count) IP entries)", 'Remove exclusions')) {
         Invoke-XdrIdentitySubnetExclusionChange -Scope 'Global' -Action Remove -Targets $targets
     }
 }

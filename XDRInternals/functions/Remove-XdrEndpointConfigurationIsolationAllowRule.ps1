@@ -6,8 +6,8 @@
     .DESCRIPTION
         Looks up the exact rule ID in the selected platform on the original tenant
         connection. Sends one deletion and verifies the rule's absence with a
-        fresh read. This command prompts for confirmation by default and requires
-        direct invocation with explicit platform and rule ID.
+        fresh read. This command prompts for confirmation for each rule by default.
+        Pass rules from Get-XdrEndpointConfigurationIsolationAllowRule with OsPlatform selected.
 
     .PARAMETER OsPlatform
         The platform whose rule to remove. Specify Windows or MacOs.
@@ -24,29 +24,41 @@
     .EXAMPLE
         Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id '178ad918-61f4-4cc6-9f15-72cadf182296' -WhatIf
 
+    .EXAMPLE
+        Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows |
+            Remove-XdrEndpointConfigurationIsolationAllowRule -WhatIf
+
     .OUTPUTS
         None
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Alias('supportedOs')]
         [ValidateSet('Windows', 'MacOs')]
         [string]$OsPlatform,
 
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid]$Id
     )
 
     begin {
-        if ($PSCmdlet.MyInvocation.ExpectingInput) {
-            throw 'Pipeline input is unsupported. Invoke the command directly with OsPlatform and Id.'
+        $connection = $null
+
+        function Find-IsolationAllowRule {
+            Assert-XdrPortalConnection -Connection $connection
+            $listUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
+            $rules = Invoke-RestMethod -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
+            if ($rulesById.ContainsKey($Id)) { $rulesById[$Id] }
         }
     }
 
-    end {
+    process {
         $platform = if ($OsPlatform -eq 'Windows') { 'Windows' } else { 'MacOs' }
-        $connection = Get-XdrPortalConnectionSnapshot
+        $connection ??= Get-XdrPortalConnectionSnapshot
         $tenantId = $connection.TenantId
         if (-not $PSCmdlet.ShouldProcess("$platform isolation allow rule $Id in tenant $tenantId", 'Remove rule')) {
             return
@@ -57,15 +69,6 @@
         Assert-XdrPortalConnection -Connection $connection
 
         $orgId = Get-XdrIsolationAllowRuleOrganization -Connection $connection
-
-        function Find-IsolationAllowRule {
-            Assert-XdrPortalConnection -Connection $connection
-            $listUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
-            $rules = Invoke-RestMethod -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
-            Assert-XdrPortalConnection -Connection $connection
-            $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
-            if ($rulesById.ContainsKey($Id)) { $rulesById[$Id] }
-        }
 
         $matchingRules = @(Find-IsolationAllowRule)
         if ($matchingRules.Count -ne 1) {

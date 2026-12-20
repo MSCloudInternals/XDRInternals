@@ -38,10 +38,10 @@
         Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Specific
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [ValidateSet('Device', 'User')]
@@ -124,20 +124,20 @@
             }
         }
 
-        $exclusion = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName "$cacheScope attack disruption exclusions" -RejectPartialResponse
-        if ($null -eq $exclusion -or $exclusion['ExclusionType'] -isnot [string] -or
-            -not [string]::Equals($exclusion['ExclusionType'], $expectedType, [StringComparison]::Ordinal)) {
+        $exclusion = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName "$cacheScope attack disruption exclusions" -RejectPartialResponse
+        if ('ExclusionType' -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.ExclusionType -isnot [string] -or
+            -not [string]::Equals($exclusion.ExclusionType, $expectedType, [StringComparison]::Ordinal)) {
             throw "Expected a Defender XDR $cacheScope exclusion object with ExclusionType '$expectedType'."
         }
         if ($collection) {
-            if ($exclusion[$collection] -isnot [array]) {
+            if ($collection -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.$collection -isnot [array]) {
                 throw "Expected a Defender XDR $cacheScope exclusion object with a $collection array."
             }
-        } elseif ($exclusion['IsGlobalyExcluded'] -isnot [bool]) {
+        } elseif ('IsGlobalyExcluded' -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.IsGlobalyExcluded -isnot [bool]) {
             throw 'Expected a Defender XDR global identity exclusion object with a Boolean IsGlobalyExcluded property.'
         }
 
-        $rowCount = if ($collection) { $exclusion[$collection].Length } else { -1 }
+        $rowCount = if ($collection) { $exclusion.$collection.Length } else { -1 }
         Assert-XdrAttackDisruptionExclusionComplete -Payload $exclusion -SettingName $cacheScope -CollectionCount $rowCount
 
         Assert-XdrPortalConnection -Connection $connection

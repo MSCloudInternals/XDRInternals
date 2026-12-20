@@ -21,13 +21,13 @@
         Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
 
     .OUTPUTS
-        Object
+        System.Management.Automation.PSCustomObject
         Without OsPlatform, emits one group per platform with OsPlatform and Payload
-        (the rules array). With OsPlatform, returns the rules array as a single
-        pipeline object. The array can be empty in either mode.
+        (the rules array). With OsPlatform, emits individual rules. A platform
+        with no rules emits nothing when selected explicitly.
     #>
     [CmdletBinding()]
-    [OutputType([pscustomobject], [object[]])]
+    [OutputType([pscustomobject])]
     param (
         [Parameter()]
         [ValidateNotNullOrEmpty()]
@@ -81,7 +81,7 @@
         }
 
         if ($explicit) {
-            return ,$result
+            return $result
         }
         $groups.Add([pscustomobject]@{
             OsPlatform = $platform

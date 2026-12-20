@@ -33,7 +33,7 @@
 
     It 'preserves a bare <Count>-item HTTP array and warms the cache' -ForEach @(
         @{ Count = 0; Json = '[]' }
-        @{ Count = 1; Json = '[{"Name":"first","name":"lower","Timestamp":"2026-01-01T00:00:00Z","Extra":{"Flag":true}}]' }
+        @{ Count = 1; Json = '[{"Name":"first","Timestamp":"2026-01-01T00:00:00Z","Extra":{"Flag":true}}]' }
         @{ Count = 2; Json = '[{"Name":"second"},{"Name":"first"}]' }
     ) {
         Mock Invoke-XdrPortalRequest {
@@ -44,6 +44,7 @@
         $warm = @(Get-XdrEndpointOnboardingActivator)
         foreach ($result in @($fresh, $warm)) {
             $result.Count | Should -Be $Count
+            foreach ($item in $result) { $item | Should -BeOfType ([pscustomobject]) }
             ConvertTo-Json -InputObject $result -Depth 5 -Compress | Should -BeExactly $Json
         }
         InModuleScope XDRInternals -Parameters @{ ExpectedCount = $Count } {
@@ -63,13 +64,13 @@
             @{ StatusCode = 200; Content = '[{"Name":"first"},{"Name":"second"}]' }
         } -ModuleName XDRInternals
 
-        $names = @(foreach ($row in (Get-XdrEndpointOnboardingActivator)) { $row['Name'] })
+        $names = @(foreach ($row in (Get-XdrEndpointOnboardingActivator)) { $row.Name })
         ($names -join ',') | Should -BeExactly 'first,second'
-        $byIndex = @(Get-XdrEndpointOnboardingActivator | Where-Object { $_['Name'] -eq 'second' })
+        $byIndex = @(Get-XdrEndpointOnboardingActivator | Where-Object { $_.Name -eq 'second' })
         $byProperty = @(Get-XdrEndpointOnboardingActivator | Where-Object Name -eq 'second')
         foreach ($match in @($byIndex, $byProperty)) {
             $match.Count | Should -Be 1
-            $match[0]['Name'] | Should -BeExactly 'second'
+            $match[0].Name | Should -BeExactly 'second'
         }
     }
 
@@ -81,10 +82,10 @@
             @{ StatusCode = 200; Content = '[{"Tenant":"' + $Headers['x-tid'] + '"}]' }
         } -ModuleName XDRInternals
 
-        (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-a'
+        (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-a'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
         Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-b
-        (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b'
+        (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
 
         Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = '[{"Tenant":"partial"},null]' } } -ModuleName XDRInternals -ParameterFilter {
@@ -99,11 +100,11 @@
         Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = '[{"Tenant":"tenant-b-recovered"}]' } } -ModuleName XDRInternals -ParameterFilter {
             $Headers['x-tid'] -eq 'tenant-b' -and ([string]$Uri).EndsWith('/List')
         }
-        (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b-recovered'
-        (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-b-recovered'
+        (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b-recovered'
+        (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b-recovered'
 
         Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-a
-        (@(Get-XdrEndpointOnboardingActivator)[0])['Tenant'] | Should -Be 'tenant-a'
+        (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-a'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 7
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
@@ -123,6 +124,7 @@
         @{ Label = 'an unclosed array after a comma'; Json = '[{"Id":1},' }
         @{ Label = 'an incomplete final object'; Json = '[{"Id":1},{"Id":2' }
         @{ Label = 'a trailing comma'; Json = '[{"Id":1},]' }
+        @{ Label = 'duplicate JSON keys'; Json = '[{"Id":1,"Id":2}]' }
         @{ Label = 'a nested array entry'; Json = '[[]]' }
         @{ Label = 'a primitive entry'; Json = '[1]' }
     ) {
@@ -131,7 +133,7 @@
         { Get-XdrEndpointOnboardingActivator -Hidden | ForEach-Object { $emitted.Add($_) } } | Should -Throw '*Windows onboarding activator*'
         $emitted.Count | Should -Be 0
         Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = '[{"Id":3}]' } } -ModuleName XDRInternals
-        (Get-XdrEndpointOnboardingActivator -Hidden)['Id'] | Should -Be 3
+        (Get-XdrEndpointOnboardingActivator -Hidden).Id | Should -Be 3
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
@@ -182,7 +184,7 @@
 
     It 'uses real loopback HTTP for <Label> and restores the session redirect limit' -ForEach @(
         @{ Label = 'an empty array'; Status = '200 OK'; Json = '[]'; Count = 0 }
-        @{ Label = 'a singleton array with case-distinct keys and an ISO string'; Status = '200 OK'; Json = '[{"Id":2,"id":1,"Timestamp":"2026-01-01T00:00:00Z"}]'; Count = 1 }
+        @{ Label = 'a singleton array with an ISO string'; Status = '200 OK'; Json = '[{"Id":2,"Timestamp":"2026-01-01T00:00:00Z"}]'; Count = 1 }
         @{ Label = 'a multi-item array'; Status = '200 OK'; Json = '[{"Id":2},{"Id":1}]'; Count = 2 }
         @{ Label = 'a redirect'; Status = '302 Found'; Json = '[{"Id":"ActivatorFixtureResponseMarker"}]'; Failure = '*HTTP 302*' }
         @{ Label = 'forbidden'; Status = '403 Forbidden'; Json = '[{"Id":"ActivatorFixtureResponseMarker"}]'; Failure = '*HTTP 403*' }
@@ -260,6 +262,7 @@
             } else {
                 $result = @(Get-XdrEndpointOnboardingActivator)
                 $result.Count | Should -Be $Count
+                foreach ($item in $result) { $item | Should -BeOfType ([pscustomobject]) }
                 ConvertTo-Json -InputObject $result -Compress | Should -BeExactly $Json
                 @(Get-XdrEndpointOnboardingActivator).Count | Should -Be $Count
             }

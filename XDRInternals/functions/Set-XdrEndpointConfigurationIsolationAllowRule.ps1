@@ -55,7 +55,7 @@
 
     .EXAMPLE
         $rule = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs -Force |
-            ForEach-Object { $_ } | Where-Object Name -EQ 'Remote support'
+            Where-Object Name -EQ 'Remote support'
         $rule | Set-XdrEndpointConfigurationIsolationAllowRule -Description 'Approved remote support destination' -WhatIf
 
     .OUTPUTS
@@ -219,7 +219,7 @@
             param ([string]$Id)
 
             Assert-XdrPortalConnection -Connection $connection
-            $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $platform -Force -ErrorAction Stop
+            $rules = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $platform -Force -ErrorAction Stop)
             Assert-XdrPortalConnection -Connection $connection
             $index = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
             $canonicalId = [guid]$Id

@@ -55,12 +55,10 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
     ) {
         Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
 
-        $fresh = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $InputPlatform
-        $cached = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform
+        $fresh = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $InputPlatform)
+        $cached = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform)
 
-        ($fresh -is [object[]]) | Should -BeTrue
         $fresh.Count | Should -Be 0
-        ($cached -is [object[]]) | Should -BeTrue
         $cached.Count | Should -Be 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
@@ -76,23 +74,22 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
 
         $windows = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
         $mac = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
-        ($windows -is [object[]]) | Should -BeTrue
-        $windows.Count | Should -Be 1
-        $windows[0].Platform | Should -Be 'Windows'
-        $mac[0].Platform | Should -Be 'MacOs'
+        $windows | Should -BeOfType ([pscustomobject])
+        $windows.Platform | Should -Be 'Windows'
+        $mac.Platform | Should -Be 'MacOs'
 
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
-        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0].Tenant | Should -Be 'tenant-b'
+        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Tenant | Should -Be 'tenant-b'
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Force
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
 
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
-        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0].Tenant | Should -Be 'tenant-a'
+        (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Tenant | Should -Be 'tenant-a'
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
     }
 
-    It 'preserves every item in a populated array' {
+    It 'streams every item in a populated collection' {
         Mock Invoke-RestMethod { ,@([pscustomobject]@{ Id = 1 }, [pscustomobject]@{ Id = 2 }) } -ModuleName XDRInternals
 
         $rules = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
@@ -115,7 +112,7 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
         $groups[1].Payload[0].PSObject.Properties.Name | Should -Not -Contain 'OsPlatform'
         $explicit = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs)
         $explicit.Count | Should -Be 1
-        [object]::ReferenceEquals($groups[1].Payload, $explicit[0]) | Should -BeTrue
+        [object]::ReferenceEquals($groups[1].Payload[0], $explicit[0]) | Should -BeTrue
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 
@@ -152,8 +149,7 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
             Should -Throw '*fixture request failed*'
 
         Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
-        $recovered = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
-        ($recovered -is [object[]]) | Should -BeTrue
+        $recovered = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs)
         $recovered.Count | Should -Be 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
     }
@@ -194,8 +190,7 @@ Describe 'Collection getter tenant preflight' -Tag 'Functions', 'Endpoint' {
     It 'allows a missing cached selector when the active headers agree' {
         InModuleScope XDRInternals { Clear-XdrCache -CacheKey XdrTenantId }
         Mock Invoke-RestMethod { ,@() } -ModuleName XDRInternals
-        $result = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
-        ($result -is [array]) | Should -BeTrue
+        @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Count | Should -Be 0
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Headers['tenant-id'] -eq 'tenant-b'

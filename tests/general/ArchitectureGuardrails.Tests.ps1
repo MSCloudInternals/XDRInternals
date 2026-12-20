@@ -23,4 +23,71 @@
         }
         $violations | Should -BeNullOrEmpty
     }
+
+    It 'declares no hashtable output on public cmdlets' {
+        $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
+        $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter '*.ps1' -File -Recurse) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+            foreach ($function in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+                foreach ($attribute in $function.Body.ParamBlock.Attributes) {
+                    if ($attribute.TypeName.GetReflectionAttributeType() -ne [OutputType]) { continue }
+                    foreach ($argument in $attribute.PositionalArguments) {
+                        $typeName = switch ($argument) {
+                            { $_ -is [System.Management.Automation.Language.TypeExpressionAst] } { $_.TypeName.FullName }
+                            { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } { $_.Value }
+                        }
+                        if (-not $typeName) { continue }
+                        $type = ([System.Management.Automation.PSTypeName]$typeName).Type ??
+                            ([System.Management.Automation.PSTypeName]"System.Management.Automation.$typeName").Type
+                        while ($type.IsArray) { $type = $type.GetElementType() }
+                        if ($type -in [System.Management.Automation.OrderedHashtable], [hashtable]) {
+                            '{0}:{1}: {2}' -f $file.FullName, $attribute.Extent.StartLineNumber, $attribute.Extent.Text
+                        }
+                    }
+                }
+            }
+        }
+        $violations | Should -BeNullOrEmpty
+    }
+
+    It 'does not suppress pipeline enumeration in public getters' {
+        $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
+        $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter 'Get-*.ps1' -File -Recurse) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+            foreach ($function in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+                $function.Body.FindAll({
+                    param($node)
+                    if ($node -is [System.Management.Automation.Language.CommandAst] -and
+                        $node.GetCommandName() -in 'Write-Output', 'Microsoft.PowerShell.Utility\Write-Output') {
+                        return [bool]($node.CommandElements | Where-Object {
+                            $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'NoEnumerate'
+                        })
+                    }
+
+                    if ($node -isnot [System.Management.Automation.Language.PipelineAst] -or
+                        ($node.Parent -isnot [System.Management.Automation.Language.NamedBlockAst] -and
+                        $node.Parent -isnot [System.Management.Automation.Language.StatementBlockAst] -and
+                        $node.Parent -isnot [System.Management.Automation.Language.ReturnStatementAst])) {
+                        return $false
+                    }
+                    $expression = $node.GetPureExpression()
+                    while ($expression -is [System.Management.Automation.Language.ParenExpressionAst] -and
+                        $expression.Pipeline -is [System.Management.Automation.Language.PipelineAst]) {
+                        $expression = $expression.Pipeline.GetPureExpression()
+                    }
+                    if ($expression -isnot [System.Management.Automation.Language.ArrayLiteralAst] -or $expression.Elements.Count -ne 1) {
+                        return $false
+                    }
+
+                    # Branches inside assignments can preserve an array for local use.
+                    for ($parent = $node.Parent; $null -ne $parent; $parent = $parent.Parent) {
+                        if ($parent -is [System.Management.Automation.Language.ReturnStatementAst]) { return $true }
+                        if ($parent -is [System.Management.Automation.Language.AssignmentStatementAst]) { return $false }
+                    }
+                    return $true
+                }, $false) | ForEach-Object { '{0}:{1}: {2}' -f $file.FullName, $_.Extent.StartLineNumber, $_.Extent.Text }
+            }
+        }
+        $violations | Should -BeNullOrEmpty
+    }
 }

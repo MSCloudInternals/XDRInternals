@@ -16,13 +16,13 @@
         Get-XdrConfigurationOAuthAppExclusion
 
     .EXAMPLE
-        (Get-XdrConfigurationOAuthAppExclusion -Force)['Exclusions']
+        (Get-XdrConfigurationOAuthAppExclusion -Force).Exclusions
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [switch]$Force
@@ -44,13 +44,13 @@
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
     Assert-XdrPortalConnection -Connection $connection
-    $exclusion = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions' -RejectPartialResponse
-    if ($null -eq $exclusion -or $exclusion['ExclusionType'] -isnot [string] -or
-        -not [string]::Equals($exclusion['ExclusionType'], 'OAuthApplication', [StringComparison]::Ordinal) -or
-        $exclusion['Exclusions'] -isnot [array]) {
+    $exclusion = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions' -RejectPartialResponse
+    if ('ExclusionType' -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.ExclusionType -isnot [string] -or
+        -not [string]::Equals($exclusion.ExclusionType, 'OAuthApplication', [StringComparison]::Ordinal) -or
+        'Exclusions' -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.Exclusions -isnot [array]) {
         throw "Expected a complete Defender XDR OAuth app exclusions object with ExclusionType 'OAuthApplication' and an Exclusions array."
     }
-    Assert-XdrAttackDisruptionExclusionComplete -Payload $exclusion -SettingName 'OAuth app' -CollectionCount $exclusion['Exclusions'].Length
+    Assert-XdrAttackDisruptionExclusionComplete -Payload $exclusion -SettingName 'OAuth app' -CollectionCount $exclusion.Exclusions.Length
 
     Assert-XdrPortalConnection -Connection $connection
     Set-XdrCache -CacheKey $cacheKey -Value $exclusion -TTLMinutes 30 -TenantId $tenantId

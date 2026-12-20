@@ -107,20 +107,19 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
 
     It 'defaults to the native catalog and supports a type-only catalog filter' {
         $all = @(Get-XdrIdentityDetectionExclusion)
-        $all.Count | Should -Be 1
-        ($all[0] -is [array]) | Should -BeTrue
-        ($all[0].SecurityAlertTypeName -join ',') | Should -BeExactly 'FirstSecurityAlert,SecondSecurityAlert'
+        $all.Count | Should -Be 2
+        ($all.SecurityAlertTypeName -join ',') | Should -BeExactly 'FirstSecurityAlert,SecondSecurityAlert'
+        $first = Get-XdrIdentityDetectionExclusion | Select-Object -First 1
+        $first.SecurityAlertTypeName | Should -BeExactly 'FirstSecurityAlert'
         $filtered = Get-XdrIdentityDetectionExclusion -ExclusionType domainname
-        ($filtered -is [array]) | Should -BeTrue
+        $filtered | Should -BeOfType ([pscustomobject])
         $filtered.Count | Should -Be 1
         $filtered[0].SecurityAlertTypeName | Should -BeExactly 'SecondSecurityAlert'
         $global:__xdrIdentityExclusionReadTest.Catalog[1].ExclusionTypes = 'None'
-        $noMatches = Get-XdrIdentityDetectionExclusion -ExclusionType DomainName
-        ($noMatches -is [array]) | Should -BeTrue
+        $noMatches = @(Get-XdrIdentityDetectionExclusion -ExclusionType DomainName)
         $noMatches.Count | Should -Be 0
         $global:__xdrIdentityExclusionReadTest.Catalog = @()
-        $empty = Get-XdrIdentityDetectionExclusion
-        ($empty -is [array]) | Should -BeTrue
+        $empty = @(Get-XdrIdentityDetectionExclusion)
         $empty.Count | Should -Be 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Uri -like '*ExclusionEntityDatas/*' }
     }
@@ -184,8 +183,7 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
     }
 
     It 'uses a verified explicit detection and byte-encoded type query' {
-        $items = Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet
-        ($items -is [object[]]) | Should -BeTrue
+        $items = @(Get-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet | Select-Object -First 1)
         $items.Count | Should -Be 1
         $items[0].Id | Should -BeExactly 'fixture'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
@@ -193,10 +191,9 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         }
     }
 
-    It 'uses the explicit Global scope and returns a real empty array' {
+    It 'uses the explicit Global scope and streams no items from an empty collection' {
         $global:__xdrIdentityExclusionReadTest.Entities = @()
-        $items = Get-XdrIdentityGlobalExclusion -ExclusionType domainname
-        ($items -is [object[]]) | Should -BeTrue
+        $items = @(Get-XdrIdentityGlobalExclusion -ExclusionType domainname)
         $items.Count | Should -Be 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Uri -ceq 'https://security.microsoft.com/apiproxy/aatp/odata/ExclusionEntityDatas/Global?$count=true&$top=20&$skip=0&$filter=ExclusionType%20eq%20%27DomainName%27'

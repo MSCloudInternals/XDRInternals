@@ -33,10 +33,10 @@
         New-XdrConfigurationOAuthAppExclusion -AppId $app.AppId -ObjectId $app.Id -DisplayName $app.DisplayName -WhatIf
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter(Mandatory)]
         [ValidateScript({ $_ -ne [guid]::Empty })]

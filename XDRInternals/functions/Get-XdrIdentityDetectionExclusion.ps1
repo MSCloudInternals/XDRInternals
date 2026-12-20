@@ -40,16 +40,15 @@
         Get-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -ExclusionType Subnet
 
     .OUTPUTS
-        Object
-        Catalog mode returns the native detection metadata array as a single
-        pipeline object, including SecurityAlertTypeName and ExclusionTypes.
-        With both selectors, returns the native entities array the same way.
+        System.Management.Automation.PSCustomObject
+        Catalog mode emits individual detections with SecurityAlertTypeName and
+        ExclusionTypes. With both selectors, emits individual excluded entities.
         With DetectionName alone, emits one group per supported type with Scope
         (Detection), DetectionName, ExclusionType, and Payload (the entities array).
-        Catalog and entity arrays can be empty.
+        An empty catalog or single-type result emits nothing.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Catalog')]
-    [OutputType([pscustomobject], [object[]])]
+    [OutputType([pscustomobject])]
     param (
         [Parameter(ParameterSetName = 'Catalog')]
         [switch]$ListDetections,
@@ -88,7 +87,7 @@
                 }
             })
         }
-        return ,$catalog
+        return $catalog
     }
 
     $detection = $null
@@ -107,7 +106,7 @@
             throw 'The current identity exclusion catalog does not advertise that type for this detection.'
         }
         $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope $DetectionName -ExclusionType $wireType
-        return ,$entities
+        return $entities
     }
 
     if ($detection.ExclusionTypes -ceq 'None') {

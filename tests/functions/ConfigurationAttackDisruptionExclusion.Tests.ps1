@@ -31,7 +31,7 @@
         foreach ($read in 1..2) {
             $objects = @(Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag)
             $objects.Count | Should -Be 1
-            $objects[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            $objects[0] | Should -BeOfType ([pscustomobject])
             ConvertTo-Json -InputObject $objects[0] -Compress | Should -BeExactly $empty
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
@@ -188,7 +188,7 @@
         $response.Content = $Json
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global } | Should -Throw $Expected
         $response.Content = '{"ExclusionType":"Identity","IsGlobalyExcluded":true}'
-        (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global)['IsGlobalyExcluded'] | Should -BeTrue
+        (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global).IsGlobalyExcluded | Should -BeTrue
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
@@ -350,13 +350,13 @@ Describe 'Partial response headers over the native portal transport' -Tag 'Funct
             $read = {
                 & (Get-Module XDRInternals) {
                     param($Uri, $Connection, $Reject)
-                    Read-XdrPortalSettingsObject -Uri $Uri -Connection $Connection -SettingName 'fixture' -RejectPartialResponse:$Reject
+                    Get-XdrPortalSettingsObject -Uri $Uri -Connection $Connection -SettingName 'fixture' -RejectPartialResponse:$Reject
                 } $uri $connection $Reject
             }
             if ($Partial) {
                 $read | Should -Throw '*advertised partial results*'
             } else {
-                (& $read)['Fixture'] | Should -BeTrue
+                (& $read).Fixture | Should -BeTrue
             }
             Receive-Job -Job $job -Wait -ErrorAction Stop | Should -BeLike 'GET /settings HTTP/*'
         } finally {

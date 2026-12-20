@@ -369,8 +369,8 @@ Get-XdrEndpointConfigurationIsolationAllowRule
 Get-XdrIdentityGlobalExclusion
 
 # Browse the detection catalog without reading excluded entities
-$catalog = Get-XdrIdentityDetectionExclusion
-$subnetDetections = Get-XdrIdentityDetectionExclusion -ExclusionType Subnet
+$catalog = @(Get-XdrIdentityDetectionExclusion)
+$subnetDetections = @(Get-XdrIdentityDetectionExclusion -ExclusionType Subnet)
 
 # Read all advertised exclusion types for one exact catalog name
 if ($subnetDetections.Count -gt 0) {
@@ -378,7 +378,7 @@ if ($subnetDetections.Count -gt 0) {
 }
 ```
 
-The no-argument identity detection command returns the native catalog array with
+The no-argument identity detection command emits individual catalog entries with
 `SecurityAlertTypeName` and `ExclusionTypes`. `-ListDetections` explicitly selects
 the same mode, and either form accepts `-ExclusionType` to filter the catalog.
 A detection that advertises no types returns zero groups when selected by name
@@ -387,7 +387,8 @@ an error.
 
 Explicit `-Type` returns the native device response directly. Explicit
 `-OsPlatform`, global `-ExclusionType`, and detection `-DetectionName` together with
-`-ExclusionType` return their native arrays as single pipeline objects.
+`-ExclusionType` emit individual records. An empty result emits nothing. Wrap the
+command in `@(...)` if you need an array even when there are zero or one records.
 
 ```powershell
 $deviceTags = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type DeviceTag

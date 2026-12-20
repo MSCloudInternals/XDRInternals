@@ -8,7 +8,7 @@
         Selecting individual features also clears the exclude-all option.
 
     .PARAMETER Id
-        The Defender rule ID from the device-tag exclusion collection.
+        The Defender rule ID from the device-tag exclusion collection. Accepts Id from pipeline objects.
 
     .PARAMETER Name
         The rule name, up to 100 characters.
@@ -40,12 +40,12 @@
         Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Id '927439a7-5ef8-46ac-9394-a69aefafc5da' -Notes 'LAB fixture' -WhatIf
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid]$Id,
 
@@ -74,16 +74,20 @@
         [bool]$Enabled
     )
 
-    if ($PSBoundParameters.ContainsKey('ExcludedFeature') -and $ExcludeAllFeatures) {
-        throw 'Select individual features or ExcludeAllFeatures, using one option at a time.'
+    begin {
+        if ($PSBoundParameters.ContainsKey('ExcludedFeature') -and $ExcludeAllFeatures) {
+            throw 'Select individual features or ExcludeAllFeatures, using one option at a time.'
+        }
+        $changes = @{}
+        foreach ($field in 'Name', 'Notes', 'DeviceTag', 'ExcludedFeature', 'ExcludeAllFeatures', 'Enabled') {
+            if ($PSBoundParameters.ContainsKey($field)) { $changes[$field] = $PSBoundParameters[$field] }
+        }
+        if ($changes.Count -eq 0) { throw 'Specify at least one field to change.' }
     }
-    $changes = @{}
-    foreach ($field in 'Name', 'Notes', 'DeviceTag', 'ExcludedFeature', 'ExcludeAllFeatures', 'Enabled') {
-        if ($PSBoundParameters.ContainsKey($field)) { $changes[$field] = $PSBoundParameters[$field] }
-    }
-    if ($changes.Count -eq 0) { throw 'Specify at least one field to change.' }
 
-    if ($PSCmdlet.ShouldProcess("Defender XDR device-tag exclusion '$Id'", 'Update')) {
-        Invoke-XdrAttackDisruptionDeviceTagExclusionChange -Operation Update -Id $Id -Changes $changes
+    process {
+        if ($PSCmdlet.ShouldProcess("Defender XDR device-tag exclusion '$Id'", 'Update')) {
+            Invoke-XdrAttackDisruptionDeviceTagExclusionChange -Operation Update -Id $Id -Changes $changes
+        }
     }
 }

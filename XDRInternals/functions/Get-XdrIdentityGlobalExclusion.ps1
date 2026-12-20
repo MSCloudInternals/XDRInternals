@@ -22,13 +22,13 @@
         Get-XdrIdentityGlobalExclusion -ExclusionType DomainName
 
     .OUTPUTS
-        Object
+        System.Management.Automation.PSCustomObject
         Without ExclusionType, emits one group per type with Scope (Global),
         ExclusionType, and Payload (the entities array). With ExclusionType,
-        returns the entities array as a single pipeline object. The array can be empty.
+        emits individual entities. An empty single-type result emits nothing.
     #>
     [CmdletBinding()]
-    [OutputType([pscustomobject], [object[]])]
+    [OutputType([pscustomobject])]
     param (
         [Parameter()]
         [ValidateNotNullOrEmpty()]
@@ -48,7 +48,7 @@
     foreach ($wireType in $selectedTypes) {
         $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope Global -ExclusionType $wireType
         if ($explicit) {
-            return ,$entities
+            return $entities
         }
         $groups.Add([pscustomobject]@{
             Scope = 'Global'

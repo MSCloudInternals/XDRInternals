@@ -202,7 +202,7 @@ function Invoke-XdrPortalWriteRequest {
     }
 }
 
-function Read-XdrPortalSettingsObject {
+function Get-XdrPortalSettingsObject {
     <#
     .SYNOPSIS
         Reads a Defender portal settings object with strict JSON validation.
@@ -222,7 +222,7 @@ function Read-XdrPortalSettingsObject {
         Rejects HTTP 200 responses that advertise continuation or a content range.
 
     .EXAMPLE
-        Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
+        Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
     #>
     [CmdletBinding()]
     param (
@@ -284,12 +284,14 @@ function Read-XdrPortalSettingsObject {
         $options = [System.Text.Json.JsonDocumentOptions]::new()
         $options.AllowDuplicateProperties = $false
         $document = [System.Text.Json.JsonDocument]::Parse([string]$response.Content, $options)
+        $isObject = $document.RootElement.ValueKind -eq [System.Text.Json.JsonValueKind]::Object
         $document.Dispose()
-        $settings = ConvertFrom-Json -InputObject $response.Content -AsHashtable -NoEnumerate -DateKind String -ErrorAction Stop
+        if (-not $isObject) { return }
+        $settings = ConvertFrom-Json -InputObject $response.Content -NoEnumerate -DateKind String -ErrorAction Stop
     } catch {
         throw "The Defender XDR $SettingName response contained invalid JSON."
     }
-    if ($settings -is [System.Collections.IDictionary]) {
+    if ($settings -is [pscustomobject]) {
         return $settings
     }
 }

@@ -536,10 +536,9 @@ function ConvertTo-NormalizedApiUri {
 # Extract cmdlet metadata
 $cmdlets = @()
 $reportCatalog = @()
-$reportCatalogPath = Join-Path $repoRoot 'XDRInternals/internal/functions/Get-XdrReportCatalog.ps1'
+$reportCatalogPath = Join-Path $repoRoot 'XDRInternals/internal/functions/Reports.ps1'
 if (Test-Path -LiteralPath $reportCatalogPath) {
     . $reportCatalogPath
-    . (Join-Path $repoRoot 'XDRInternals/internal/functions/Get-XdrReportQueryOverrideKey.ps1')
     $reportCatalog = @(Get-XdrReportCatalog | Where-Object { -not $_.Binary })
 }
 

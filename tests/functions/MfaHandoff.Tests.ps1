@@ -283,13 +283,37 @@
     }
 
     Describe 'PhoneSignIn application confirmation and handoff' {
+        It 'reports a challenge error code without exposing the response fields' {
+            $script:XdrChallengeMarker = [guid]::NewGuid().ToString()
+            Mock Start-Sleep {}
+            Mock Invoke-RestMethod {
+                @{
+                    ErrCode = 53003
+                    Message = 'AADSTS53003 ' + $script:XdrChallengeMarker
+                    FlowToken = $script:XdrChallengeMarker
+                    UserCode = $script:XdrChallengeMarker
+                }
+            }
+            $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $caught = {
+                Invoke-XdrPhoneSignInStartRemoteNgcChallenge -AuthState @{urlGetOneTimeCode = '/GetOneTimeCode'} `
+                    -Session $session -FlowToken $script:XdrChallengeMarker
+            } | Should -Throw '*active RemoteNGC session*iErrorCode=53003*' -PassThru
+            ($caught.Exception.Message.Contains($script:XdrChallengeMarker)) | Should -BeFalse
+            ($caught.Exception.Message -match 'UserCode|FlowToken') | Should -BeFalse
+        }
+
         It 'handles <Label> after <Flow> phone approval and only hands off valid sessions' -ForEach @(
             @{Flow = 'SAS'; Label = 'automatic confirmation'; Posts = 1; Sessions = 1; ExpectedError = $null}
             @{Flow = 'RemoteNGC'; Label = 'automatic confirmation'; Posts = 1; Sessions = 1; ExpectedError = $null}
             @{Flow = 'RemoteNGC'; Label = 'completion error'; Posts = 0; Sessions = 0; ExpectedError = '*unsuccessful authentication response*'}
+            @{Flow = 'SAS'; Label = 'stalled MFA'; Page = 'ConvergedTFA'; Posts = 0; Sessions = 0; ExpectedError = '*pgid=ConvergedTFA*'}
+            @{Flow = 'RemoteNGC'; Label = 'unhandled page after confirmation'; ConfirmedPage = 'DeviceRegistrationInterrupt'; Posts = 1; Sessions = 0; ExpectedError = '*pgid=DeviceRegistrationInterrupt*'}
         ) {
             $confirmationState = @{pgid = 'CmsiInterrupt'; canary = 'fixture-canary'; sFT = 'fixture-flow'; sCtx = 'fixture-context'; correlationId = 'fixture-correlation'}
-            if ($ExpectedError) { $confirmationState.strServiceExceptionMessage = 'fixture error' }
+            if ($Label -eq 'completion error') { $confirmationState.strServiceExceptionMessage = 'fixture error' }
+            if ($Page) { $confirmationState.pgid = $Page }
+            $script:XdrPhoneConfirmedBody = if ($ConfirmedPage) { @{pgid = $ConfirmedPage} | ConvertTo-Json -Compress } else { '{}' }
             $script:XdrPhoneCompletionBody = $confirmationState | ConvertTo-Json -Compress
             Mock Invoke-XdrSasBeginAuth { [pscustomobject]@{ FlowToken = 'fixture-pending' } }
             Mock Invoke-XdrSasPushNotificationPolling { @{ BeginAuth = [pscustomobject]@{ FlowToken = 'fixture-approved' } } }
@@ -317,7 +341,7 @@
                         return @{Content = $script:XdrPhoneCompletionBody}
                     }
                     'Post https://login.microsoftonline.com/appverify' {
-                        return @{StatusCode = 200; Content = '{}'}
+                        return @{StatusCode = 200; Content = $script:XdrPhoneConfirmedBody}
                     }
                     'Get https://login.microsoftonline.com/error' { return @{} }
                     'Get https://security.microsoft.com/?tid=*' {

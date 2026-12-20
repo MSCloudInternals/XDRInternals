@@ -1,5 +1,25 @@
 ﻿#region Private Helper Functions
 
+function ConvertFrom-XdrAuthQueryString {
+    param([string]$Query)
+
+    $parameters = [System.Collections.Specialized.NameValueCollection]::new([StringComparer]::OrdinalIgnoreCase)
+    $queryText = $Query -replace '^\?', ''
+    if (-not $queryText) { return ,$parameters }
+
+    foreach ($pair in ($queryText -split '&')) {
+        $separator = $pair.IndexOf('=')
+        if ($separator -lt 0) {
+            $parameters.Add([NullString]::Value, [uri]::UnescapeDataString($pair.Replace('+', ' ')))
+            continue
+        }
+        $name = [uri]::UnescapeDataString($pair.Substring(0, $separator).Replace('+', ' '))
+        $value = [uri]::UnescapeDataString($pair.Substring($separator + 1).Replace('+', ' '))
+        $parameters.Add($name, $value)
+    }
+    return ,$parameters
+}
+
 function Get-XdrTotpCode {
     <#
     .SYNOPSIS
@@ -21,7 +41,7 @@ function Get-XdrTotpCode {
         if (-not [uri]::TryCreate($Secret, [UriKind]::Absolute, [ref]$uri) -or $uri.Host -ne 'totp') {
             throw 'Expected an otpauth TOTP URI.'
         }
-        $query = [System.Web.HttpUtility]::ParseQueryString($uri.Query)
+        $query = ConvertFrom-XdrAuthQueryString -Query $uri.Query
         $secrets = @($query.GetValues('secret'))
         if ($secrets.Count -ne 1 -or [string]::IsNullOrWhiteSpace($secrets[0])) {
             throw 'The otpauth URI must contain one Base32 secret.'
@@ -32,7 +52,9 @@ function Get-XdrTotpCode {
         $Secret = $secrets[0]
     }
     $cleanSecret = ($Secret.ToUpperInvariant() -replace '[\s-]', '').TrimEnd('=')
-    if ($cleanSecret.Length -lt 2) { throw 'The Base32 TOTP secret is empty or too short.' }
+    if ($cleanSecret.Length -eq 0 -or $cleanSecret.Length % 8 -in @(1, 3, 6)) {
+        throw 'The Base32 TOTP secret has an invalid length.'
+    }
     $bits = ""
     foreach ($c in $cleanSecret.ToCharArray()) {
         $idx = $base32Chars.IndexOf($c)
@@ -364,7 +386,7 @@ function Invoke-XdrRedirectCapturingWebRequest {
         ErrorAction        = 'SilentlyContinue'
     }
     $supportsSkipHttpError = (Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')
-    if ($supportsSkipHttpError -and $AllowHttpErrorResponse) { $request.SkipHttpErrorCheck = $true }
+    if ($supportsSkipHttpError) { $request.SkipHttpErrorCheck = $true }
     if ($null -ne $Session) { $request.WebSession = $Session }
     if ($null -ne $Body) { $request.Body = $Body }
     if ($null -ne $Headers) { $request.Headers = $Headers }
@@ -375,13 +397,17 @@ function Invoke-XdrRedirectCapturingWebRequest {
         $responses = @(Invoke-WebRequest @request -ErrorVariable transportErrors)
         if ($responses.Count -eq 1 -and $null -ne $responses[0]) {
             $response = $responses[0]
+            $responseStatus = [int]$response.StatusCode
             foreach ($record in $transportErrors) {
                 if ($record.FullyQualifiedErrorId -cne 'MaximumRedirectExceeded,Microsoft.PowerShell.Commands.InvokeWebRequestCommand' -or
-                    [int]$response.StatusCode -notin @(301, 302, 303, 307, 308)) {
+                    $responseStatus -lt 300 -or $responseStatus -ge 400) {
                     throw 'Unexpected authentication transport error.'
                 }
             }
-            return $response
+            if ($null -eq $response.StatusCode -or ($responseStatus -ge 200 -and $responseStatus -lt 400) -or
+                ($AllowHttpErrorResponse -and $responseStatus -ge 400 -and $responseStatus -lt 600)) {
+                return $response
+            }
         }
     } catch {
         $transportErrors += $_
@@ -570,9 +596,17 @@ function Resolve-XdrAuthenticationResponse {
     $redirectCount = 0
 
     while ($null -ne $currentResponse) {
-        $location = Get-XdrResponseLocation -Response $currentResponse
+        $status = [int]$currentResponse.StatusCode
+        if ($status -ge 400) {
+            $authState = Get-XdrAuthStateFromResponse -Response $currentResponse
+            $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState $authState
+            throw "Entra returned HTTP $status. $diagnostic"
+        }
+
+        $location = if ($null -eq $currentResponse.StatusCode -or ($status -ge 300 -and $status -lt 400)) {
+            Get-XdrResponseLocation -Response $currentResponse
+        }
         if ($ValidateConfirmation) {
-            $status = [int]$currentResponse.StatusCode
             if ($status -in @(301, 302, 303)) {
                 if (@($currentResponse.Headers.Location).Count -ne 1 -or [string]::IsNullOrWhiteSpace($location)) {
                     throw 'Entra application confirmation returned an invalid redirect.'
@@ -585,10 +619,6 @@ function Resolve-XdrAuthenticationResponse {
         }
         if (-not $location) {
             $authState = Get-XdrAllowedAuthStateFromResponse -Response $currentResponse -RejectErrors:($ValidateConfirmation -or $RejectErrors)
-            if ([int]$currentResponse.StatusCode -ge 400) {
-                $diagnostic = Format-XdrAuthenticationDiagnostic -AuthState $authState
-                throw "Entra returned HTTP $([int]$currentResponse.StatusCode). $diagnostic"
-            }
             if ($authState -or $formSubmitted) { break }
             $formBody = Get-XdrSecurityPortalFormBody -Response $currentResponse
         } else {
@@ -621,7 +651,7 @@ function Resolve-XdrAuthenticationResponse {
         }
         if ($nextUri.Scheme -notin @('http', 'https')) {
             if ($ValidateConfirmation -or $NativeCallback) {
-                $query = [System.Web.HttpUtility]::ParseQueryString($nextUri.Query)
+                $query = ConvertFrom-XdrAuthQueryString -Query $nextUri.Query
                 $codes = @($query.GetValues('code'))
                 if (-not $NativeCallback -or $nextUri.GetLeftPart([UriPartial]::Path) -cne $NativeCallback.AbsoluteUri -or
                     $nextUri.UserInfo -or $nextUri.Fragment -or $codes.Count -ne 1 -or

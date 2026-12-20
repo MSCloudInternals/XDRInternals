@@ -741,22 +741,24 @@ function Get-XdrBrowserCdpResource {
         throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
     }
 
+    if (-not ('System.Net.Http.HttpClient' -as [type])) { Add-Type -AssemblyName System.Net.Http }
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.UseProxy = $false
     $handler.AllowAutoRedirect = $false
     $client = [Net.Http.HttpClient]::new($handler)
-    $cancellation = [Threading.CancellationTokenSource]::new($timeoutMilliseconds)
     try {
-        # GetStringAsync includes reading the complete body in the cancellation budget.
-        $json = $client.GetStringAsync("http://127.0.0.1:$Port/json/$Resource", $cancellation.Token).GetAwaiter().GetResult()
+        # GetStringAsync includes reading the complete body in the client timeout.
+        $client.Timeout = [TimeSpan]::FromMilliseconds($timeoutMilliseconds)
+        $resourceUri = [uri]"http://127.0.0.1:$Port/json/$Resource"
+        $json = $client.GetStringAsync($resourceUri).GetAwaiter().GetResult()
         ConvertFrom-Json -InputObject $json -ErrorAction Stop
     } catch {
-        if ($cancellation.IsCancellationRequested) {
+        $failure = $_.Exception.GetBaseException()
+        if ($failure -is [OperationCanceledException] -or $failure -is [TimeoutException]) {
             throw [TimeoutException]::new("Browser DevTools /json/$Resource timed out.")
         }
         throw
     } finally {
-        $cancellation.Dispose()
         $client.Dispose()
     }
 }
@@ -960,7 +962,7 @@ function Invoke-XdrBrowserCdpCommand {
             } while (-not $result.EndOfMessage)
 
             $json = [Text.Encoding]::UTF8.GetString($messageBuffer.GetBuffer(), 0, [int]$messageBuffer.Length)
-            $response = ConvertFrom-Json -InputObject $json -Depth 20 -ErrorAction Stop
+            $response = ConvertFrom-Json -InputObject $json -ErrorAction Stop
             if ($response.id -ne $requestId) {
                 continue
             }

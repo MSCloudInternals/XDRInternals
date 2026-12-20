@@ -356,7 +356,7 @@ function Invoke-XdrPasskeyLoginRequest {
         # A successful native callback is terminal. It is never sent as a web request.
         if ($NativeCallback -and $current.Host -eq 'login.microsoftonline.com' -and
             $next.GetLeftPart([UriPartial]::Path) -ceq $NativeCallback.AbsoluteUri) {
-            $query = [System.Web.HttpUtility]::ParseQueryString($next.Query)
+            $query = ConvertFrom-XdrAuthQueryString -Query $next.Query
             $codes = @($query.GetValues('code'))
             if ($next.UserInfo -or $next.Fragment -or $codes.Count -ne 1 -or [string]::IsNullOrWhiteSpace($codes[0]) -or
                 @($query.AllKeys | Where-Object { $_ -like 'error*' }).Count -gt 0) {
@@ -374,7 +374,7 @@ function Invoke-XdrPasskeyLoginRequest {
 function Assert-XdrPasskeyApplicationClient {
     param([System.Collections.IDictionary]$Page, [uri]$AuthorizationUri, [guid]$ExpectedClientId)
 
-    $query = [System.Web.HttpUtility]::ParseQueryString($AuthorizationUri.Query)
+    $query = ConvertFrom-XdrAuthQueryString -Query $AuthorizationUri.Query
     $clients = @($query.GetValues('client_id'))
     $client = [guid]::Empty
     if ($clients.Count -ne 1 -or -not [guid]::TryParse($clients[0], [ref]$client) -or $client -ne $ExpectedClientId) {
@@ -753,9 +753,17 @@ function Invoke-XdrPasskeyAuthentication {
                 $null = Assert-XdrPasskeyEntraUri $target.AbsoluteUri
                 if ($target.Host -ne 'login.microsoftonline.com' -or $target.Fragment) { throw 'Untrusted Entra session continuation URL.' }
                 $builder = [UriBuilder]::new($target)
-                $query = [System.Web.HttpUtility]::ParseQueryString($builder.Query)
+                $query = ConvertFrom-XdrAuthQueryString -Query $builder.Query
                 $query.Set('sessionid', $sessionId)
-                $builder.Query = $query.ToString()
+                $queryParts = foreach ($name in $query.AllKeys) {
+                    if ($null -eq $name) { $name = [NullString]::Value }
+                    foreach ($value in $query.GetValues($name)) {
+                        $encodedValue = [uri]::EscapeDataString($value)
+                        if ($name -is [NullString]) { $encodedValue }
+                        else { "$([uri]::EscapeDataString($name))=$encodedValue" }
+                    }
+                }
+                $builder.Query = $queryParts -join '&'
                 $uri = $builder.Uri.AbsoluteUri
             }
             default { throw 'Entra login requires an unsupported pending interaction.' }

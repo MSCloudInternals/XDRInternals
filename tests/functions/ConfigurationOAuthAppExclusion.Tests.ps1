@@ -124,7 +124,7 @@
         if ($Status) { $response.StatusCode = $Status }
         if ($InvalidJson) { $response.Content = '{"Marker":"ResponseFixtureMarker"' }
         if ($PartialResponse) { $response.Headers = @{ 'x-ms-continuation' = 'synthetic' } }
-        if ($Body) { $response.Content = $Body
+        if ($Body) { $response.Content = $Body }
         if (-not $Expected) { $Expected = '*complete Defender XDR OAuth app exclusions object*' }
         $errorsBefore = @($global:Error)
         { Get-XdrConfigurationOAuthAppExclusion } | Should -Throw $Expected

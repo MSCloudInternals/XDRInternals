@@ -119,7 +119,7 @@
         if ($Status) { $response.StatusCode = $Status }
         if ($InvalidJson) { $response.Content = '{"Marker":"ResponseFixtureMarker"' }
         if ($PartialResponse) { $response.Headers = @{ 'x-ms-continuation' = 'synthetic' } }
-        if ($Body) { $response.Content = $Body
+        if ($Body) { $response.Content = $Body }
         if (-not $Expected) { $Expected = '*Defender XDR DeviceTag exclusion object*' }
         $errorsBefore = @($global:Error)
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag } | Should -Throw $Expected
@@ -324,7 +324,7 @@ Describe 'Partial response headers over the native portal transport' -Tag 'Funct
         $job = $null
         try {
             $listener.Start()
-            $expectedUri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/settings"
+            $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/settings"
             $headerBlock = $Headers -join "`r`n"
             $job = Start-ThreadJob -ArgumentList $listener, $headerBlock -ScriptBlock {
                 param($Listener, $HeaderBlock)

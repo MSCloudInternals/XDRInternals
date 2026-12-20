@@ -269,17 +269,32 @@ for (const browser of ['XDRay', 'XDRay Firefox']) {
             headers: [{ name: 'Content-Length', value: '10' }] }, stale), /^Invoke-XdrRestMethod /);
     });
 
-    test(`${browser} preserves a captured single MDI picker page`, async () => {
+    test(`${browser} executes a captured single MDI picker page with literal query and search values`, async () => {
         const capture = await loadCapture(browser);
         const url = 'https://security.microsoft.com/apiproxy/aatp/odata/SearchSecurityPrincipals?$count=true&$top=20&$skip=40';
-        const body = JSON.stringify({ SearchType: 'Computer', Filter: 'fixture' });
+        const body = JSON.stringify({ SearchType: 'Computer', Filter: "fixture $literal with a ' quote" });
         const replay = capture({ method: 'POST', url, headers: [],
             postData: { mimeType: 'application/json', text: body }
-        }, { method: 'POST', requestBody: raw(body) });
+        }, { method: 'GET', requestBody: raw('{}') });
         assert.match(replay, /^Invoke-XdrRestMethod /);
-        assert.ok(replay.includes(url));
-        assert.match(replay, / -Method "POST"/i);
-        assert.match(replay, /SearchType.*Computer.*Filter.*fixture/);
+        const harness = String.raw`
+function Invoke-XdrRestMethod {
+    param([string]$Uri, [string]$Method, [string]$Body, [string]$ContentType)
+    ConvertTo-Json -InputObject $PSBoundParameters -Compress
+}
+& ([scriptblock]::Create($env:XDRAY_PICKER_COMMAND))
+`;
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(harness, 'utf16le').toString('base64')], {
+            cwd: join(__dirname, '..', '..'),
+            env: { ...process.env, XDRAY_PICKER_COMMAND: replay },
+            encoding: 'utf8', timeout: 15000
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), { Uri: url, Method: 'POST', Body: body, ContentType: 'application/json' });
+        assert.match(capture({ method: 'POST', url }, { method: 'GET', requestBody: raw(body) }),
+            /picker request body was not captured/);
     });
 
     test(`${browser} only exact activator list URLs use the getter`, async () => {

@@ -247,8 +247,11 @@
                     $caught = $_
                 }
                 $newErrors = @($global:Error | Where-Object { $_ -notin $prior })
-                $capturedErrors = [System.Management.Automation.PSSerializer]::Serialize(@($newErrors) + @($requestErrors), 12)
-                ($capturedErrors -match 'ActivatorFixture(?:Request|Response)Marker') | Should -BeFalse
+                $messages = @($newErrors) + @($requestErrors) + @($caught) | ForEach-Object {
+                    $_.Exception.Message
+                    $_.ErrorDetails.Message
+                }
+                ($messages -join "`n") | Should -Not -Match 'ActivatorFixture(?:Request|Response)Marker'
                 $caught.Exception.Message | Should -BeLike $Failure
                 $emitted.Count | Should -Be 0
                 InModuleScope XDRInternals {

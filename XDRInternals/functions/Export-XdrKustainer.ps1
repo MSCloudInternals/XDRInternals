@@ -26,6 +26,8 @@
     .PARAMETER TableName
         The target table name. Mandatory when -Source isn't specified. With -Source, this is an
         optional fallback table for events that don't match a typed table profile.
+        IdentityTimeline defaults to XDRIdentityTimelineOtherEvents, which retains the full
+        record in its Event column. An unmatched event without a fallback causes an error.
 
     .PARAMETER Source
         Enables typed table routing based on ActionType or SourceTable.
@@ -122,6 +124,10 @@
         $cleanupCompleted = $false
         $tableStates = @{}
         $isSourceMode = $PSCmdlet.ParameterSetName -eq 'TypedSource'
+
+        if ($Source -eq 'IdentityTimeline' -and -not $TableName) {
+            $TableName = 'XDRIdentityTimelineOtherEvents'
+        }
 
         if (-not $isSourceMode -and [string]::IsNullOrWhiteSpace($TableName)) {
             throw 'Specify -TableName when -Source is not used.'
@@ -254,10 +260,7 @@
             $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data
             if (-not $resolvedProfile) {
                 if (-not $TableName) {
-                    Write-Warning 'No table profile matched for event and no -TableName fallback was specified. Skipping event.'
-                    if ($PassThru) { $Data }
-                    $recordCompleted = $true
-                    return
+                    throw "No table profile matched this '$Source' event. Specify -TableName to supply a fallback destination."
                 }
 
                 $targetTableName = $TableName

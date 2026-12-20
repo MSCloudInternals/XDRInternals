@@ -176,8 +176,8 @@ function Resolve-XdrKustainerManagementResult {
 
 function ConvertFrom-XdrKustainerResponse {
     [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param($Response,[switch]$Management)
+    [OutputType([pscustomobject], [object[]])]
+    param($Response,[switch]$Management,[switch]$Raw)
 
     if ($Management) {
         $resolved = Resolve-XdrKustainerManagementResult -Response $Response
@@ -213,21 +213,32 @@ function ConvertFrom-XdrKustainerResponse {
             }
             if ($frame.HasErrors -or $frame.Cancelled -or
                 ($null -ne $frame.OneApiErrors -and ($frame.OneApiErrors -isnot [array] -or $frame.OneApiErrors.Length -gt 0))) {
-                throw 'Kustainer query failed or was cancelled. The response can be inspected with Raw.'
+                throw 'Kustainer query failed or was cancelled. Partial results were discarded.'
             }
         }
         else {
             if (-not [string]::Equals($frame.FrameType, 'DataTable', [StringComparison]::Ordinal) -or
-                $frame.TableKind -isnot [string] -or $frame.TableKind -cnotmatch '\A(?:PrimaryResult|QueryProperties|QueryCompletionInformation)\z') {
+                $frame.TableKind -isnot [string] -or
+                (-not $Raw -and $frame.TableKind -cnotmatch '\A(?:PrimaryResult|QueryProperties|QueryCompletionInformation)\z')) {
                 throw 'Kustainer returned an unexpected query frame or table discriminator.'
             }
-            if ([string]::Equals($frame.TableKind, 'PrimaryResult', [StringComparison]::Ordinal)) {
+            if ($frame.TableKind -ceq 'QueryCompletionInformation') {
+                foreach ($row in (ConvertFrom-XdrKustainerTable -Table $frame)) {
+                    if ((($row.Level -is [int] -or $row.Level -is [long]) -and $row.Level -lt 4) -or
+                        $row.LevelName -in 'Error', 'Fatal') {
+                        throw 'Kustainer query completion information reported an error. Partial results were discarded.'
+                    }
+                }
+            }
+            elseif ($Raw) { continue }
+            elseif ([string]::Equals($frame.TableKind, 'PrimaryResult', [StringComparison]::Ordinal)) {
                 if ($null -ne $primary) { throw 'Kustainer returned multiple PrimaryResult tables. Use Raw to retain all tables.' }
                 $primary = $frame
             }
             else { $null = ConvertFrom-XdrKustainerTable -Table $frame }
         }
     }
+    if ($Raw) { return ,$Response }
     if ($null -eq $primary) { throw 'Kustainer did not return a PrimaryResult table.' }
     ConvertFrom-XdrKustainerTable -Table $primary
 

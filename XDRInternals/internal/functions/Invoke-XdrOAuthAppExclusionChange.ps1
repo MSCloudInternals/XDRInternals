@@ -35,7 +35,7 @@
 
     $connection = Initialize-XdrCollectionReadConnection
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
-    function Get-OAuthExclusionFields {
+    function Get-OAuthExclusionFieldMap {
         param($Item)
         if ($Item -isnot [System.Collections.IDictionary]) { throw 'Defender returned a malformed OAuth app exclusion object.' }
         $fields = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -47,9 +47,9 @@
         return $fields
     }
 
-    function Read-OAuthIdentifierFields {
+    function Read-OAuthIdentifierFieldMap {
         param($Identifier)
-        $fields = Get-OAuthExclusionFields -Item $Identifier
+        $fields = Get-OAuthExclusionFieldMap -Item $Identifier
         $hasId = $false
         foreach ($key in 'AppId', 'ObjectId') {
             $value = $fields[$key]
@@ -78,7 +78,7 @@
         $index = [System.Collections.Generic.Dictionary[guid, object]]::new()
         foreach ($row in $collection['Exclusions']) {
             $ruleId = [guid]::Empty
-            $fields = Get-OAuthExclusionFields -Item $row
+            $fields = Get-OAuthExclusionFieldMap -Item $row
             if ($fields['Id'] -isnot [string] -or -not [guid]::TryParseExact($fields['Id'], 'D', [ref]$ruleId) -or
                 $ruleId -eq [guid]::Empty -or -not [string]::Equals($fields['Id'], $ruleId.ToString('D'), [StringComparison]::OrdinalIgnoreCase) -or
                 -not $index.TryAdd($ruleId, [pscustomobject]@{ Fields = $fields; Native = $row })) {
@@ -92,7 +92,7 @@
         param([object[]]$Identifiers)
         $normalized = @(
             foreach ($identifier in $Identifiers) {
-                $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                $fields = Read-OAuthIdentifierFieldMap -Identifier $identifier
                 $orderedFields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
                 [string[]]$keys = @($fields.get_Keys() | ForEach-Object { $_.ToLowerInvariant() })
                 [Array]::Sort($keys, [StringComparer]::Ordinal)
@@ -114,7 +114,7 @@
             $row = $entry.Fields
             if ($row['Identifiers'] -isnot [array]) { throw 'An existing OAuth app exclusion has an invalid identifier collection.' }
             foreach ($identifier in $row['Identifiers']) {
-                $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                $fields = Read-OAuthIdentifierFieldMap -Identifier $identifier
                 if ([string]::Equals($fields['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -or
                     [string]::Equals($fields['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase)) {
                     throw 'The app already has a Defender OAuth app exclusion.'
@@ -132,7 +132,7 @@
             $selected = 0
             $retained = @(
                 foreach ($identifier in $existing['Identifiers']) {
-                    $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                    $fields = Read-OAuthIdentifierFieldMap -Identifier $identifier
                     if ([string]::Equals($fields['ObjectId'], $ObjectId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
                         $selected++
                     } else { $identifier }
@@ -193,7 +193,7 @@
                 -not [string]::Equals([string]$row['Notes'], $Rule.notes, [StringComparison]::Ordinal) -or
                 $row['IsDisabled'] -isnot [bool] -or $row['IsDisabled'] -or $row['Identifiers'] -isnot [array] -or
                 $row['Identifiers'].Length -ne 1 -or $row['Identifiers'][0] -isnot [System.Collections.IDictionary]) { continue }
-            $candidate = Read-OAuthIdentifierFields -Identifier $row['Identifiers'][0]
+            $candidate = Read-OAuthIdentifierFieldMap -Identifier $row['Identifiers'][0]
             if ($candidate['AppId'] -is [string] -and $candidate['ObjectId'] -is [string] -and
                 [string]::Equals($candidate['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -and
                 [string]::Equals($candidate['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase)) {

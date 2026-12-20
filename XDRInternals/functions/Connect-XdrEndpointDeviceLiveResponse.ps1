@@ -113,25 +113,12 @@
 
     begin {
         $connectionChecked = $false
-        # Batch workers run in isolated runspaces without the module's private functions.
-        $workerFunctions = @{
-            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
-            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
-            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
-        }
-        $waitForConnection = {
-            param($ApiRoot, $SessionId, $DeviceName, $WebSession, $Headers, $WorkerFunctions)
+        function Wait-XdrLiveResponseConnection {
+            param($ApiRoot, $SessionId, $DeviceName, $WebSession, $Headers)
 
             $maxWait = 180
             $pollInterval = 1.5
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
-            $getState = [scriptblock]::Create($WorkerFunctions.CommandState)
-            $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
-                'Invoke-XdrLiveResponsePollRequest'
-            } else {
-                [scriptblock]::Create($WorkerFunctions.PollRequest)
-            }
-            $writeRequest = [scriptblock]::Create($WorkerFunctions.WriteRequest)
             $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
             $sessionUri = "$ApiRoot/sessions/${SessionId}?useV2Api=false&useV3Api=true"
             $commandsListUri = "$ApiRoot/sessions/${SessionId}/commands/?session_id=${SessionId}&useV2Api=false&useV3Api=true"
@@ -141,7 +128,7 @@
             try {
                 while ($clock.Elapsed.TotalSeconds -lt $maxWait) {
                     try {
-                        $session = & $pollRequest -Uri $sessionUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                        $session = Invoke-XdrLiveResponsePollRequest -Uri $sessionUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
                     } catch {
                         $session = $null
                         Write-Verbose "Could not read Live Response session '$SessionId'."
@@ -155,9 +142,9 @@
                     try {
                         if ($autoCommandId) {
                             $commandUri = "$ApiRoot/commands/${autoCommandId}?session_id=${SessionId}&useV2Api=false&useV3Api=true"
-                            $response = & $pollRequest -Uri $commandUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                            $response = Invoke-XdrLiveResponsePollRequest -Uri $commandUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
                         } else {
-                            $commands = & $pollRequest -Uri $commandsListUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
+                            $commands = Invoke-XdrLiveResponsePollRequest -Uri $commandsListUri -WebSession $WebSession -Headers $Headers -RemainingSeconds ($maxWait - $clock.Elapsed.TotalSeconds)
                             $response = @($commands)[0]
                             $autoCommandId = $response.command_id
                             if (-not $autoCommandId) { $autoCommandId = $response.id }
@@ -169,7 +156,7 @@
                     if ($null -ne $response) { $commandResponse = $response }
                     if ($clock.Elapsed.TotalSeconds -ge $maxWait) { break }
 
-                    $state = & $getState $commandResponse
+                    $state = Get-XdrLiveResponseCommandState $commandResponse
                     if ($autoCommandId -and $state -eq 'Completed') { return }
                     if ($state -in 'Failed', 'Finished') {
                         $detail = @($commandResponse.errors | ForEach-Object {
@@ -192,7 +179,7 @@
                 try {
                     $closeBody = @{ session_id = $SessionId } | ConvertTo-Json -Compress
                     $closeUri = "$ApiRoot/close_session?useV2Api=false&useV3Api=true"
-                    & $writeRequest -Uri $closeUri -Method Post -Body $closeBody -WebSession $WebSession -Headers $Headers -TimeoutSeconds 15 | Out-Null
+                    Invoke-XdrPortalWriteRequest -Uri $closeUri -Method Post -Body $closeBody -WebSession $WebSession -Headers $Headers -TimeoutSeconds 15 | Out-Null
                 } catch {
                     throw "$($connectionError.Exception.Message) Cleanup of session '$SessionId' could not be confirmed."
                 }
@@ -265,7 +252,7 @@
 
         Write-Host "Waiting for session to connect..." -ForegroundColor Cyan
         try {
-            & $waitForConnection -ApiRoot 'https://security.microsoft.com/apiproxy/mtp/liveResponseApi' -SessionId $sessionId -DeviceName $deviceName -WebSession $script:session -Headers $script:headers -WorkerFunctions $workerFunctions
+            Wait-XdrLiveResponseConnection -ApiRoot 'https://security.microsoft.com/apiproxy/mtp/liveResponseApi' -SessionId $sessionId -DeviceName $deviceName -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error -ErrorRecord $_
             return
@@ -835,27 +822,20 @@
             } | ConvertTo-Json -Depth 10
 
             $createUri = "$baseUrl/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
-            $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
-            $sessionResponse = & $writeRequest -Uri $createUri -Method Post -Body $createBody -WebSession $webSession -Headers $headers
+            $sessionResponse = Invoke-XdrPortalWriteRequest -Uri $createUri -Method Post -Body $createBody -WebSession $webSession -Headers $headers
 
             $sessionId = $sessionResponse.session_id
             if (-not $sessionId) {
                 throw 'No session_id returned from create_session API'
             }
 
-            $waitForConnection = [scriptblock]::Create($SharedParameters.WaitForConnection)
-            & $waitForConnection -ApiRoot "$baseUrl/apiproxy/mtp/liveResponseApi" -SessionId $sessionId -DeviceName $deviceName -WebSession $webSession -Headers $headers -WorkerFunctions $SharedParameters.WorkerFunctions
+            Wait-XdrLiveResponseConnection -ApiRoot "$baseUrl/apiproxy/mtp/liveResponseApi" -SessionId $sessionId -DeviceName $deviceName -WebSession $webSession -Headers $headers
 
             $commandDefinitions = @()
             $availableCommands = $knownCommands
             try {
                 $defUri = "$baseUrl/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
-                $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
-                    'Invoke-XdrLiveResponsePollRequest'
-                } else {
-                    [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
-                }
-                $commandDefinitions = & $pollRequest -Uri $defUri -WebSession $webSession -Headers $headers -RemainingSeconds 15
+                $commandDefinitions = Invoke-XdrLiveResponsePollRequest -Uri $defUri -WebSession $webSession -Headers $headers -RemainingSeconds 15
                 if ($commandDefinitions) {
                     $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id } | Sort-Object -Unique)
                 }
@@ -881,13 +861,11 @@
         }
 
         $batchResults = Invoke-XdrRateLimitedBatch -Items $batchItems -OperationName 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' -ItemScript $workerScript -SharedParameters @{
-            BaseUrl           = $requestContext.BaseUrl
-            CookieData        = $requestContext.CookieData
-            HeadersData       = $requestContext.HeadersData
-            UserAgent         = $requestContext.UserAgent
-            KnownCommands     = $knownCommands
-            WaitForConnection = $waitForConnection.ToString()
-            WorkerFunctions   = $workerFunctions
+            BaseUrl       = $requestContext.BaseUrl
+            CookieData    = $requestContext.CookieData
+            HeadersData   = $requestContext.HeadersData
+            UserAgent     = $requestContext.UserAgent
+            KnownCommands = $knownCommands
         } -BatchStartedScript {
             param($BatchNumber, $TotalBatches, $Items)
 

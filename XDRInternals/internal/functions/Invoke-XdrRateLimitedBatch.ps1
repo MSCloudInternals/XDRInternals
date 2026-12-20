@@ -6,7 +6,8 @@
     .DESCRIPTION
         Starts work items in batches, launching up to BatchSize items per minute while
         preserving the original item order in the returned results. Each item is executed
-        in its own runspace using the supplied ItemScript.
+        in its own runspace using the supplied ItemScript. Visible module functions
+        are available to workers, including helpers defined by the calling cmdlet.
 
     .PARAMETER Items
         The collection of work items to process.
@@ -117,7 +118,17 @@ try {
 }
 '@
 
-    $runspacePool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $allItems.Count))
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    $module = $ExecutionContext.SessionState.Module
+    if ($null -ne $module) {
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($cmd in Get-ChildItem -Path Function:\) {
+            if ($cmd.ScriptBlock.Module -eq $module -and $seen.Add($cmd.Name)) {
+                $iss.Commands.Add([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition))
+            }
+        }
+    }
+    $runspacePool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $allItems.Count), $iss, $Host)
     $runspacePool.Open()
 
     $jobs = [System.Collections.Generic.List[object]]::new()

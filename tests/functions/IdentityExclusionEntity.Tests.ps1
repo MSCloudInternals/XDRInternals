@@ -213,6 +213,14 @@
             Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
         }
 
+        It '<Command> rejects the opaque ID of an unresolved picker object before GUID conversion' {
+            $row = [pscustomobject]@{ Id = 'computer  fixture-only'; Type = 'Computer'; IsFullyResolved = $false }
+            { $row | & $Command @Arguments -WhatIf } | Should -Throw '*unresolved identity*'
+            { $row | & $Command @Arguments -Confirm:$false } | Should -Throw '*unresolved identity*'
+            Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
+
         It '<Command> rejects conflicting ID properties and accepts matching GUIDs' {
             $row = [pscustomobject]@{ EntityId = [guid]$secondId; Id = $id; Type = 'User' }
             { $row | & $Command @Arguments -WhatIf } | Should -Throw '*conflicting EntityId and Id*'

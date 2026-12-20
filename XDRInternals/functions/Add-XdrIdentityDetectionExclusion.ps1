@@ -72,7 +72,7 @@
         [Alias('Id')]
         [ValidateNotNullOrEmpty()]
         [ValidateScript({ $_ -ne [guid]::Empty })]
-        [guid[]]$EntityId
+        [string[]]$EntityId
     )
 
     process {

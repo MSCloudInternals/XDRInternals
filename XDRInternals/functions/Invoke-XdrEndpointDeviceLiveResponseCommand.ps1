@@ -167,9 +167,10 @@
         Update-XdrConnectionSettings
         # Batch workers run in isolated runspaces without the module's private functions.
         $workerFunctions = @{
-            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
-            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
-            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
+            CommandState     = ${function:Get-XdrLiveResponseCommandState}.ToString()
+            PollRequest      = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
+            RequestTransport = ${function:Invoke-XdrPortalRequest}.ToString()
+            WriteRequest     = ${function:Invoke-XdrPortalWriteRequest}.ToString()
         }
 
         function Write-XdrLiveResponsePollingError {
@@ -935,6 +936,7 @@
             } | ConvertTo-Json -Depth 10
 
             $createUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/create_command?session_id=$sessionId&useV3Api=true"
+            ${function:Invoke-XdrPortalRequest} = [scriptblock]::Create($SharedParameters.WorkerFunctions.RequestTransport)
             $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
             $createResult = & $writeRequest -Uri $createUri -Method Post -Body $body -WebSession $webSession -Headers $headers
 

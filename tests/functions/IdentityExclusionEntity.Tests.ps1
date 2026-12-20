@@ -10,6 +10,7 @@
         $pages = [System.Collections.Generic.Queue[object]]::new()
         $pickerReplies = [System.Collections.Generic.Queue[object]]::new()
         $writes = [System.Collections.Generic.List[object]]::new()
+        $reads = [System.Collections.Generic.List[object]]::new()
         $which = [pscustomobject]@{ SecurityAlertTypeName = 'FixtureDetection'; ExclusionTypes = 'User, Computer' }
         Mock Initialize-XdrCollectionReadConnection { $connection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
@@ -17,9 +18,12 @@
             if ($Catalog) { return ,@($which) }
             return ,($pages.Dequeue())
         } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest {
+            $reads.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Payload = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate })
+            return $pickerReplies.Dequeue()
+        } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {
             $writes.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Payload = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate })
-            if ($Uri.AbsolutePath.EndsWith('/SearchSecurityPrincipals')) { return $pickerReplies.Dequeue() }
         } -ModuleName XDRInternals
     }
 
@@ -32,13 +36,12 @@
         $records = Get-XdrIdentityExclusionEntity -ExclusionType User -Search fixture
 
         $records.Id | Should -Be @($id, $secondId)
-        $writes[0].Uri.Query | Should -Match '\$skip=0'
-        $writes[1].Uri.Query | Should -Match '\$skip=1'
-        $writes[0].Payload.SearchType | Should -BeExactly 'User'
-        $writes[0].Payload.Filter | Should -BeExactly 'fixture'
-        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Times 2 -Exactly -ParameterFilter {
-            $ReadOnly -and $Method -eq 'Post'
-        }
+        $reads[0].Uri.Query | Should -Match '\$skip=0'
+        $reads[1].Uri.Query | Should -Match '\$skip=1'
+        $reads[0].Payload.SearchType | Should -BeExactly 'User'
+        $reads[0].Payload.Filter | Should -BeExactly 'fixture'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly -ParameterFilter { $Method -eq 'Post' }
+        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'fails the entire picker read on a repeated entity ID' {
@@ -58,7 +61,8 @@
         $records[0].Id | Should -BeExactly $opaque
         $records[0].IsFullyResolved | Should -BeFalse
         { Add-XdrIdentityGlobalExclusion -ExclusionType Computer -EntityId $opaque -Confirm:$false } | Should -Throw
-        $writes.Count | Should -Be 1
+        $reads.Count | Should -Be 1
+        $writes.Count | Should -Be 0
     }
 
     It 'rejects a picker error wrapped in an empty result' {

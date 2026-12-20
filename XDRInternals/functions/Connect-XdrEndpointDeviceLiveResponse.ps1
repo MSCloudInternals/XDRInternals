@@ -115,9 +115,10 @@
         $connectionChecked = $false
         # Batch workers run in isolated runspaces without the module's private functions.
         $workerFunctions = @{
-            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
-            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
-            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
+            CommandState     = ${function:Get-XdrLiveResponseCommandState}.ToString()
+            PollRequest      = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
+            RequestTransport = ${function:Invoke-XdrPortalRequest}.ToString()
+            WriteRequest     = ${function:Invoke-XdrPortalWriteRequest}.ToString()
         }
         $waitForConnection = {
             param($ApiRoot, $SessionId, $DeviceName, $WebSession, $Headers, $WorkerFunctions)
@@ -131,6 +132,7 @@
             } else {
                 [scriptblock]::Create($WorkerFunctions.PollRequest)
             }
+            ${function:Invoke-XdrPortalRequest} = [scriptblock]::Create($WorkerFunctions.RequestTransport)
             $writeRequest = [scriptblock]::Create($WorkerFunctions.WriteRequest)
             $failedStatuses = @('Failed', 'Expired', 'Closed', 4, 5, 6)
             $sessionUri = "$ApiRoot/sessions/${SessionId}?useV2Api=false&useV3Api=true"
@@ -835,6 +837,7 @@
             } | ConvertTo-Json -Depth 10
 
             $createUri = "$baseUrl/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
+            ${function:Invoke-XdrPortalRequest} = [scriptblock]::Create($SharedParameters.WorkerFunctions.RequestTransport)
             $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
             $sessionResponse = & $writeRequest -Uri $createUri -Method Post -Body $createBody -WebSession $webSession -Headers $headers
 

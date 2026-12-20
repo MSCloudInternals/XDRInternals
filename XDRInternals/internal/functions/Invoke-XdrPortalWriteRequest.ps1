@@ -27,10 +27,6 @@
     .PARAMETER TimeoutSeconds
         Optional timeout for the connection and response operation.
 
-    .PARAMETER ReadOnly
-        Uses the same transport policy for a read-only POST and preserves
-        its original request errors.
-
     .EXAMPLE
         Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
     #>
@@ -50,34 +46,13 @@
         [System.Collections.IDictionary]$Headers,
 
         [ValidateRange(1, [int]::MaxValue)]
-        [int]$TimeoutSeconds,
-
-        [switch]$ReadOnly
+        [int]$TimeoutSeconds
     )
 
-    $previousRedirectLimit = $WebSession.MaximumRedirection
-    $previousRetryLimit = $WebSession.MaximumRetryCount
     try {
-        # Passing MaximumRetryCount 0 alone does not override retries already
-        # configured on a WebRequestSession.
-        if ($null -ne $WebSession) {
-            $WebSession.MaximumRetryCount = 0
-        }
-        $bodyArguments = @{}
-        if ($PSBoundParameters.ContainsKey('Body')) { $bodyArguments.Body = $Body }
-        if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) {
-            $bodyArguments.TimeoutSec = $TimeoutSeconds
-            if ($PSVersionTable.PSVersion -ge [version]'7.4') {
-                $bodyArguments.OperationTimeoutSeconds = $TimeoutSeconds
-            }
-        }
-        Invoke-RestMethod -Uri $Uri -Method $Method @bodyArguments -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
+        Invoke-XdrPortalRequest @PSBoundParameters
     }
     catch {
-        if ($ReadOnly) {
-            throw
-        }
-
         $exception = $_.Exception
         $status = $exception.Response.StatusCode
         if ($null -eq $status) { $status = $exception.StatusCode }
@@ -106,11 +81,5 @@
             $null
         )
         $PSCmdlet.ThrowTerminatingError($failure)
-    }
-    finally {
-        if ($null -ne $WebSession) {
-            $WebSession.MaximumRedirection = $previousRedirectLimit
-            $WebSession.MaximumRetryCount = $previousRetryLimit
-        }
     }
 }

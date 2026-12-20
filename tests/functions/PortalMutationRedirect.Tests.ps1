@@ -246,8 +246,8 @@ Describe 'Confirmed Defender portal mutation transport' {
                     $bodyArguments = @{}
                     if ($verb -ne 'Delete') { $bodyArguments.Body = '{"fixture":true}' }
                     if ($fault) { $bodyArguments.TimeoutSeconds = 1 }
-                    if ($readOnly) { $bodyArguments.ReadOnly = $true }
-                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
+                    $requestCommand = if ($readOnly) { 'Invoke-XdrPortalRequest' } else { 'Invoke-XdrPortalWriteRequest' }
+                    $response = & $requestCommand -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
                 }
                 catch { $failure = $_ }
 

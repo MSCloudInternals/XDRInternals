@@ -30,7 +30,7 @@
 
     .PARAMETER Raw
         Returns the raw Kusto REST response instead of row objects.
-        The caller is responsible for checking the response for partial failures or cancellation.
+        Regular queries still require successful completion.
 
     .EXAMPLE
         Invoke-XdrKustainerQuery -Query 'XDRAlerts | take 10'
@@ -107,11 +107,11 @@
             -TimeoutSec $RequestTimeout `
             -RetryCount $(if ($isManagementCommand) { 1 } else { 3 })
 
-        if ($Raw) {
+        if ($Raw -and $isManagementCommand) {
             if ($response -is [array]) { ,$response } else { $response }
             return
         }
 
-        ConvertFrom-XdrKustainerResponse -Response $response -Management:$isManagementCommand
+        ConvertFrom-XdrKustainerResponse -Response $response -Management:$isManagementCommand -Raw:$Raw
     }
 }

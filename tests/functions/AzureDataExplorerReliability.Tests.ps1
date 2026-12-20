@@ -18,15 +18,19 @@
         @{ Raw = $false; Completion = 'failed' }
         @{ Raw = $false; Completion = 'missing' }
         @{ Raw = $true; Completion = 'cancelled' }
+        @{ Raw = $false; Completion = 'cancelled' }
     ) {
         $script:testCompletion = $Completion
         Mock Invoke-XdrAzureDataExplorerRestRequest {
-            @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(); Rows = @() }
+            @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult'; Columns = @(@{ ColumnName = 'Value' }); Rows = @(,@(42)) }
             if ($script:testCompletion -ne 'missing') {
                 @{ FrameType = 'DataSetCompletion'; HasErrors = ($script:testCompletion -eq 'failed'); Cancelled = ($script:testCompletion -eq 'cancelled') }
             }
         } -ModuleName XDRInternals
-        { Invoke-XdrAzureDataExplorerQuery -Query 'print 1' -Raw:$Raw } | Should -Throw '*completion*'
+        $output = [Collections.Generic.List[object]]::new()
+        { Invoke-XdrAzureDataExplorerQuery -Query 'print 42' -Raw:$Raw | ForEach-Object { $output.Add($_) } } |
+            Should -Throw '*completion*'
+        $output.Count | Should -Be 0
     }
 
     It 'never replays an ambiguous <RequestPath> POST' -ForEach @(

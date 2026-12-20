@@ -169,6 +169,8 @@ Get-XdrEndpointDeviceTimeline -DeviceId $deviceId |
 
 For an ad-hoc raw table with one `Event:dynamic` column, replace `-Source DeviceTimeline` with `-TableName DeviceTimeline`.
 
+With `-Source IdentityTimeline`, events without a typed profile retain their full record in the `Event` column of `XDRIdentityTimelineOtherEvents`. Use `-TableName` to choose a different fallback. An unmatched event without a fallback stops the export.
+
 ### Inline request sizing
 
 The default maximum is 100 MiB. `MaxBatchSizeMB` accepts fractional values from 0.0625 through 256 MiB and applies to the serialized UTF-8 request, including framing and JSON escaping. This is a client limit. A single record that cannot fit is rejected before its batch is sent.
@@ -186,7 +188,7 @@ Invoke-XdrKustainerQuery `
 Invoke-XdrKustainerQuery -Query '.show tables'
 ```
 
-Regular queries raise an error before returning rows when Kusto reports a partial failure or cancellation, including truncated results. Use `-Raw` for the complete Kusto REST response envelope; in this mode, the caller must check the completion frame for errors or cancellation. `-ClusterUri` and `-Database` can also be supplied directly without first calling `Set-XdrKustainer`.
+Regular queries raise an error before returning rows when Kusto reports a partial failure or cancellation, including truncated results. Use `-Raw` to retain the complete Kusto REST response envelope for a successful query. `-ClusterUri` and `-Database` can also be supplied directly without first calling `Set-XdrKustainer`.
 
 ### Local deployment boundaries
 

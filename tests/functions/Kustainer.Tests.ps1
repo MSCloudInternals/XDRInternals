@@ -82,6 +82,29 @@ Describe 'Kustainer response contracts' {
         }
     }
 
+    It 'validates regular query completion even with Raw (HasErrors=<HasErrors>, Cancelled=<Cancelled>)' -ForEach @(
+        @{ HasErrors = $true; Cancelled = $false }
+        @{ HasErrors = $false; Cancelled = $true }
+        @{ HasErrors = $false; Cancelled = $false }
+    ) {
+        $script:queryCompletion = @{ FrameType = 'DataSetCompletion'; HasErrors = $HasErrors; Cancelled = $Cancelled }
+        Mock Invoke-XdrKustainerRestRequest {
+            ,@(
+                @{ FrameType = 'DataSetHeader' }
+                @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult' }
+                @{ FrameType = 'DataTable'; TableKind = 'PrimaryResult' }
+                $script:queryCompletion
+            )
+        } -ModuleName XDRInternals
+        $target = @{ ClusterUri = 'http://localhost:8080'; Database = 'SyntheticDB'; Query = 'print 1'; Raw = $true }
+        if ($HasErrors -or $Cancelled) {
+            { Invoke-XdrKustainerQuery @target } | Should -Throw '*failed or was cancelled*'
+        }
+        else {
+            (Invoke-XdrKustainerQuery @target).FrameType | Should -Be @('DataSetHeader', 'DataTable', 'DataTable', 'DataSetCompletion')
+        }
+    }
+
     It 'returns the one completed PrimaryResult table as rows' {
         InModuleScope XDRInternals {
             $response = @(
@@ -118,16 +141,67 @@ Describe 'Kustainer inline export behavior' {
         $script:target = @{ ClusterUri = 'http://localhost:8080'; Database = 'SyntheticDB'; TempPath = $TestDrive; MaxBatchSizeMB = .0625 }
     }
 
-    It 'routes each device and identity fixture into its own typed table and unmatched records to RawEvents' {
-        $params = $script:target
-        [pscustomobject]@{ ActionType = 'ProcessCreated'; FileName = 'fixture' } |
-            Export-XdrKustainer @params -Source DeviceTimeline -TableName RawEvents
-        @([pscustomobject]@{ SourceTable = 'SignInEvents'; EventId = 'fixture' },
-            [pscustomobject]@{ SourceTable = 'SyntheticUnmapped' }) |
-            Export-XdrKustainer @params -Source IdentityTimeline -TableName RawEvents
-        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'XDRDeviceTimelineProcessEvents' }
-        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'XDRIdentityTimelineSignInEvents' }
-        Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq 'RawEvents' }
+    It 'routes typed identity events and retains full unmatched records in <Fallback>' -ForEach @(
+        @{ Fallback = 'XDRIdentityTimelineOtherEvents'; Explicit = $false }
+        @{ Fallback = 'XDRIdentityTimelineOtherEvents'; Explicit = $true }
+        @{ Fallback = 'CallerFallback'; Explicit = $true }
+    ) {
+        $params = $script:target.Clone()
+        if ($Explicit) { $params.TableName = $Fallback }
+        $sources = 'CloudAppEvents', 'SignInEvents', 'Alerts', 'MDI', 'SentinelAnomaly', 'Unprofiled'
+        $records = foreach ($source in $sources) {
+            [pscustomobject]@{ SourceTable = $source; Detail = @{ Value = $source } }
+        }
+        $records | Export-XdrKustainer @params -Source IdentityTimeline -KeepTempFiles
+        foreach ($source in $sources[0..2]) {
+            Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $TableName -eq "XDRIdentityTimeline$source"
+            }
+        }
+        Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $TableName -eq $Fallback -and $MappingName -eq "${Fallback}_EventMapping" -and -not $TableProfile
+        }
+        $payload = @(Get-ChildItem -LiteralPath $TestDrive -Recurse -Filter '*.json' |
+            Where-Object { $_.Directory.Name -eq $Fallback } | Get-Content | ConvertFrom-Json)
+        $payload.Count | Should -Be 3
+        for ($i = 0; $i -lt $payload.Count; $i++) {
+            $payload[$i].SourceTable | Should -BeExactly $sources[$i + 3]
+            $payload[$i].Detail.Value | Should -BeExactly $sources[$i + 3]
+        }
+        Get-ChildItem -LiteralPath $TestDrive -Directory -Filter 'XdrKustainer-*' | Remove-Item -Recurse -Force
+    }
+
+    Context 'when a device event has no matching profile' {
+        BeforeEach {
+            # The shipped device profiles have a catch-all. Simulate a profile miss for one event.
+            $script:deviceProfile = InModuleScope XDRInternals {
+                (Get-XdrAzureDataExplorerTableProfile).XDRDeviceTimelineProcessEvents
+            }
+            Mock Resolve-XdrAzureDataExplorerTableProfile {
+                if ($InputEvent.ActionType -eq 'ProcessCreated') { $script:deviceProfile }
+            } -ModuleName XDRInternals
+            $script:deviceRecords = @(
+                [pscustomobject]@{ ActionType = 'ProcessCreated' }
+                [pscustomobject]@{ ActionType = 'UnmappedAction' }
+            )
+        }
+
+        It 'throws and removes staged records without ingesting' {
+            $params = $script:target
+            { $script:deviceRecords | Export-XdrKustainer @params -Source DeviceTimeline } |
+                Should -Throw "No table profile matched this 'DeviceTimeline' event. Specify -TableName to supply a fallback destination."
+            Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 1
+            Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 0
+            Get-ChildItem -LiteralPath $TestDrive -Force | Should -BeNullOrEmpty
+        }
+
+        It 'routes a device event without a profile to the caller fallback' {
+            $params = $script:target
+            $script:deviceRecords | Export-XdrKustainer @params -Source DeviceTimeline -TableName CallerFallback
+            foreach ($table in 'XDRDeviceTimelineProcessEvents', 'CallerFallback') {
+                Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $TableName -eq $table }
+            }
+        }
     }
 
     It 'splits on encoded body bytes before the combined records can exceed the limit' {

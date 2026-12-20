@@ -232,7 +232,7 @@ function Get-XdrBrowserNamedProfilePath {
 }
 
 function Read-XdrBrowserJsonConfigurationFile {
-    [OutputType([System.Collections.IDictionary])]
+    [OutputType([hashtable], [System.Collections.IDictionary])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -669,7 +669,7 @@ function Test-XdrBrowserProcessOutputSuppression {
     [CmdletBinding()]
     param()
 
-    return ((-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
+    return (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop') -and ($VerbosePreference -ne [System.Management.Automation.ActionPreference]::Continue)
 }
 
 function Test-XdrBrowserAuthenticationCompletion {

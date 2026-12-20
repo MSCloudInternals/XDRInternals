@@ -395,27 +395,33 @@ function Invoke-XdrRedirectCapturingWebRequest {
             $status = [int]$legacyResponse.StatusCode
             if (($status -ge 300 -and $status -lt 400) -or ($AllowHttpErrorResponse -and $status -ge 400 -and $status -lt 600)) {
                 try {
-                    $content = ''
-                    $stream = $legacyResponse.GetResponseStream()
-                    if ($null -ne $stream) {
-                        $encoding = [Text.Encoding]::UTF8
-                        if ($legacyResponse.CharacterSet) {
-                            try { $encoding = [Text.Encoding]::GetEncoding($legacyResponse.CharacterSet) }
-                            catch { $Error.Remove($_) }
-                        }
-                        $reader = [IO.StreamReader]::new($stream, $encoding)
-                        try { $content = $reader.ReadToEnd() }
-                        finally { $reader.Dispose() }
-                    }
+                    $responseUri = $legacyResponse.ResponseUri
                     $headers = @{}
                     foreach ($name in $legacyResponse.Headers.AllKeys) {
                         $headers[$name] = $legacyResponse.Headers.GetValues($name)
                     }
+                    $content = $null
+                    try {
+                        $stream = $legacyResponse.GetResponseStream()
+                        if ($null -ne $stream) {
+                            $encoding = [Text.Encoding]::UTF8
+                            if ($legacyResponse.CharacterSet) {
+                                try { $encoding = [Text.Encoding]::GetEncoding($legacyResponse.CharacterSet) }
+                                catch { $Error.Remove($_) }
+                            }
+                            $reader = [IO.StreamReader]::new($stream, $encoding)
+                            try { $content = $reader.ReadToEnd() }
+                            finally { $reader.Dispose() }
+                        }
+                    } catch [System.ObjectDisposedException] {
+                        $Error.Remove($_)
+                    }
+                    if (-not $content) { $content = [string]$record.ErrorDetails.Message }
                     return [pscustomobject]@{
                         StatusCode   = $status
                         Headers      = $headers
                         Content      = $content
-                        BaseResponse = [pscustomobject]@{ ResponseUri = $legacyResponse.ResponseUri }
+                        BaseResponse = [pscustomobject]@{ ResponseUri = $responseUri }
                     }
                 } catch {
                     $Error.Remove($_)

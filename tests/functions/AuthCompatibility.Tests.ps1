@@ -80,6 +80,27 @@ public sealed class XdrLegacyAuthResponseFixture : WebResponse
         }
     }
 
+    Describe 'TAP redirect handling' {
+        It 'follows a redirect returned by the shared transport before the completion callback' {
+            Mock Invoke-WebRequest { @{ Content = '{"urlPost":"/common/login"}' } }
+            Mock Invoke-XdrRedirectCapturingWebRequest {
+                if ($Method -eq 'Post') {
+                    return @{ StatusCode = 302; Headers = @{ Location = '/common/resume' } }
+                }
+                return @{ StatusCode = 302; Headers = @{ Location = 'https://mysignins.microsoft.com/#code=fixture' } }
+            }
+            Mock Get-XdrBestEstsCookieValue { [string]::Empty }
+            {
+                Invoke-XdrTemporaryAccessPassAuthentication -Username 'fixture@example.invalid' -TenantId 'organizations' `
+                    -TemporaryAccessPass ([System.Security.SecureString]::new())
+            } | Should -Throw '*No ESTSAUTH cookie found*'
+            Should -Invoke Invoke-XdrRedirectCapturingWebRequest -Times 1 -Exactly -ParameterFilter {
+                $Method -eq 'GET' -and $Uri -eq 'https://login.microsoftonline.com/common/resume' -and -not $Body
+            }
+            Should -Invoke Invoke-XdrRedirectCapturingWebRequest -Times 2 -Exactly
+        }
+    }
+
     Describe 'TOTP interoperability' {
         BeforeAll {
             # Encode Appendix B's public SHA-1 key from its ASCII digit sequence.

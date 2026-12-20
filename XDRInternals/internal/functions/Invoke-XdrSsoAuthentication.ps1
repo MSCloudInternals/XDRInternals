@@ -52,7 +52,7 @@ function Initialize-XdrSsoProfile {
         $null = New-Item -ItemType Directory -Path $ProfilePath -Force
     }
 
-    if ((-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop')) {
+    if (-not $IsWindows -and $PSVersionTable.PSEdition -ne 'Desktop') {
         return
     }
 

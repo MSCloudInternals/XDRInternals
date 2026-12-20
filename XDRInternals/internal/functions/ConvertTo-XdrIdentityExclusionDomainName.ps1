@@ -14,7 +14,7 @@
         ConvertTo-XdrIdentityExclusionDomainName -DomainName 'example.com'
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([object[]])]
     param (
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]

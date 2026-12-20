@@ -48,6 +48,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 
 | Cmdlet | Description |
 | --- | --- |
+| Add-XdrConfigurationAttackDisruptionUserExclusion               | Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption. |
 | Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IPv4 host exclusions. |
 | Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IPv4 host exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
@@ -182,6 +183,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrEndpointDeviceRbacGroup                                  | Creates a device group in Defender for Endpoint used for RBAC and policies. |
 | New-XdrIdentityConfigurationRemediationActionAccount            | Registers a new remediation action account for Microsoft Defender for Identity. |
 | Remove-XdrAdvancedHuntingFunction                               | Removes an Advanced Hunting function from Microsoft Defender XDR. |
+| Remove-XdrConfigurationAttackDisruptionUserExclusion            | Removes a specific Microsoft Defender XDR automatic attack disruption user exclusion. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |

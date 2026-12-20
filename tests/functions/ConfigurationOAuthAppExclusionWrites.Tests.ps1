@@ -49,6 +49,17 @@
         }
     }
 
+    It 'verifies a persisted identifier containing only the native ID pair' {
+        $rule.Identifiers = @([ordered]@{ AppId = $appId; ObjectId = $objectId })
+        $replies.Enqueue(@())
+        $replies.Enqueue(@($rule))
+
+        $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -AppTenantId $appTenant -Confirm:$false
+
+        $created['Id'] | Should -BeExactly $id
+        $created['Identifiers'][0].get_Count() | Should -Be 2
+    }
+
     It 'omits the publisher tenant when the preview supplied none' {
         $app.Remove('TenantId')
         $rule.Notes = ''

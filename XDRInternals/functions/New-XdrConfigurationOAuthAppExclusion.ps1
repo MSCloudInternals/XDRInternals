@@ -5,7 +5,8 @@
 
     .DESCRIPTION
         Excludes one app by its application ID and service principal object ID.
-        Verifies a newly persisted exclusion in the active Defender tenant.
+        Verifies the persisted rule and both identifiers in the active Defender
+        tenant. Defender can omit request-only app metadata from the returned rule.
 
     .PARAMETER AppId
         The Microsoft Entra application (client) ID.

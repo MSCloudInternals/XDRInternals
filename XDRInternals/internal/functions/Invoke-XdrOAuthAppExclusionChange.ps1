@@ -196,11 +196,7 @@
             $candidate = Read-OAuthIdentifierFields -Identifier $row['Identifiers'][0]
             if ($candidate['AppId'] -is [string] -and $candidate['ObjectId'] -is [string] -and
                 [string]::Equals($candidate['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -and
-                [string]::Equals($candidate['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase) -and
-                $candidate['DisplayName'] -is [string] -and [string]::Equals($candidate['DisplayName'], $app.DisplayName, [StringComparison]::Ordinal) -and
-                $candidate['ProviderSource'] -is [string] -and [string]::Equals($candidate['ProviderSource'], 'Microsoft', [StringComparison]::Ordinal) -and
-                (-not $app.ContainsKey('TenantId') -or ($candidate['TenantId'] -is [string] -and
-                        [string]::Equals($candidate['TenantId'], $app.TenantId, [StringComparison]::OrdinalIgnoreCase)))) {
+                [string]::Equals($candidate['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase)) {
                 $after[$key].Native
             }
         }

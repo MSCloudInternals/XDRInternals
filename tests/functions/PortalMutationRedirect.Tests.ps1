@@ -121,6 +121,7 @@ Describe 'Confirmed Defender portal mutation transport' {
             @{ status=302; verb='Post'; originalLimit=-1; originalRetries=0 }
             @{ status=307; verb='Patch'; originalLimit=2; originalRetries=0 }
             @{ status=200; verb='Post'; originalLimit=-1; originalRetries=0 }
+            @{ status=200; verb='Get'; originalLimit=2; originalRetries=1 }
             @{ status=409; verb='Post'; originalLimit=2; originalRetries=1 }
             @{ status=307; verb='Delete'; originalLimit=2; originalRetries=1 }
             @{ status=503; verb='Delete'; originalLimit=2; originalRetries=1 }
@@ -149,14 +150,16 @@ Describe 'Confirmed Defender portal mutation transport' {
                             $length = 0
                             $cookie = $null
                             $marker = $null
+                            $requestOnly = $null
                             while ($line = $reader.ReadLine()) {
                                 if ($line -match '^Content-Length:\s*(\d+)$') { $length = [int]$Matches[1] }
                                 if ($line -match '^Cookie:\s*(.+)$') { $cookie = $Matches[1] }
                                 if ($line -match '^X-Qualification:\s*(.+)$') { $marker = $Matches[1] }
+                                if ($line -match '^X-Request-Only:\s*(.+)$') { $requestOnly = $Matches[1] }
                             }
                             $buffer = [char[]]::new($length)
                             if ($length -gt 0) { $null = $reader.ReadBlock($buffer, 0, $length) }
-                            $requests.Add([pscustomobject]@{ Method=$method; Path=$path; Body=(-join $buffer); Cookie=$cookie; Marker=$marker })
+                            $requests.Add([pscustomobject]@{ Method=$method; Path=$path; Body=(-join $buffer); Cookie=$cookie; Marker=$marker; RequestOnly=$requestOnly })
 
                             $code = 200
                             $location = ''
@@ -192,19 +195,25 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $session.MaximumRetryCount = $originalRetries
                 $session.RetryIntervalInSeconds = 1
                 $session.Cookies.Add([Net.Cookie]::new('qualification', 'synthetic-cookie', '/', '127.0.0.1'))
-                $headers = @{ 'X-Qualification' = 'synthetic-header' }
+                $session.Headers['X-Qualification'] = 'session-header'
+                $originalHeaders = $session.Headers
+                $headers = @{ 'X-Qualification' = 'synthetic-header'; 'X-Request-Only' = 'request-header' }
                 $response = $null
                 $failure = $null
                 try {
                     $bodyArguments = @{}
-                    if ($verb -ne 'Delete') { $bodyArguments.Body = '{"fixture":true}' }
-                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
+                    if ($verb -in 'Post', 'Patch') { $bodyArguments.Body = '{"fixture":true}' }
+                    $transport = if ($verb -eq 'Get') { 'Invoke-XdrPortalRequest' } else { 'Invoke-XdrPortalWriteRequest' }
+                    $response = & $transport -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
                 }
                 catch { $failure = $_ }
 
                 $session.MaximumRedirection | Should -Be $originalLimit
                 $session.MaximumRetryCount | Should -Be $originalRetries
-                $read = Invoke-RestMethod -Uri "$origin/read" -WebSession $session -Headers $headers -ErrorAction Stop
+                [object]::ReferenceEquals($session.Headers, $originalHeaders) | Should -BeTrue
+                $session.Headers['X-Qualification'] | Should -BeExactly 'session-header'
+                $session.Headers.ContainsKey('X-Request-Only') | Should -BeFalse
+                $read = Invoke-RestMethod -Uri "$origin/read" -WebSession $session -ErrorAction Stop
                 $finished.Set()
                 $requests = @($server.EndInvoke($pending))
 
@@ -234,9 +243,14 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $requests.Path -join ',' | Should -Be "/write,$readPaths"
                 $requests.Method -join ',' | Should -Be "$($verb.ToUpperInvariant()),$readMethods"
                 $requests[0].Body | Should -Be ([string]$bodyArguments.Body)
+                $requests[0].Marker | Should -BeExactly 'synthetic-header'
+                $requests[0].RequestOnly | Should -BeExactly 'request-header'
+                foreach ($request in ($requests | Select-Object -Skip 1)) {
+                    $request.Marker | Should -BeExactly 'session-header'
+                    $request.RequestOnly | Should -BeNullOrEmpty
+                }
                 foreach ($request in $requests) {
                     $request.Cookie | Should -Be 'qualification=synthetic-cookie'
-                    $request.Marker | Should -Be 'synthetic-header'
                 }
             }
             finally {
@@ -255,6 +269,7 @@ Describe 'Unconfirmed Defender portal writes' {
         @{ Failure = 'disconnect'; Reason = 'interrupted' }
         @{ Failure = 'reset'; Reason = 'interrupted' }
         @{ Failure = 'truncated response'; Reason = 'interrupted' }
+        @{ Failure = 'mid-body reset'; Reason = 'interrupted' }
     ) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $finished = [Threading.ManualResetEventSlim]::new($false)
@@ -284,9 +299,15 @@ Describe 'Unconfirmed Defender portal writes' {
                         switch ($Failure) {
                             'timeout' { $null = $Finished.Wait(5000) }
                             'reset' { $client.Client.LingerState = [Net.Sockets.LingerOption]::new($true, 0) }
-                            'truncated response' {
+                            { $_ -in 'truncated response', 'mid-body reset' } {
                                 $bytes = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 100`r`nConnection: close`r`n`r`n{")
                                 $stream.Write($bytes)
+                                if ($Failure -eq 'mid-body reset') {
+                                    # Let the client begin reading the declared response body before resetting.
+                                    Start-Sleep -Milliseconds 100
+                                    $client.Client.LingerState = [Net.Sockets.LingerOption]::new($true, 0)
+                                    $client.Client.Close(0)
+                                }
                             }
                         }
                     } finally {
@@ -295,7 +316,7 @@ Describe 'Unconfirmed Defender portal writes' {
                 }
             }
 
-            InModuleScope XDRInternals -Parameters @{ Origin = $uri; Reason = $Reason } {
+            InModuleScope XDRInternals -Parameters @{ Origin = $uri; Reason = $Reason; FailureKind = $Failure } {
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
                 $session.MaximumRetryCount = 3
                 $session.MaximumRedirection = 4
@@ -305,6 +326,10 @@ Describe 'Unconfirmed Defender portal writes' {
                 $failure.CategoryInfo.Category | Should -Be 'InvalidResult'
                 $failure.Exception.Message | Should -BeLike "*$Reason*Verify the current state in the original tenant before retrying."
                 $failure.Exception.InnerException | Should -Not -BeNullOrEmpty
+                if ($FailureKind -eq 'mid-body reset') {
+                    $failure.Exception.InnerException | Should -BeOfType ([System.IO.IOException])
+                    $failure.Exception.InnerException.InnerException | Should -BeOfType ([Net.Sockets.SocketException])
+                }
                 $session.MaximumRetryCount | Should -Be 3
                 $session.MaximumRedirection | Should -Be 4
             }
@@ -333,6 +358,16 @@ Describe 'Defender portal write error identity' {
             Exception = [Net.Http.HttpRequestException]::new(
                 [Net.Http.HttpRequestError]::ConnectionError, 'Connection refused', $null, $null
             )
+            Unconfirmed = $false
+        }
+        @{
+            Label = 'a redirect with a direct StatusCode'
+            Exception = [Net.Http.HttpRequestException]::new('Redirect', $null, [Net.HttpStatusCode]::TemporaryRedirect)
+            Unconfirmed = $true
+        }
+        @{
+            Label = 'an HTTP error with a direct StatusCode'
+            Exception = [Net.Http.HttpRequestException]::new('Conflict', $null, [Net.HttpStatusCode]::Conflict)
             Unconfirmed = $false
         }
     ) {

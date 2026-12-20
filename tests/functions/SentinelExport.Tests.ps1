@@ -792,9 +792,7 @@ Describe 'Sentinel HTTP transport isolation' {
                 $requestDone.Set()
                 $failure.Exception.Message | Should -Match 'was not confirmed'
                 $failure.Exception.Message | Should -Not -Match 'SharedKey|synthetic-invalid-response'
-                if ($Encoding -eq 'plain') {
-                    $failure.Exception.Message | Should -Match "HTTP $Status"
-                }
+                $failure.Exception.Message | Should -Match "The original POST returned HTTP $Status\."
                 @($server.EndInvoke($pending))[0] | Should -Be 1
             }
             finally {

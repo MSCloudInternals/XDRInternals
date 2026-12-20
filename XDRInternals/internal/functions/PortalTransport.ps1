@@ -6,7 +6,7 @@
     .DESCRIPTION
         Returns the parsed response by default. Use RawResponse to inspect the HTTP
         status, headers, and content. SkipHttpErrorCheck requires RawResponse.
-        Restores the caller's session limits and raw request header dictionary.
+        Restores the caller's session limits and header dictionary.
     #>
     [CmdletBinding()]
     param (
@@ -66,11 +66,10 @@
         if ($null -ne $WebSession) {
             # Zero in the splat alone does not override session retry settings.
             $WebSession.MaximumRetryCount = 0
-            if ($RawResponse) {
-                $WebSession.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
-                    $originalHeaders, $originalHeaders.get_Comparer()
-                )
-            }
+            # Both web cmdlets merge per-request headers into the supplied session.
+            $WebSession.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
+                $originalHeaders, $originalHeaders.get_Comparer()
+            )
         }
         if ($RawResponse) {
             if ($SkipHttpErrorCheck) {
@@ -86,7 +85,7 @@
         if ($null -ne $WebSession) {
             $WebSession.MaximumRedirection = $previousRedirectLimit
             $WebSession.MaximumRetryCount = $previousRetryLimit
-            if ($RawResponse) { $WebSession.Headers = $originalHeaders }
+            $WebSession.Headers = $originalHeaders
         }
     }
 }
@@ -143,7 +142,9 @@ function Invoke-XdrPortalWriteRequest {
         Invoke-XdrPortalRequest @PSBoundParameters
     } catch {
         $exception = $_.Exception
-        $status = [int]$exception.Response.StatusCode
+        $status = $exception.Response.StatusCode
+        if ($null -eq $status) { $status = $exception.StatusCode }
+        $status = [int]$status
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
@@ -151,7 +152,8 @@ function Invoke-XdrPortalWriteRequest {
         } elseif ($exception -is [TimeoutException] -or
             ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
             $reason = 'The Defender request timed out.'
-        } elseif ($exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+        } elseif ($exception -is [System.IO.IOException] -or
+            $exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
             ([string]$exception.HttpRequestError -in '', 'Unknown' -and
                 $exception -is [System.Net.Http.HttpRequestException] -and $exception.InnerException -is [System.IO.IOException])) {
             $reason = 'The Defender response was interrupted or could not be read.'

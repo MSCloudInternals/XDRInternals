@@ -11,12 +11,6 @@
 	.PARAMETER SkipTest
 		Disables this test.
 	
-	.PARAMETER CommandPath
-		List of paths under which the script files are stored.
-		This test assumes that all functions have their own file that is named after themselves.
-		These paths are used to search for commands that should exist and be tested.
-		Will search recursively and accepts wildcards, make sure only functions are found
-
 	.PARAMETER ModuleName
 		Name of the module to be tested.
 		The module must already be imported
@@ -35,9 +29,6 @@ param (
 	[switch]
 	$SkipTest,
 	
-	[string[]]
-	$CommandPath = @("$global:testroot\..\XDRInternals\functions", "$global:testroot\..\XDRInternals\internal\functions"),
-	
 	[string]
 	$ModuleName = "XDRInternals",
 	
@@ -47,15 +38,12 @@ param (
 if ($SkipTest) { return }
 . $ExceptionsFile
 
-$CommandPath = @(
-	"$global:testroot\..\XDRInternals\functions"
-	"$global:testroot\..\XDRInternals\internal\functions"
-)
-
-$includedNames = foreach ($path in $CommandPath) { (Get-ChildItem $path -Recurse -File | Where-Object Name -Like "*.ps1").BaseName }
-$commandTypes = @('Cmdlet', 'Function')
-if ($PSVersionTable.PSEdition -eq 'Desktop' ) { $commandTypes += 'Workflow' }
-$commands = Get-Command -Module (Get-Module $ModuleName) -CommandType $commandTypes | Where-Object Name -In $includedNames
+# The test runner also imports the script module to expose private functions for mocking.
+# Use the manifest to select every public cmdlet, regardless of the source file layout.
+$module = Get-Module -Name $ModuleName
+$manifestPath = Join-Path $module.ModuleBase "$ModuleName.psd1"
+$publicNames = (Import-PowerShellDataFile -LiteralPath $manifestPath).FunctionsToExport
+$commands = Get-Command -Module $ModuleName -Name $publicNames -CommandType Function -ErrorAction Stop
 
 ## When testing help, remember that help is cached at the beginning of each session.
 ## To test, restart session.

@@ -81,8 +81,7 @@ function Get-TestWidget {
 
         $fixtureCatalogPath = Join-Path $fixtureRoot 'XDRInternals/internal/functions'
         $null = New-Item -Path $fixtureCatalogPath -ItemType Directory -Force
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'XDRInternals/internal/functions/Get-XdrReportCatalog.ps1') -Destination $fixtureCatalogPath
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'XDRInternals/internal/functions/Get-XdrReportQueryOverrideKey.ps1') -Destination $fixtureCatalogPath
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'XDRInternals/internal/functions/Reports.ps1') -Destination $fixtureCatalogPath
         Copy-Item -LiteralPath (Join-Path $repoRoot 'XDRInternals/functions/Get-XdrReport.ps1') -Destination $fixtureFunctionsPath
         & (Join-Path $fixtureBuildPath 'Sync-CmdletDocumentation.ps1')
         $reportMappings = @(Get-Content -Path $fixtureJsonPath -Raw | ConvertFrom-Json | Where-Object Cmdlet -eq 'Get-XdrReport')

@@ -56,13 +56,7 @@
             if ($map.ContainsKey($key)) {
                 throw 'The current identity exclusions contain duplicate effective networks.'
             }
-            [string[]]$fieldNames = @($item.PSObject.Properties.Name)
-            [Array]::Sort($fieldNames, [StringComparer]::Ordinal)
-            $stableFields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-            foreach ($field in $fieldNames) {
-                $stableFields.Add($field, $item.PSObject.Properties[$field].Value)
-            }
-            $fingerprint = ConvertTo-Json -InputObject $stableFields -Depth 32 -Compress -WarningAction Stop
+            $fingerprint = ConvertTo-XdrIdentityExclusionFingerprint -InputObject $item
             $map.Add($key, [pscustomobject]@{ Network = $network; Fingerprint = $fingerprint })
         }
         return ,$map

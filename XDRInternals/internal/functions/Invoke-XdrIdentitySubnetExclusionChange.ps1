@@ -80,6 +80,7 @@
     $beforeMap = Get-SubnetItemMap $before
     $targetKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $orderedKeys = [System.Collections.Generic.List[string]]::new()
+    $requestedNetworks = [System.Collections.Generic.List[object]]::new()
     $identifiers = [System.Collections.Generic.List[string]]::new()
     foreach ($address in $Targets) {
         $network = ConvertTo-XdrIdentityExclusionNetwork -Value $address
@@ -89,6 +90,7 @@
         }
         $orderedKeys.Add($key)
         if ($Action -eq 'Add') {
+            $requestedNetworks.Add($network)
             foreach ($other in $beforeMap.Values) {
                 if ($other.Network.Width -eq $network.Width -and $other.Network.Start -le $network.Start -and $other.Network.End -ge $network.End) {
                     throw 'An existing exclusion already contains a requested IP host or network.'
@@ -101,6 +103,14 @@
             }
             $identifiers.Add($beforeMap[$key].WireId)
         }
+    }
+
+    $previous = $null
+    foreach ($network in ($requestedNetworks | Sort-Object -Property Width, Start, Prefix)) {
+        if ($null -ne $previous -and $previous.Width -eq $network.Width -and $previous.End -ge $network.Start) {
+            throw 'A requested IP exclusion already covers another entry in this command.'
+        }
+        $previous = $network
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/aatp/api/workspace/configuration/exclusion/{0}' -f [uri]::EscapeDataString($Scope)

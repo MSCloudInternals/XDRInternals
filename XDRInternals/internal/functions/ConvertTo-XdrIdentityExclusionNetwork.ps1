@@ -44,7 +44,10 @@
         $number = [long]$bytes[0] * 16777216 + [long]$bytes[1] * 65536 + [long]$bytes[2] * 256 + $bytes[3]
         $size = [long][math]::Pow(2, 32 - $prefix)
     } else {
-        $number = [bigint]::new($bytes, $true, $true)
+        [Array]::Reverse($bytes)
+        $unsignedBytes = [byte[]]::new($bytes.Length + 1)
+        [Array]::Copy($bytes, $unsignedBytes, $bytes.Length)
+        $number = [bigint]::new($unsignedBytes)
         $size = [bigint]::Pow(2, 128 - $prefix)
     }
     $start = $number - ($number % $size)

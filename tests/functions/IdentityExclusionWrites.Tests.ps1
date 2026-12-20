@@ -171,6 +171,16 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         $state.Global.Id | Should -Be @('192.0.2.1')
     }
 
+    It 'rejects overlapping targets across the entire add command in <Case>' -ForEach @(
+        @{ Case = 'network first'; Addresses = @('2001:db8::/64', '192.0.2.8', '2001:db8::8') }
+        @{ Case = 'network last'; Addresses = @('2001:db8::8', '192.0.2.8', '2001:db8::/64') }
+        @{ Case = 'IPv4 ranges'; Addresses = @('192.0.2.128/27', '192.0.2.136/29') }
+    ) {
+        { Add-XdrIdentityDetectionExclusion -DetectionName FirstSecurityAlert -ExclusionType Subnet -IpAddress $Addresses -Confirm:$false } |
+            Should -Throw '*already covers another entry*'
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter { $Method -ne 'Get' }
+    }
+
     It 'rejects an IPv6 target already covered by an existing IPv6 exclusion' {
         $state = $global:__xdrIdentityExclusionWriteTest
         $state.Global += [pscustomobject]@{ Id = '2001:db8::/64'; SystemDisplayName = $null; ExclusionType = 'Subnet' }

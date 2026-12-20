@@ -36,7 +36,7 @@ Every operation advertises strict input and output schemas. Read `structuredCont
 
 ## Local setup
 
-Use a trusted checkout pinned to the reviewed commit, including the sibling XDRInternals module. This private package is built in place. Use PowerShell 7.6.x and Node 22.24.x or 24.24.x. The Windows and macOS live runs used Node 24.24.0.
+Use a trusted checkout pinned to the reviewed commit, including the sibling XDRInternals module. This private package is built in place. Use PowerShell 7.6.x and Node 24.24.0 or later in the 24.x line, or Node 26.x. The Windows and macOS live runs used Node 24.24.0.
 
 | Platform | Live-verified sign-in modes |
 |---|---|

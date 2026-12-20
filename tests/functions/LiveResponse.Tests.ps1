@@ -14,6 +14,38 @@
     }
 
     Describe 'Invoke-XdrRateLimitedBatch' {
+        It 'loads module functions and their requested dependencies in background runspaces' {
+            InModuleScope XDRInternals {
+                function Get-TestBatchState {
+                    param($Status)
+                    Get-XdrLiveResponseCommandState -Response @{ status = $Status }
+                }
+
+                $callerRunspace = [runspace]::DefaultRunspace.InstanceId
+                $results = Invoke-XdrRateLimitedBatch -Items @(1, 2) -OperationName 'Load helpers' -FunctionNames @(
+                    'Get-TestBatchState', 'Get-XdrLiveResponseCommandState'
+                ) -ItemScript {
+                    param($Item)
+                    [pscustomobject]@{
+                        State    = Get-TestBatchState -Status $Item
+                        Runspace = [runspace]::DefaultRunspace.InstanceId
+                    }
+                }
+
+                $results.Success | Should -Be @($true, $true)
+                $results.Result.State | Should -Be @('Completed', 'Failed')
+                $results.Result.Runspace | Should -Not -Contain $callerRunspace
+            }
+        }
+
+        It 'fails clearly when a requested worker function does not exist' {
+            InModuleScope XDRInternals {
+                {
+                    Invoke-XdrRateLimitedBatch -Items @(1) -OperationName 'Missing helper' -ItemScript {} -FunctionNames 'Get-MissingBatchHelper'
+                } | Should -Throw "*Batch worker function 'Get-MissingBatchHelper' was not found in the module scope.*"
+            }
+        }
+
         It 'does not warn when all items fit in a single batch' {
             InModuleScope XDRInternals {
                 $warnings = @()
@@ -1495,6 +1527,102 @@ Describe 'Live Response polling transport' {
                 $stop.Dispose()
                 $ready.Dispose()
             }
+        }
+    }
+}
+
+Describe 'Live Response background workers over localhost HTTP' {
+    BeforeAll {
+        Import-Module "$global:testroot\..\XDRInternals\XDRInternals.psd1" -Force
+    }
+
+    It 'opens <Count> session(s) and executes multi-session commands in real workers' -ForEach @(
+        @{ Count = 1 }
+        @{ Count = 2 }
+    ) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $server = [powershell]::Create()
+        $operation = $null
+        try {
+            $listener.Start()
+            $baseUrl = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
+            $serve = {
+                param($Listener, $RequestCount)
+
+                for ($i = 0; $i -lt $RequestCount; $i++) {
+                    $client = $Listener.AcceptTcpClient()
+                    try {
+                        $stream = $client.GetStream()
+                        $stream.ReadTimeout = 5000
+                        $reader = [IO.StreamReader]::new($stream)
+                        $request = $reader.ReadLine()
+                        $headers = @{}
+                        while ($line = $reader.ReadLine()) {
+                            $name, $value = $line -split ':', 2
+                            $headers[$name] = $value.Trim()
+                        }
+                        if ($headers['Content-Length']) {
+                            $bodyBuffer = [char[]]::new([int]$headers['Content-Length'])
+                            [void]$reader.ReadBlock($bodyBuffer, 0, $bodyBuffer.Length)
+                        }
+                        $body = switch -Regex ($request) {
+                            '^POST .*/create_session\?' { '{"session_id":"CLR-' + $i + '"}' }
+                            '^GET .*/sessions/CLR-\d+\?' { '{"session_status":1}' }
+                            '^GET .*/sessions/CLR-\d+/commands/' { '{"command_id":"connect","status":1}' }
+                            '^GET .*/get_command_definitions\?' { '{"command_definition_id":"dir"}' }
+                            '^POST .*/create_command\?' { '{"command_id":"dir-' + $i + '"}' }
+                            '^GET .*/commands/(dir-\d+)\?' { '{"command_id":"' + $Matches[1] + '","status":1}' }
+                            default { throw "Unexpected localhost request: $request" }
+                        }
+                        $response = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+                        $bytes = [Text.Encoding]::ASCII.GetBytes($response)
+                        $stream.Write($bytes, 0, $bytes.Length)
+                        [pscustomobject]@{ Request = $request; UserAgent = $headers['User-Agent'] }
+                    } finally {
+                        $client.Dispose()
+                    }
+                }
+            }
+            $expectedRequests = if ($Count -eq 1) { 4 } else { 12 }
+            $operation = $server.AddScript($serve).AddArgument($listener).AddArgument($expectedRequests).BeginInvoke()
+
+            Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+            Mock Get-XdrRequestContextSnapshot {
+                @{ BaseUrl = $baseUrl; CookieData = @(); HeadersData = @{}; UserAgent = 'XDRInternals-Loopback' }
+            } -ModuleName XDRInternals
+            $devices = 1..$Count | ForEach-Object {
+                [pscustomobject]@{
+                    DeviceId   = ('{0:x40}' -f $_)
+                    DeviceName = "device$_"
+                    LastSeen   = '2026-03-25T12:34:56Z'
+                    OsPlatform = 'Windows10'
+                }
+            }
+            $sessions = @($devices | Connect-XdrEndpointDeviceLiveResponse -NonInteractive -NoStatusTable -Confirm:$false -ErrorAction Stop)
+            $sessions.Count | Should -Be $Count
+            $sessions.DeviceName | Should -Be $devices.DeviceName
+            $sessions | ForEach-Object {
+                $_.PSObject.TypeNames[0] | Should -Be 'XdrEndpointDeviceLiveResponseSession'
+                $_.AvailableCommands | Should -Be 'dir'
+            }
+
+            if ($Count -gt 1) {
+                $results = @($sessions | Invoke-XdrEndpointDeviceLiveResponseCommand -Command dir -RawCommandResult -ErrorAction Stop)
+                $results.Count | Should -Be $Count
+                $results | ForEach-Object {
+                    $_.PSObject.TypeNames[0] | Should -Be 'XdrEndpointDeviceLiveResponseCommand'
+                    $_.command_id | Should -Match '^dir-\d+$'
+                }
+            }
+
+            $operation.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+            $trace = $server.EndInvoke($operation)
+            $trace.Count | Should -Be $expectedRequests
+            $trace.UserAgent | Select-Object -Unique | Should -Be 'XDRInternals-Loopback'
+        } finally {
+            $listener.Stop()
+            if ($operation -and -not $operation.IsCompleted) { $server.Stop() }
+            $server.Dispose()
         }
     }
 }

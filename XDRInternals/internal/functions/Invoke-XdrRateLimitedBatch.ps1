@@ -20,6 +20,9 @@
     .PARAMETER SharedParameters
         Shared values passed to every item invocation.
 
+    .PARAMETER FunctionNames
+        Module-scope functions to register in the worker runspaces. Include any helper dependencies.
+
     .PARAMETER BatchSize
         The number of items to launch per batch. Defaults to 10.
 
@@ -73,7 +76,12 @@
         [scriptblock]$BatchStartedScript,
 
         [Parameter()]
-        [scriptblock]$ItemCompletedScript
+        [scriptblock]$ItemCompletedScript,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('\S')]
+        [string[]]$FunctionNames
     )
 
     $allItems = @($Items)
@@ -117,7 +125,15 @@ try {
 }
 '@
 
-    $runspacePool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $allItems.Count))
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($name in $FunctionNames) {
+        $cmd = Get-Command -Name ([WildcardPattern]::Escape($name)) -CommandType Function -ErrorAction Ignore
+        if (-not $cmd -or $cmd.ScriptBlock.Module -ne $ExecutionContext.SessionState.Module) {
+            throw "Batch worker function '$name' was not found in the module scope."
+        }
+        $iss.Commands.Add([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name, $cmd.Definition))
+    }
+    $runspacePool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $allItems.Count), $iss, $Host)
     $runspacePool.Open()
 
     $jobs = [System.Collections.Generic.List[object]]::new()

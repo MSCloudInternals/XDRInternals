@@ -165,12 +165,6 @@
 
     begin {
         Update-XdrConnectionSettings
-        # Batch workers run in isolated runspaces without the module's private functions.
-        $workerFunctions = @{
-            CommandState = ${function:Get-XdrLiveResponseCommandState}.ToString()
-            PollRequest  = ${function:Invoke-XdrLiveResponsePollRequest}.ToString()
-            WriteRequest = ${function:Invoke-XdrPortalWriteRequest}.ToString()
-        }
 
         function Write-XdrLiveResponsePollingError {
             param($Result)
@@ -634,6 +628,7 @@
             $pollIntervalSeconds = [int]$Item.PollIntervalSeconds
             $backgroundMode = [bool]$Item.BackgroundMode
 
+            $baseUrl = if ($SharedParameters.BaseUrl) { $SharedParameters.BaseUrl } else { 'https://security.microsoft.com' }
             $headers = $SharedParameters.HeadersData
             $webSession = $SharedParameters.WebSession
             if (-not $webSession) {
@@ -934,9 +929,8 @@
                 background_mode       = $backgroundMode
             } | ConvertTo-Json -Depth 10
 
-            $createUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/create_command?session_id=$sessionId&useV3Api=true"
-            $writeRequest = [scriptblock]::Create($SharedParameters.WorkerFunctions.WriteRequest)
-            $createResult = & $writeRequest -Uri $createUri -Method Post -Body $body -WebSession $webSession -Headers $headers
+            $createUri = "$baseUrl/apiproxy/mtp/liveResponseApi/create_command?session_id=$sessionId&useV3Api=true"
+            $createResult = Invoke-XdrPortalWriteRequest -Uri $createUri -Method Post -Body $body -WebSession $webSession -Headers $headers
 
             $commandGuid = $createResult.command_id
             $target = [PSCustomObject]@{
@@ -953,17 +947,11 @@
             }
 
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
-            $getState = [scriptblock]::Create($SharedParameters.WorkerFunctions.CommandState)
-            $pollRequest = if (Test-Path Function:Invoke-XdrLiveResponsePollRequest) {
-                'Invoke-XdrLiveResponsePollRequest'
-            } else {
-                [scriptblock]::Create($SharedParameters.WorkerFunctions.PollRequest)
-            }
-            $pollUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/commands/${commandGuid}?session_id=$sessionId&useV2Api=false&useV3Api=true"
+            $pollUri = "$baseUrl/apiproxy/mtp/liveResponseApi/commands/${commandGuid}?session_id=$sessionId&useV2Api=false&useV3Api=true"
             do {
                 $remaining = $effectiveTimeout - $clock.Elapsed.TotalSeconds
                 try {
-                    $commandResult = & $pollRequest -Uri $pollUri -WebSession $webSession -Headers $headers -RemainingSeconds $remaining
+                    $commandResult = Invoke-XdrLiveResponsePollRequest -Uri $pollUri -WebSession $webSession -Headers $headers -RemainingSeconds $remaining
                 } catch {
                     if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout -or ($remaining -le 15 -and $_.Exception -is [TimeoutException])) { break }
                     $httpError = $_.Exception.GetBaseException() -as [Net.Http.HttpRequestException]
@@ -977,7 +965,7 @@
                 if ($null -ne $commandResult) { $target.LastResponse = $commandResult }
                 if ($clock.Elapsed.TotalSeconds -ge $effectiveTimeout) { break }
 
-                $state = & $getState $commandResult
+                $state = Get-XdrLiveResponseCommandState $commandResult
                 if ($state -eq 'Failed') {
                     return @{
                         ErrorId = 'XdrLiveResponseCommandFailed'
@@ -1027,9 +1015,8 @@
         if ($pendingRequests.Count -eq 1) {
             try {
                 $singleResult = & $invokeCommandScript -Item $pendingRequests[0] -SharedParameters @{
-                    WebSession      = $script:session
-                    HeadersData     = $script:headers
-                    WorkerFunctions = $workerFunctions
+                    WebSession   = $script:session
+                    HeadersData = $script:headers
                 }
             } catch {
                 Write-Error "Failed to execute Live Response command: $_"
@@ -1044,12 +1031,11 @@
         }
 
         $requestContext = Get-XdrRequestContextSnapshot
-        $batchResults = Invoke-XdrRateLimitedBatch -Items $pendingRequests.ToArray() -OperationName 'Invoke-XdrEndpointDeviceLiveResponseCommand' -ItemScript $invokeCommandScript -SharedParameters @{
-            BaseUrl         = $requestContext.BaseUrl
-            CookieData      = $requestContext.CookieData
-            HeadersData     = $requestContext.HeadersData
-            UserAgent       = $requestContext.UserAgent
-            WorkerFunctions = $workerFunctions
+        $batchResults = Invoke-XdrRateLimitedBatch -Items $pendingRequests.ToArray() -OperationName 'Invoke-XdrEndpointDeviceLiveResponseCommand' -ItemScript $invokeCommandScript -FunctionNames @('Get-XdrLiveResponseCommandState', 'Invoke-XdrLiveResponsePollRequest', 'Invoke-XdrPortalWriteRequest') -SharedParameters @{
+            BaseUrl     = $requestContext.BaseUrl
+            CookieData  = $requestContext.CookieData
+            HeadersData = $requestContext.HeadersData
+            UserAgent   = $requestContext.UserAgent
         }
 
         foreach ($batchResult in @($batchResults | Sort-Object @{ Expression = { if ([string]::IsNullOrWhiteSpace($_.Item.DeviceName)) { '~' } else { $_.Item.DeviceName } } }, @{ Expression = { $_.Item.SessionId } })) {

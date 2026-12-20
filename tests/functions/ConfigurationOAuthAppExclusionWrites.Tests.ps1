@@ -90,6 +90,34 @@
         $writes[0].Body.UpdatedExclusion.identifiers[0].ObjectId | Should -BeExactly $extraObject
     }
 
+    It 'rejects readback that replaced the retained app' {
+        $rule.Identifiers = @($app, $extra)
+        $replies.Enqueue(@($rule))
+        $replacement = [ordered]@{
+            AppId = '3edc12be-3ad2-4bf3-beee-76ca0041a096'
+            ObjectId = '41eaf79f-af6d-4e0c-8711-ce3c2afa22c7'
+            DisplayName = 'Unexpected app'
+            ProviderSource = 'Microsoft'
+        }
+        $modified = [ordered]@{ Id = $id; Name = $rule.Name; Notes = $rule.Notes; IsDisabled = $false; Identifiers = @($replacement) }
+        $replies.Enqueue(@($modified))
+
+        { Remove-XdrConfigurationOAuthAppExclusion -Id $id -ObjectId $objectId -Confirm:$false } |
+            Should -Throw '*did not verify the retained app identifiers*'
+        $writes.Count | Should -Be 1
+    }
+
+    It 'accepts a retained identifier whose fields were reordered and recased' {
+        $rule.Identifiers = @($app, $extra)
+        $replies.Enqueue(@($rule))
+        $recased = [ordered]@{ providerSource = 'Microsoft'; displayName = $extra.DisplayName; objectId = $extraObject; appId = $extra.AppId }
+        $modified = [ordered]@{ Id = $id; Name = $rule.Name; Notes = $rule.Notes; IsDisabled = $false; Identifiers = @($recased) }
+        $replies.Enqueue(@($modified))
+
+        Remove-XdrConfigurationOAuthAppExclusion -Id $id -ObjectId $objectId -Confirm:$false
+        $writes.Count | Should -Be 1
+    }
+
     It 'rejects an unmatched object ID before writing' {
         $replies.Enqueue(@($rule))
         { Remove-XdrConfigurationOAuthAppExclusion -Id $id -ObjectId $extraObject -Confirm:$false } |

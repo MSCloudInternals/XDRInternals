@@ -97,8 +97,6 @@
                 [string[]]$keys = @($fields.get_Keys() | ForEach-Object { $_.ToLowerInvariant() })
                 [Array]::Sort($keys, [StringComparer]::Ordinal)
                 foreach ($key in $keys) { $orderedFields.Add($key, $fields[$key]) }
-                $orderedFields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-                foreach ($key in $keys) { $orderedFields.Add($key, $identifier[$key]) }
                 $orderedFields
             }
         )

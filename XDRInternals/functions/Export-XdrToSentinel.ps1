@@ -321,21 +321,8 @@ function Send-XdrSentinelBatch {
 
         $errorId = 'XdrSentinelBatchUnconfirmed'
         $category = 'WriteError'
-        $response = Invoke-XdrIsolatedHttpRequest -Request @{
-            Uri = $uri
-            Method = 'Post'
-            Headers = $headers
-            Body = $body
-            ContentType = $contentType
-        } -Send {
-            param($Request)
-            try {
-                $status = (Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -UseBasicParsing -MaximumRedirection 0 -Verbose:$false -Debug:$false -ErrorAction Stop).StatusCode
-            } catch {
-                $status = $_.Exception.Response.StatusCode
-            }
-            if ($status) { [pscustomobject]@{ StatusCode = [int]$status } }
-        }
+        # Let PowerShell attach the response to HTTP errors before reading a potentially malformed body.
+        $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -Headers $headers -Body $body -ContentType $contentType -RawResponse
         if ($response.StatusCode -ne 200) { throw 'The original POST did not return HTTP 200.' }
     }
     catch {
@@ -346,7 +333,8 @@ function Send-XdrSentinelBatch {
             "Preparation failed before sending $($Originals.Count) input items to ${LogType}_CL."
         }
         $exception = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
-            if ($response.StatusCode) { $detail += " The original POST returned HTTP $($response.StatusCode)." }
+            $status = [int]($response.StatusCode ?? $_.Exception.StatusCode ?? $_.Exception.Response.StatusCode)
+            if ($status) { $detail += " The original POST returned HTTP $status." }
             [System.InvalidOperationException]::new($detail)
         }
         else { [System.InvalidOperationException]::new("$detail $($_.Exception.Message)", $_.Exception) }

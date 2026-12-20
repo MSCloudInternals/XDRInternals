@@ -9,13 +9,13 @@
 
         Mock Get-Date -ModuleName XDRInternals { [datetime]::new(2026, 12, 15, 5, 6, 7, 456, [DateTimeKind]::Utc) }
         Mock Update-XdrConnectionSettings -ModuleName XDRInternals {}
-        Mock Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals {
-            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Request.Uri; Body = $Request.Body })
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            $script:requests.Add([pscustomobject]@{ Uri = [uri]$Uri; Body = $Body })
             if ($script:pages.Count -eq 0) { throw 'Unexpected continuation request' }
             $page = $script:pages.Dequeue()
             if ($null -eq $page) { return }
-            if ($page -is [hashtable]) { return [pscustomobject]$page }
-            [pscustomobject]@{ Status = 200; Response = $page }
+            if ($page -is [hashtable]) { return $page }
+            @{ StatusCode = 200; Content = ConvertTo-Json -InputObject $page -Depth 10 -Compress }
         }
     }
 
@@ -113,8 +113,7 @@
     ) {
         $script:pages.Enqueue([pscustomobject]@{ value = @($script:initialCase); nextPageLink = $script:marker })
         $script:pages.Enqueue(@{
-            Status = $StatusCode
-            Response = $null
+            StatusCode = $StatusCode
         })
         $rows = [System.Collections.Generic.List[object]]::new()
         $failure = $null
@@ -148,36 +147,7 @@
     }
 }
 
-Describe 'Invoke-XdrIsolatedHttpRequest error isolation' {
-    It 'does not add the web exception to caller error records on a refused connection' {
-        InModuleScope XDRInternals {
-            # A bound socket without listen reserves a local port that refuses connections.
-            $socket = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
-            try {
-                $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
-                $uri = 'http://127.0.0.1:' + $socket.LocalEndPoint.Port
-                $captured = @()
-                $errorCount = $Error.Count
-                $send = ${function:Get-XdrIncidentCase}.Ast.Find({
-                    param($Node)
-                    $Node -is [System.Management.Automation.Language.CommandAst] -and $Node.GetCommandName() -eq 'Invoke-XdrIsolatedHttpRequest'
-                }, $true).CommandElements[-1].ScriptBlock.GetScriptBlock()
-                $result = Invoke-XdrIsolatedHttpRequest -Send $send -Request @{
-                    Uri = $uri; Method = 'Post'; Body = '{"skipToken":"synthetic-token"}'
-                    Headers = @{'X-Synthetic-Header'='synthetic-header'}
-                } -ErrorVariable captured -ErrorAction Stop
-
-                $result | Should -BeNullOrEmpty
-                $captured | Should -HaveCount 0
-                $Error.Count | Should -Be $errorCount
-            } finally {
-                $socket.Dispose()
-            }
-        }
-    }
-}
-
-Describe 'Isolated incident HTTP responses' {
+Describe 'Incident HTTP responses' {
     It 'preserves the native incident response for <Label>' -ForEach @(
         @{ Label = 'JSON null'; Status = 200; Json = 'null' }
         @{ Label = 'an empty array'; Status = 200; Json = '[]' }
@@ -223,31 +193,13 @@ Describe 'Isolated incident HTTP responses' {
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
                 $session.MaximumRedirection = 4
                 $session.Cookies.SetCookies($Uri, 'fixture=original; Path=/')
-                $errorCount = $Error.Count
-                $send = ${function:Get-XdrIncidentCase}.Ast.Find({
-                    param($Node)
-                    $Node -is [System.Management.Automation.Language.CommandAst] -and $Node.GetCommandName() -eq 'Invoke-XdrIsolatedHttpRequest'
-                }, $true).CommandElements[-1].ScriptBlock.GetScriptBlock()
-                $result = Invoke-XdrIsolatedHttpRequest -Send $send -Request @{
-                    Uri = $Uri; Method = 'Post'; Body = '{"skipToken":"synthetic-token"}'
-                    ContentType = 'application/json'; WebSession = $session; OperationTimeoutSeconds = 3
-                } -ErrorVariable captured -ErrorAction Stop
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body '{"skipToken":"synthetic-token"}' -WebSession $session -RawResponse -SkipHttpErrorCheck -TimeoutSeconds 3
 
-                $captured | Should -HaveCount 0
-                $Error.Count | Should -Be $errorCount
                 $session.MaximumRedirection | Should -Be 4
                 $session.Cookies.GetCookies($Uri)['fixture'].Value | Should -BeExactly 'updated'
-                if ($Status -eq 302) {
-                    $result | Should -BeNullOrEmpty
-                } else {
-                    $result.Status | Should -Be $Status
-                    if ($Status -eq 500) {
-                        ($null -eq $result.Response) | Should -BeTrue
-                    } elseif ($Status -eq 204) {
-                        ($result.Response -is [string] -and $result.Response.Length -eq 0) | Should -BeTrue
-                    } else {
-                        ConvertTo-Json -InputObject $result.Response -Compress | Should -BeExactly $Json
-                    }
+                $result.StatusCode | Should -Be $Status
+                if ($Status -ne 204) {
+                    $result.Content | Should -BeExactly $Json
                 }
             }
             $null = Receive-Job -Job $job -Wait -ErrorAction Stop

@@ -1,0 +1,477 @@
+﻿function Invoke-XdrPortalRequest {
+    <#
+    .SYNOPSIS
+        Sends one HTTP request in the current runspace without redirects or retries.
+
+    .DESCRIPTION
+        Returns the parsed response by default. Use RawResponse to inspect the HTTP
+        status, headers, and content. SkipHttpErrorCheck requires RawResponse.
+        Restores the caller's session limits and header dictionary.
+
+    .PARAMETER Uri
+        The endpoint to request.
+
+    .PARAMETER Method
+        The HTTP method to send.
+
+    .PARAMETER Body
+        The request body passed to the native web cmdlet, such as JSON text or a byte array.
+
+    .PARAMETER ContentType
+        The request media type. Defaults to application/json when Body is supplied.
+
+    .PARAMETER WebSession
+        The web session used for cookies and session headers.
+
+    .PARAMETER Headers
+        Additional headers for this request.
+
+    .PARAMETER TimeoutSeconds
+        The connection timeout and, on PowerShell 7.4 or newer, the operation timeout.
+
+    .PARAMETER RawResponse
+        Returns the native Invoke-WebRequest response with its status, headers, and content.
+
+    .PARAMETER SkipHttpErrorCheck
+        Returns HTTP error responses for inspection. Requires RawResponse.
+
+    .EXAMPLE
+        Invoke-XdrPortalRequest -Uri $uri -Method Get -WebSession $session -Headers $headers
+
+    .EXAMPLE
+        Invoke-XdrPortalRequest -Uri $uri -Method Get -RawResponse -SkipHttpErrorCheck
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [uri]$Uri,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('Get', 'Post', 'Put', 'Patch', 'Delete')]
+        [string]$Method,
+
+        [object]$Body,
+
+        [string]$ContentType = 'application/json',
+
+        [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
+
+        [System.Collections.IDictionary]$Headers,
+
+        [ValidateRange(1, [int]::MaxValue)]
+        [int]$TimeoutSeconds,
+
+        [switch]$RawResponse,
+
+        [switch]$SkipHttpErrorCheck
+    )
+
+    if ($SkipHttpErrorCheck -and -not $RawResponse) {
+        throw 'SkipHttpErrorCheck requires RawResponse.'
+    }
+
+    $request = @{
+        Uri = $Uri
+        Method = $Method
+        MaximumRedirection = 0
+        MaximumRetryCount = 0
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    }
+    if ($null -ne $WebSession) { $request.WebSession = $WebSession }
+    if ($null -ne $Headers) { $request.Headers = $Headers }
+    if ($PSBoundParameters.ContainsKey('Body')) { $request.Body = $Body }
+    if ($request.ContainsKey('Body') -or $PSBoundParameters.ContainsKey('ContentType')) {
+        $request.ContentType = $ContentType
+    }
+    if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+        $request.TimeoutSec = $TimeoutSeconds
+        if ($PSVersionTable.PSVersion -ge [version]'7.4') {
+            $request.OperationTimeoutSeconds = $TimeoutSeconds
+        }
+    }
+
+    $previousRedirectLimit = $WebSession.MaximumRedirection
+    $previousRetryLimit = $WebSession.MaximumRetryCount
+    $originalHeaders = $WebSession.Headers
+    try {
+        if ($null -ne $WebSession) {
+            # Zero in the splat alone does not override session retry settings.
+            $WebSession.MaximumRetryCount = 0
+            # Both web cmdlets merge per-request headers into the supplied session.
+            $WebSession.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
+                $originalHeaders, $originalHeaders.get_Comparer()
+            )
+        }
+        if ($RawResponse) {
+            if ($SkipHttpErrorCheck) {
+                # PowerShell writes a nonterminating diagnostic when redirects are
+                # blocked, even when the original HTTP response is returned.
+                $request.ErrorAction = 'Ignore'
+            }
+            Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck
+        } else {
+            Invoke-RestMethod @request
+        }
+    } finally {
+        if ($null -ne $WebSession) {
+            $WebSession.MaximumRedirection = $previousRedirectLimit
+            $WebSession.MaximumRetryCount = $previousRetryLimit
+            $WebSession.Headers = $originalHeaders
+        }
+    }
+}
+
+function Invoke-XdrPortalWriteRequest {
+    <#
+    .SYNOPSIS
+        Sends a single Defender portal write request.
+
+    .DESCRIPTION
+        Reports ambiguous outcomes with guidance to check the original tenant.
+
+    .PARAMETER Uri
+        The original Defender portal endpoint.
+
+    .PARAMETER Method
+        The HTTP method for the confirmed mutation.
+
+    .PARAMETER Body
+        The request body prepared by the caller, when applicable.
+
+    .PARAMETER WebSession
+        The current authenticated portal session.
+
+    .PARAMETER Headers
+        Headers for the authenticated portal request.
+
+    .PARAMETER TimeoutSeconds
+        Optional timeout for the connection and response operation.
+
+    .EXAMPLE
+        Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [uri]$Uri,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('Post', 'Put', 'Patch', 'Delete')]
+        [string]$Method,
+
+        [string]$Body,
+
+        [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
+
+        [System.Collections.IDictionary]$Headers,
+
+        [ValidateRange(1, [int]::MaxValue)]
+        [int]$TimeoutSeconds
+    )
+
+    try {
+        Invoke-XdrPortalRequest @PSBoundParameters
+    } catch {
+        $exception = $_.Exception
+        $status = [int]($exception.StatusCode ?? $exception.Response.StatusCode)
+        if ($status -ge 300 -and $status -lt 400) {
+            $reason = "Defender returned HTTP $status."
+        } elseif ($status -ne 0) {
+            throw
+        } elseif ($exception -is [TimeoutException] -or
+            ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
+            $reason = 'The Defender request timed out.'
+        } elseif ($exception -is [System.IO.IOException] -or
+            $exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+            ([string]$exception.HttpRequestError -in '', 'Unknown' -and
+                $exception -is [System.Net.Http.HttpRequestException] -and $exception.InnerException -is [System.IO.IOException])) {
+            $reason = 'The Defender response was interrupted or could not be read.'
+        } else {
+            throw
+        }
+
+        $failure = [InvalidOperationException]::new(
+            "$reason The write outcome is unconfirmed. Verify the current state in the original tenant before retrying.",
+            $exception
+        )
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+            $failure, 'XdrPortalWriteOutcomeUnconfirmed', 'InvalidResult', $null
+        ))
+    }
+}
+
+function Read-XdrPortalSettingsObject {
+    <#
+    .SYNOPSIS
+        Reads a Defender portal settings object with strict JSON validation.
+
+    .DESCRIPTION
+        Reads the original HTTP response and validates its JSON content.
+        Emits the parsed settings object when the response has an object at its root.
+
+    .PARAMETER Uri
+        The settings endpoint.
+    .PARAMETER Connection
+        The active portal connection snapshot.
+    .PARAMETER SettingName
+        The settings name used in caller-facing errors.
+
+    .PARAMETER RejectPartialResponse
+        Rejects HTTP 200 responses that advertise continuation or a content range.
+
+    .EXAMPLE
+        Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [Parameter(Mandatory)]
+        [pscustomobject]$Connection,
+
+        [Parameter(Mandatory)]
+        [string]$SettingName,
+
+        [Parameter()]
+        [switch]$RejectPartialResponse
+    )
+
+    try {
+        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -WebSession $Connection.Session -Headers $Connection.Headers -RawResponse -SkipHttpErrorCheck
+    } catch {
+        throw "The Defender XDR $SettingName request failed."
+    }
+    if ($null -eq $response) {
+        throw "The Defender XDR $SettingName request failed."
+    }
+    if ($response.StatusCode -ne 200) {
+        throw "The Defender XDR $SettingName request returned HTTP $([int]$response.StatusCode)."
+    }
+
+    if ($RejectPartialResponse -and $null -ne $response.Headers) {
+        $partialResponse = [bool]($response.Headers.get_Keys() -match '^(content-range|x-ms-continuation(?:token|-token)?|continuation(?:token|-token)?|x-ms-next-page)$')
+        if (-not $partialResponse -and $response.Headers.ContainsKey('Link')) {
+            # Match complete link values and parameters so quoted titles and URI commas stay intact.
+            $links = '(?:^|,)[ \t]*<[^>]*>((?:[^",]|"(?:\\.|[^"\\])*")*)'
+            $parameters = ';[ \t]*([^=; \t]+)[ \t]*=[ \t]*(?:"((?:\\.|[^"\\])*)"|([^; \t]+))'
+            foreach ($header in $response.Headers['Link']) {
+                foreach ($link in [regex]::Matches($header, $links)) {
+                    foreach ($parameter in [regex]::Matches($link.Groups[1].Value, $parameters)) {
+                        if ($parameter.Groups[1].Value -eq 'rel') {
+                            $relation = if ($parameter.Groups[2].Success) {
+                                $parameter.Groups[2].Value -replace '\\(.)', '$1'
+                            } else {
+                                $parameter.Groups[3].Value
+                            }
+                            if (($relation -split '[ \t]+') -contains 'next') {
+                                $partialResponse = $true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if ($partialResponse) {
+            throw "The Defender XDR $SettingName response advertised partial results."
+        }
+    }
+
+    # Validate before ConvertFrom-Json can collapse duplicate property names.
+    try {
+        $options = [System.Text.Json.JsonDocumentOptions]::new()
+        $options.AllowDuplicateProperties = $false
+        $document = [System.Text.Json.JsonDocument]::Parse([string]$response.Content, $options)
+        $document.Dispose()
+        $settings = ConvertFrom-Json -InputObject $response.Content -AsHashtable -NoEnumerate -DateKind String -ErrorAction Stop
+    } catch {
+        throw "The Defender XDR $SettingName response contained invalid JSON."
+    }
+    if ($settings -is [System.Collections.IDictionary]) {
+        return $settings
+    }
+}
+
+function Get-XdrRequestContextSnapshot {
+    <#
+    .SYNOPSIS
+        Captures the current XDR web request context for worker runspaces.
+
+    .DESCRIPTION
+        Extracts the current base URL, request headers, and relevant cookies from the
+        active XDR session so background runspaces can recreate authenticated web requests.
+
+    .EXAMPLE
+        $context = Get-XdrRequestContextSnapshot
+        Captures the current XDR request context for reuse by parallel workers.
+
+    .OUTPUTS
+        PSCustomObject
+        Returns an object with BaseUrl, CookieData, HeadersData, and UserAgent properties.
+    #>
+    [CmdletBinding()]
+    param ()
+
+    if (-not (Test-Path variable:script:session) -or $null -eq $script:session) {
+        throw 'No active XDR web session is available. Authenticate first.'
+    }
+
+    if (-not (Test-Path variable:script:headers) -or $null -eq $script:headers) {
+        throw 'No active XDR request headers are available. Authenticate first.'
+    }
+
+    $baseUrl = Get-XdrPortalBaseUrl
+
+    $cookieUri = [System.Uri]$baseUrl
+    $cookieData = @(
+        foreach ($cookie in $script:session.Cookies.GetCookies($cookieUri)) {
+            [PSCustomObject]@{
+                Name   = $cookie.Name
+                Value  = $cookie.Value
+                Domain = $cookie.Domain
+                Path   = $cookie.Path
+            }
+        }
+    )
+
+    $headersData = @{}
+    foreach ($key in $script:headers.Keys) {
+        $headersData[$key] = $script:headers[$key]
+    }
+
+    [PSCustomObject]@{
+        BaseUrl     = $baseUrl
+        CookieData  = $cookieData
+        HeadersData = $headersData
+        UserAgent   = [string]$script:session.UserAgent
+    }
+}
+
+function Get-XdrPortalBaseUrl {
+    <#
+    .SYNOPSIS
+        Gets the configured Defender portal base URL.
+
+    .DESCRIPTION
+        Removes trailing slashes from the configured URL. Defaults to the public
+        Defender portal when no base URL is configured.
+
+    .EXAMPLE
+        $baseUrl = Get-XdrPortalBaseUrl
+
+    .OUTPUTS
+        System.String
+    #>
+    if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
+        return "$($script:XdrBaseUrl)".TrimEnd('/')
+    }
+
+    'https://security.microsoft.com'
+}
+
+function Get-XdrPortalConnectionSnapshot {
+    <#
+    .SYNOPSIS
+        Captures the active Defender portal connection for a pending write.
+
+    .DESCRIPTION
+        Keeps the session and header references and copies the tenant selectors
+        so a caller can detect a replaced connection or an in-place tenant change.
+
+    .PARAMETER IncludeCacheScope
+        Captures the effective read cache tenant and the active cache selector.
+        A connection without a known tenant uses the unscoped cache key.
+
+    .EXAMPLE
+        $connection = Get-XdrPortalConnectionSnapshot
+    #>
+    param ([switch]$IncludeCacheScope)
+
+    # Keep the original request objects and the values of the mutable tenant headers.
+    $properties = [ordered]@{
+        Session      = $script:session
+        Headers      = $script:headers
+        TenantId     = if ($script:headers) { $script:headers['x-tid'] }
+        TenantHeader = if ($script:headers) { $script:headers['tenant-id'] }
+    }
+
+    if ($IncludeCacheScope) {
+        $selector = try { (Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction Stop).Value } catch { $null }
+        $properties.CacheTenantId = if ($properties.TenantId) {
+            $properties.TenantId
+        } elseif ($properties.TenantHeader) {
+            $properties.TenantHeader
+        } else {
+            $selector
+        }
+        $properties.CacheTenantSelector = $selector
+    }
+    return [pscustomobject]$properties
+}
+
+function Assert-XdrPortalConnection {
+    <#
+    .SYNOPSIS
+        Verifies that a pending write still belongs to the active connection.
+
+    .DESCRIPTION
+        Compares the original session, headers, and tenant selectors with the
+        current connection. Throws if the connection changed after preparation.
+
+    .PARAMETER Connection
+        The original snapshot from Get-XdrPortalConnectionSnapshot. If it includes a cache
+        selector, the selector must also still match.
+
+    .EXAMPLE
+        Assert-XdrPortalConnection -Connection $connection
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [pscustomobject]$Connection
+    )
+
+    $includeCacheScope = $null -ne $Connection.PSObject.Properties['CacheTenantSelector']
+    $current = Get-XdrPortalConnectionSnapshot -IncludeCacheScope:$includeCacheScope
+    if (-not [object]::ReferenceEquals($Connection.Session, $current.Session) -or
+        -not [object]::ReferenceEquals($Connection.Headers, $current.Headers) -or
+        $Connection.TenantId -ne $current.TenantId -or $Connection.TenantHeader -ne $current.TenantHeader -or
+        ($includeCacheScope -and -not [string]::Equals($Connection.CacheTenantSelector, $current.CacheTenantSelector, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+    }
+}
+
+function Initialize-XdrCollectionReadConnection {
+    <#
+    .SYNOPSIS
+        Refreshes the active Defender connection for a collection read.
+    .DESCRIPTION
+        Rejects inconsistent tenant selectors before the refresh can use a
+        cached tenant. Returns the original connection after confirming that
+        the refresh did not replace it or change its tenant.
+    .EXAMPLE
+        $connection = Initialize-XdrCollectionReadConnection
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param ()
+
+    $connection = Get-XdrPortalConnectionSnapshot
+    $tenantId = $connection.TenantId
+    if ($null -eq $connection.Session -or [string]::IsNullOrWhiteSpace($tenantId) -or
+        -not [string]::Equals($tenantId, $connection.TenantHeader, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'An active Defender portal connection with matching tenant headers is required.'
+    }
+
+    $cachedTenantId = (Get-XdrCache -CacheKey XdrTenantId -ErrorAction SilentlyContinue).Value
+    if ($cachedTenantId -and -not [string]::Equals($tenantId, $cachedTenantId, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The cached XDR tenant selector conflicts with the active connection. Reconnect to the intended tenant.'
+    }
+
+    Assert-XdrPortalConnection -Connection $connection
+    Update-XdrConnectionSettings -ErrorAction Stop
+    Assert-XdrPortalConnection -Connection $connection
+    $connection
+}

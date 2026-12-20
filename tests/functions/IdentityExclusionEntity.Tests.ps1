@@ -17,9 +17,12 @@
             if ($Catalog) { return ,@($which) }
             return ,($pages.Dequeue())
         } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest {
+            $writes.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Payload = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate })
+            return $pickerReplies.Dequeue()
+        } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {
             $writes.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Payload = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate })
-            if ($Uri.AbsolutePath.EndsWith('/SearchSecurityPrincipals')) { return $pickerReplies.Dequeue() }
         } -ModuleName XDRInternals
     }
 
@@ -36,6 +39,21 @@
         $writes[1].Uri.Query | Should -Match '\$skip=1'
         $writes[0].Payload.SearchType | Should -BeExactly 'User'
         $writes[0].Payload.Filter | Should -BeExactly 'fixture'
+    }
+
+    It 'preserves the original <Kind> search error without calling the write helper' -ForEach @(
+        @{ Kind = 'timeout'; Exception = [TimeoutException]::new('Read timeout') }
+        @{ Kind = 'disconnect'; Exception = [Net.Http.HttpRequestException]::new(
+            [Net.Http.HttpRequestError]::ResponseEnded, 'Read disconnected', $null, $null
+        ) }
+    ) {
+        Mock Invoke-XdrPortalRequest { throw $Exception } -ModuleName XDRInternals
+        $failure = { Get-XdrIdentityExclusionEntity -ExclusionType User } | Should -Throw -PassThru
+        [object]::ReferenceEquals($failure.Exception, $Exception) | Should -BeTrue
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Method -eq 'Post' -and $Uri.AbsolutePath.EndsWith('/SearchSecurityPrincipals')
+        }
+        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'fails the entire picker read on a repeated entity ID' {

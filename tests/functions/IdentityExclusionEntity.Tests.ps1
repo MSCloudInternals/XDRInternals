@@ -147,7 +147,7 @@
         $writes[0].Payload.ExcludedEntityIdentifiers | Should -BeExactly $id.ToUpperInvariant()
     }
 
-    It 'pipes multiple picker users into <Action> for <Scope> with preview and verified writes' -ForEach @(
+    It 'pipes picker users with extra properties into <Action> for <Scope> with preview and verified writes' -ForEach @(
         @{ Action = 'Add'; Scope = 'Global'; Method = 'Post' }
         @{ Action = 'Remove'; Scope = 'Global'; Method = 'Delete' }
         @{ Action = 'Add'; Scope = 'FixtureDetection'; Method = 'Post' }
@@ -160,9 +160,10 @@
             $command = "$Action-XdrIdentityDetectionExclusion"
             $arguments.DetectionName = $Scope
         }
-        $rows = @(@($id, $secondId) | ForEach-Object {
-            [pscustomobject]@{ Id = $_; Type = 'User'; IsFullyResolved = $true }
-        })
+        $rows = @(
+            [pscustomobject]@{ Id = $id; Type = 'User'; DomainName = 'example.com'; IsFullyResolved = $true }
+            [pscustomobject]@{ Id = $secondId; Type = 'User'; DomainName = $null; IpAddress = '192.0.2.4'; IsFullyResolved = $true }
+        )
         $reply = [pscustomobject]@{ '@odata.count' = $rows.Count; value = $rows }
         $pickerReplies.Enqueue($reply)
         $pickerReplies.Enqueue($reply)
@@ -173,17 +174,16 @@
         $members = @($rows | ForEach-Object {
             [pscustomobject]@{ Id = $_.Id; ExclusionType = $_.Type; IsFullyResolved = $true }
         })
-        $before = @()
-        foreach ($member in $members) {
-            $after = $before + $member
-            if ($Action -eq 'Add') {
-                $pages.Enqueue($before)
-                $pages.Enqueue($after)
-            } else {
-                $pages.Enqueue(@($members | Where-Object { $_.Id -notin $before.Id }))
-                $pages.Enqueue(@($members | Where-Object { $_.Id -notin $after.Id }))
-            }
-            $before = $after
+        if ($Action -eq 'Add') {
+            $pages.Enqueue(@())
+            $pages.Enqueue(@($members[0]))
+            $pages.Enqueue(@($members[0]))
+            $pages.Enqueue($members)
+        } else {
+            $pages.Enqueue($members)
+            $pages.Enqueue(@($members[1]))
+            $pages.Enqueue(@($members[1]))
+            $pages.Enqueue(@())
         }
 
         Get-XdrIdentityExclusionEntity -ExclusionType User | & $command @arguments -Confirm:$false
@@ -197,6 +197,30 @@
             $mutations[$i].Payload.ExcludedEntityIdentifiers | Should -BeExactly $rows[$i].Id
         }
         $pages.Count | Should -Be 0
+    }
+
+    Context 'Pipeline entity validation' -ForEach @(
+        @{ Command = 'Add-XdrIdentityGlobalExclusion'; Arguments = @{} }
+        @{ Command = 'Remove-XdrIdentityGlobalExclusion'; Arguments = @{} }
+        @{ Command = 'Add-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FixtureDetection' } }
+        @{ Command = 'Remove-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FixtureDetection' } }
+    ) {
+        It '<Command> rejects a guid-shaped unresolved picker object even in preview' {
+            $row = [pscustomobject]@{ Id = $id; Type = 'User'; IsFullyResolved = $false }
+            { $row | & $Command @Arguments -WhatIf } | Should -Throw '*unresolved identity*'
+            { $row | & $Command @Arguments -Confirm:$false } | Should -Throw '*unresolved identity*'
+            Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
+
+        It '<Command> rejects conflicting ID properties and accepts matching GUIDs' {
+            $row = [pscustomobject]@{ EntityId = [guid]$secondId; Id = $id; Type = 'User' }
+            { $row | & $Command @Arguments -WhatIf } | Should -Throw '*conflicting EntityId and Id*'
+            $row.EntityId = [guid]$id
+            $row | & $Command @Arguments -WhatIf
+            Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
     }
 
     It 'rejects duplicate IDs and mismatched types before connecting' {

@@ -206,12 +206,23 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
     ) {
         $parameterSets = (Get-Command $Command).ParameterSets
         foreach ($set in $parameterSets) {
-            ($set.Parameters | Where-Object Name -EQ ExclusionType).IsMandatory | Should -Be ($set.Name -eq 'Entity')
+            $typeParameter = $set.Parameters | Where-Object Name -EQ ExclusionType
+            $typeParameter.IsMandatory | Should -Be ($set.Name -eq 'Entity')
+            $typeParameter.ValueFromPipelineByPropertyName | Should -Be ($set.Name -eq 'Entity')
+            foreach ($selector in $set.Parameters | Where-Object Name -In IpAddress, DomainName) {
+                $selector.ValueFromPipelineByPropertyName | Should -BeFalse
+            }
         }
         & $Command @Arguments -IpAddress '192.0.2.4' -WhatIf
         & $Command @Arguments -DomainName 'example.com' -WhatIf
-        [pscustomobject]@{ IpAddress = '192.0.2.4'; DetectionName = 'FirstSecurityAlert' } | & $Command -WhatIf
-        [pscustomobject]@{ DomainName = 'example.com'; DetectionName = 'FirstSecurityAlert' } | & $Command -WhatIf
+        if ($Arguments.ContainsKey('DetectionName')) {
+            $detections = @(
+                [pscustomobject]@{ DetectionName = 'FirstSecurityAlert'; Type = 'User' }
+                [pscustomobject]@{ DetectionName = 'SecondSecurityAlert'; ExclusionType = 'Computer' }
+            )
+            $detections | & $Command -IpAddress '192.0.2.4' -WhatIf
+            $detections | & $Command -DomainName 'example.com' -WhatIf
+        }
         { & $Command @Arguments -ExclusionType User -IpAddress '192.0.2.4' -WhatIf } | Should -Throw '*only the Subnet*'
         { & $Command @Arguments -ExclusionType Computer -DomainName 'example.com' -WhatIf } | Should -Throw '*ExclusionType DomainName*'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0

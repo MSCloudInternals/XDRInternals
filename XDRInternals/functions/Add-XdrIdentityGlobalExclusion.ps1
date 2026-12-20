@@ -26,7 +26,8 @@
         accepted. Wildcards, IP addresses and trailing dots are rejected.
 
     .PARAMETER EntityId
-        One or more resolved user or computer GUIDs returned by Get-XdrIdentityExclusionEntity.
+        One or more resolved user or computer GUIDs. You can pipe resolved records
+        from Get-XdrIdentityExclusionEntity to supply both EntityId and ExclusionType.
 
     .PARAMETER Confirm
         Prompts before connecting or changing the explicitly selected scope.
@@ -43,18 +44,18 @@
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param (
-        [Parameter(Position = 0, ParameterSetName = 'Subnet', ValueFromPipelineByPropertyName)]
-        [Parameter(Position = 0, ParameterSetName = 'DomainName', ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 0, ParameterSetName = 'Subnet')]
+        [Parameter(Position = 0, ParameterSetName = 'DomainName')]
         [Parameter(Mandatory, Position = 0, ParameterSetName = 'Entity', ValueFromPipelineByPropertyName)]
         [Alias('Type')]
         [ValidateSet('User', 'Computer', 'DomainName', 'Subnet')]
         [string]$ExclusionType,
 
-        [Parameter(Mandatory, Position = 1, ParameterSetName = 'Subnet', ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, Position = 1, ParameterSetName = 'Subnet')]
         [ValidateNotNullOrEmpty()]
         [string[]]$IpAddress,
 
-        [Parameter(Mandatory, ParameterSetName = 'DomainName', ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, ParameterSetName = 'DomainName')]
         [ValidateNotNullOrEmpty()]
         [string[]]$DomainName,
 
@@ -65,10 +66,11 @@
         [guid[]]$EntityId
     )
 
-    begin {}
-
     process {
         if ($PSCmdlet.ParameterSetName -eq 'Entity') {
+            if ($MyInvocation.ExpectingInput) {
+                Assert-XdrIdentityExclusionPipelineEntity -InputObject $_
+            }
             $type = Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
             if ($type -cnotin 'User', 'Computer') { throw 'Specify ExclusionType User or Computer with EntityId.' }
             $targets = ConvertTo-XdrIdentityExclusionEntityId -EntityId $EntityId
@@ -78,7 +80,7 @@
             return
         }
         if ($PSCmdlet.ParameterSetName -eq 'DomainName') {
-            if ($PSBoundParameters.ContainsKey('ExclusionType') -and
+            if (-not [string]::IsNullOrWhiteSpace($ExclusionType) -and
                 (Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType) -cne 'DomainName') {
                 throw 'Specify ExclusionType DomainName when using the DomainName parameter.'
             }
@@ -88,12 +90,10 @@
             }
             return
         }
-        $subnetType = if ($PSBoundParameters.ContainsKey('ExclusionType')) { $ExclusionType } else { 'Subnet' }
+        $subnetType = if ([string]::IsNullOrWhiteSpace($ExclusionType)) { 'Subnet' } else { $ExclusionType }
         $targets = Resolve-XdrIdentityExclusionSubnet -ExclusionType $subnetType -IpAddress $IpAddress
         if ($PSCmdlet.ShouldProcess("global identity exclusions ($($targets.Count) IP entries)", 'Add exclusions')) {
             Invoke-XdrIdentitySubnetExclusionChange -Scope 'Global' -Action Add -Targets $targets
         }
     }
-
-    end {}
 }

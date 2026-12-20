@@ -71,6 +71,41 @@ function ConvertTo-XdrIdentityExclusionDomainName {
     return ,([string[]]$names)
 }
 
+function Assert-XdrIdentityExclusionPipelineEntity {
+    <#
+    .SYNOPSIS
+        Checks whether a piped identity exclusion target is resolved and unambiguous.
+
+    .PARAMETER InputObject
+        The object supplying user or computer identifiers to an exclusion cmdlet.
+
+    .EXAMPLE
+        Assert-XdrIdentityExclusionPipelineEntity -InputObject $entity
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [object]$InputObject
+    )
+
+    $properties = $InputObject.PSObject.Properties
+    $resolution = $properties['IsFullyResolved']
+    if ($null -ne $resolution -and [object]::Equals($resolution.Value, $false)) {
+        throw 'Cannot change exclusions for an unresolved identity. Select a resolved entity from Get-XdrIdentityExclusionEntity.'
+    }
+    if ($null -ne $properties['EntityId'] -and $null -ne $properties['Id']) {
+        try {
+            $entityIds = [guid[]]$properties['EntityId'].Value
+            $ids = [guid[]]$properties['Id'].Value
+        } catch {
+            throw 'The pipeline object supplies both EntityId and Id. Both properties must contain the same GUIDs.'
+        }
+        if (($entityIds -join ',') -ne ($ids -join ',')) {
+            throw 'The pipeline object supplies conflicting EntityId and Id values. Supply one identifier property or matching GUIDs.'
+        }
+    }
+}
+
 function ConvertTo-XdrIdentityExclusionEntityId {
     <#
     .SYNOPSIS

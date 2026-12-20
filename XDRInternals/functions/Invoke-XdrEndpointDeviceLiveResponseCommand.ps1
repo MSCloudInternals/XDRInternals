@@ -1032,7 +1032,7 @@
         }
 
         $requestContext = Get-XdrRequestContextSnapshot
-        $batchResults = Invoke-XdrRateLimitedBatch -Items $pendingRequests.ToArray() -OperationName 'Invoke-XdrEndpointDeviceLiveResponseCommand' -ItemScript $invokeCommandScript -FunctionNames @('Get-XdrLiveResponseCommandState', 'Invoke-XdrLiveResponsePollRequest', 'Invoke-XdrPortalWriteRequest') -SharedParameters @{
+        $batchResults = Invoke-XdrRateLimitedBatch -Items $pendingRequests.ToArray() -OperationName 'Invoke-XdrEndpointDeviceLiveResponseCommand' -ItemScript $invokeCommandScript -SharedParameters @{
             BaseUrl     = $requestContext.BaseUrl
             CookieData  = $requestContext.CookieData
             HeadersData = $requestContext.HeadersData

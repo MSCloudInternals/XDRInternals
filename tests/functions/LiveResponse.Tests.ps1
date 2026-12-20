@@ -14,7 +14,7 @@
     }
 
     Describe 'Invoke-XdrRateLimitedBatch' {
-        It 'loads module functions and their requested dependencies in background runspaces' {
+        It 'automatically loads caller-scoped helpers and their module dependencies in background runspaces' {
             InModuleScope XDRInternals {
                 function Get-TestBatchState {
                     param($Status)
@@ -22,9 +22,7 @@
                 }
 
                 $callerRunspace = [runspace]::DefaultRunspace.InstanceId
-                $results = Invoke-XdrRateLimitedBatch -Items @(1, 2) -OperationName 'Load helpers' -FunctionNames @(
-                    'Get-TestBatchState', 'Get-XdrLiveResponseCommandState'
-                ) -ItemScript {
+                $results = Invoke-XdrRateLimitedBatch -Items @(1, 2) -OperationName 'Load helpers' -ItemScript {
                     param($Item)
                     [pscustomobject]@{
                         State    = Get-TestBatchState -Status $Item
@@ -35,14 +33,6 @@
                 $results.Success | Should -Be @($true, $true)
                 $results.Result.State | Should -Be @('Completed', 'Failed')
                 $results.Result.Runspace | Should -Not -Contain $callerRunspace
-            }
-        }
-
-        It 'fails clearly when a requested worker function does not exist' {
-            InModuleScope XDRInternals {
-                {
-                    Invoke-XdrRateLimitedBatch -Items @(1) -OperationName 'Missing helper' -ItemScript {} -FunctionNames 'Get-MissingBatchHelper'
-                } | Should -Throw "*Batch worker function 'Get-MissingBatchHelper' was not found in the module scope.*"
             }
         }
 

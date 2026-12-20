@@ -860,7 +860,7 @@
             $sessionObj
         }
 
-        $batchResults = Invoke-XdrRateLimitedBatch -Items $batchItems -OperationName 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' -ItemScript $workerScript -FunctionNames @('Get-XdrLiveResponseCommandState', 'Invoke-XdrLiveResponsePollRequest', 'Invoke-XdrPortalWriteRequest', 'Wait-XdrLiveResponseConnection') -SharedParameters @{
+        $batchResults = Invoke-XdrRateLimitedBatch -Items $batchItems -OperationName 'Connect-XdrEndpointDeviceLiveResponse -NonInteractive' -ItemScript $workerScript -SharedParameters @{
             BaseUrl       = $requestContext.BaseUrl
             CookieData    = $requestContext.CookieData
             HeadersData   = $requestContext.HeadersData

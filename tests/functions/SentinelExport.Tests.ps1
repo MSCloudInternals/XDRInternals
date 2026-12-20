@@ -4,7 +4,7 @@
             Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -Confirm:$false
             $script:received = [System.Collections.Generic.List[string]]::new()
             Mock Invoke-XdrPortalRequest {
-                $script:received.Add($Body)
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
                 [pscustomobject]@{StatusCode = 200}
             }
         }
@@ -24,10 +24,10 @@
 
         It 'signs the exact UTF-8 byte sequence it submits' {
             Mock Invoke-XdrPortalRequest {
-                ($Body -is [string]) | Should -BeTrue
-                $wire = $Body
+                ($Body -is [byte[]]) | Should -BeTrue
+                $wire = [Text.Encoding]::UTF8.GetString($Body)
                 ($wire | ConvertFrom-Json)[0].label | Should -BeExactly 'é'
-                $signed = "POST`n$([Text.Encoding]::UTF8.GetByteCount($Body))`napplication/json`nx-ms-date:$($Headers['x-ms-date'])`n/api/logs"
+                $signed = "POST`n$($Body.Length)`napplication/json`nx-ms-date:$($Headers['x-ms-date'])`n/api/logs"
                 $hmac = [Security.Cryptography.HMACSHA256]::new([Convert]::FromBase64String('AQID'))
                 try { $signature = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($signed))) }
                 finally { $hmac.Dispose() }
@@ -44,7 +44,7 @@
         ) {
             $script:failureMode = $failure
             Mock Invoke-XdrPortalRequest {
-                $script:received.Add($Body)
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
                 if ($script:received.Count -eq 1) { return [pscustomobject]@{StatusCode = 200} }
                 if ($script:failureMode -eq 'exception') { throw 'simulated transport failure' }
                 [pscustomobject]@{StatusCode = 500}
@@ -197,7 +197,7 @@
             }
             $script:mockStatus = $status
             Mock Invoke-XdrPortalRequest {
-                $script:received.Add($Body)
+                $script:received.Add([Text.Encoding]::UTF8.GetString($Body))
                 [pscustomobject]@{StatusCode = $script:mockStatus}
             }
             $passed = [System.Collections.Generic.List[object]]::new()

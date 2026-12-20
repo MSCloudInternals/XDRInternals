@@ -7,6 +7,39 @@
         Returns the parsed response by default. Use RawResponse to inspect the HTTP
         status, headers, and content. SkipHttpErrorCheck requires RawResponse.
         Restores the caller's session limits and header dictionary.
+
+    .PARAMETER Uri
+        The endpoint to request.
+
+    .PARAMETER Method
+        The HTTP method to send.
+
+    .PARAMETER Body
+        The request body passed to the native web cmdlet, such as JSON text or a byte array.
+
+    .PARAMETER ContentType
+        The request media type. Defaults to application/json when Body is supplied.
+
+    .PARAMETER WebSession
+        The web session used for cookies and session headers.
+
+    .PARAMETER Headers
+        Additional headers for this request.
+
+    .PARAMETER TimeoutSeconds
+        The connection timeout and, on PowerShell 7.4 or newer, the operation timeout.
+
+    .PARAMETER RawResponse
+        Returns the native Invoke-WebRequest response with its status, headers, and content.
+
+    .PARAMETER SkipHttpErrorCheck
+        Returns HTTP error responses for inspection. Requires RawResponse.
+
+    .EXAMPLE
+        Invoke-XdrPortalRequest -Uri $uri -Method Get -WebSession $session -Headers $headers
+
+    .EXAMPLE
+        Invoke-XdrPortalRequest -Uri $uri -Method Get -RawResponse -SkipHttpErrorCheck
     #>
     [CmdletBinding()]
     param (
@@ -17,7 +50,7 @@
         [ValidateSet('Get', 'Post', 'Put', 'Patch', 'Delete')]
         [string]$Method,
 
-        [string]$Body,
+        [object]$Body,
 
         [string]$ContentType = 'application/json',
 
@@ -142,9 +175,7 @@ function Invoke-XdrPortalWriteRequest {
         Invoke-XdrPortalRequest @PSBoundParameters
     } catch {
         $exception = $_.Exception
-        $status = $exception.Response.StatusCode
-        if ($null -eq $status) { $status = $exception.StatusCode }
-        $status = [int]$status
+        $status = [int]($exception.StatusCode ?? $exception.Response.StatusCode)
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
@@ -293,16 +324,17 @@ function Get-XdrRequestContextSnapshot {
 
     $baseUrl = Get-XdrPortalBaseUrl
 
-    $cookieData = @()
     $cookieUri = [System.Uri]$baseUrl
-    foreach ($cookie in $script:session.Cookies.GetCookies($cookieUri)) {
-        $cookieData += [PSCustomObject]@{
-            Name   = $cookie.Name
-            Value  = $cookie.Value
-            Domain = $cookie.Domain
-            Path   = $cookie.Path
+    $cookieData = @(
+        foreach ($cookie in $script:session.Cookies.GetCookies($cookieUri)) {
+            [PSCustomObject]@{
+                Name   = $cookie.Name
+                Value  = $cookie.Value
+                Domain = $cookie.Domain
+                Path   = $cookie.Path
+            }
         }
-    }
+    )
 
     $headersData = @{}
     foreach ($key in $script:headers.Keys) {
@@ -311,13 +343,27 @@ function Get-XdrRequestContextSnapshot {
 
     [PSCustomObject]@{
         BaseUrl     = $baseUrl
-        CookieData  = @($cookieData)
+        CookieData  = $cookieData
         HeadersData = $headersData
         UserAgent   = [string]$script:session.UserAgent
     }
 }
 
 function Get-XdrPortalBaseUrl {
+    <#
+    .SYNOPSIS
+        Gets the configured Defender portal base URL.
+
+    .DESCRIPTION
+        Removes trailing slashes from the configured URL. Defaults to the public
+        Defender portal when no base URL is configured.
+
+    .EXAMPLE
+        $baseUrl = Get-XdrPortalBaseUrl
+
+    .OUTPUTS
+        System.String
+    #>
     if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
         return "$($script:XdrBaseUrl)".TrimEnd('/')
     }
@@ -344,7 +390,7 @@ function Get-XdrPortalConnectionSnapshot {
     param ([switch]$IncludeCacheScope)
 
     # Keep the original request objects and the values of the mutable tenant headers.
-    $connection = [pscustomobject]@{
+    $properties = [ordered]@{
         Session      = $script:session
         Headers      = $script:headers
         TenantId     = if ($script:headers) { $script:headers['x-tid'] }
@@ -353,19 +399,16 @@ function Get-XdrPortalConnectionSnapshot {
 
     if ($IncludeCacheScope) {
         $selector = try { (Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction Stop).Value } catch { $null }
-        $cacheTenant = if ($connection.TenantId) {
-            $connection.TenantId
-        } elseif ($connection.TenantHeader) {
-            $connection.TenantHeader
+        $properties.CacheTenantId = if ($properties.TenantId) {
+            $properties.TenantId
+        } elseif ($properties.TenantHeader) {
+            $properties.TenantHeader
         } else {
             $selector
         }
-        $connection | Add-Member -NotePropertyMembers @{
-            CacheTenantId       = $cacheTenant
-            CacheTenantSelector = $selector
-        }
+        $properties.CacheTenantSelector = $selector
     }
-    return $connection
+    return [pscustomobject]$properties
 }
 
 function Assert-XdrPortalConnection {

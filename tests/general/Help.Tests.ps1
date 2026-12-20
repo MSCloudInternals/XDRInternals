@@ -91,7 +91,9 @@ foreach ($command in $commands) {
 					$parameterHelp.Description.Text | Should -Not -BeNullOrEmpty
 				}
                 
-				$codeMandatory = $parameter.IsMandatory.toString()
+				# The parameter summary reports required if any parameter set requires it.
+				$mandatoryValues = ($command.ParameterSets.Parameters | Where-Object Name -EQ $parameterName).IsMandatory
+				$codeMandatory = ($true -in $mandatoryValues).ToString()
 				It "help for $parameterName parameter in $commandName has correct Mandatory value" -TestCases @{ parameterHelp = $parameterHelp; codeMandatory = $codeMandatory } {
 					$parameterHelp.Required | Should -Be $codeMandatory
 				}

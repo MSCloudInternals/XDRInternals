@@ -204,6 +204,10 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         @{ Command = 'Add-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert' } }
         @{ Command = 'Remove-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FirstSecurityAlert' } }
     ) {
+        $parameterSets = (Get-Command $Command).ParameterSets
+        foreach ($set in $parameterSets) {
+            ($set.Parameters | Where-Object Name -EQ ExclusionType).IsMandatory | Should -Be ($set.Name -eq 'Entity')
+        }
         & $Command @Arguments -IpAddress '192.0.2.4' -WhatIf
         & $Command @Arguments -DomainName 'example.com' -WhatIf
         [pscustomobject]@{ IpAddress = '192.0.2.4'; DetectionName = 'FirstSecurityAlert' } | & $Command -WhatIf

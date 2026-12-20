@@ -35,6 +35,36 @@
 
     $connection = Initialize-XdrCollectionReadConnection
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
+    function Get-OAuthExclusionFields {
+        param($Item)
+        if ($Item -isnot [System.Collections.IDictionary]) { throw 'Defender returned a malformed OAuth app exclusion object.' }
+        $fields = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($key in $Item.get_Keys()) {
+            if ($key -isnot [string] -or -not $fields.TryAdd($key, $Item[$key])) {
+                throw 'Defender returned an ambiguous OAuth app exclusion property.'
+            }
+        }
+        return $fields
+    }
+
+    function Read-OAuthIdentifierFields {
+        param($Identifier)
+        $fields = Get-OAuthExclusionFields -Item $Identifier
+        $hasId = $false
+        foreach ($key in 'AppId', 'ObjectId') {
+            $value = $fields[$key]
+            if ($null -eq $value -or ($value -is [string] -and $value.Length -eq 0)) { continue }
+            $identifierId = [guid]::Empty
+            if ($value -isnot [string] -or -not [guid]::TryParseExact($value, 'D', [ref]$identifierId) -or
+                $identifierId -eq [guid]::Empty -or -not [string]::Equals($value, $identifierId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Defender returned an invalid OAuth app or service principal identifier.'
+            }
+            $hasId = $true
+        }
+        if (-not $hasId) { throw 'Defender returned an OAuth app identifier without an app or service principal ID.' }
+        return $fields
+    }
+
     function Read-OAuthExclusionIndex {
         Assert-XdrPortalConnection -Connection $connection
         $collection = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions' -RejectPartialResponse
@@ -48,10 +78,10 @@
         $index = [System.Collections.Generic.Dictionary[guid, object]]::new()
         foreach ($row in $collection['Exclusions']) {
             $ruleId = [guid]::Empty
-            if ($row -isnot [System.Collections.IDictionary] -or $row['Id'] -isnot [string] -or
-                -not [guid]::TryParseExact($row['Id'], 'D', [ref]$ruleId) -or $ruleId -eq [guid]::Empty -or
-                -not [string]::Equals($row['Id'], $ruleId.ToString('D'), [StringComparison]::OrdinalIgnoreCase) -or
-                -not $index.TryAdd($ruleId, $row)) {
+            $fields = Get-OAuthExclusionFields -Item $row
+            if ($fields['Id'] -isnot [string] -or -not [guid]::TryParseExact($fields['Id'], 'D', [ref]$ruleId) -or
+                $ruleId -eq [guid]::Empty -or -not [string]::Equals($fields['Id'], $ruleId.ToString('D'), [StringComparison]::OrdinalIgnoreCase) -or
+                -not $index.TryAdd($ruleId, [pscustomobject]@{ Fields = $fields; Native = $row })) {
                 throw 'The OAuth app exclusions contain an invalid or duplicate rule ID.'
             }
         }
@@ -62,11 +92,11 @@
         param([object[]]$Identifiers)
         $normalized = @(
             foreach ($identifier in $Identifiers) {
-                if ($identifier -isnot [System.Collections.IDictionary]) {
-                    throw 'Defender returned a malformed OAuth app identifier.'
-                }
-                [string[]]$keys = @($identifier.get_Keys())
+                $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                $orderedFields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+                [string[]]$keys = @($fields.get_Keys() | ForEach-Object { $_.ToLowerInvariant() })
                 [Array]::Sort($keys, [StringComparer]::Ordinal)
+                foreach ($key in $keys) { $orderedFields.Add($key, $fields[$key]) }
                 $orderedFields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
                 foreach ($key in $keys) { $orderedFields.Add($key, $identifier[$key]) }
                 $orderedFields
@@ -82,15 +112,13 @@
     $expected = $null
     if ($create) {
         $app = $Rule.identifiers[0]
-        foreach ($row in $before.Values) {
+        foreach ($entry in $before.Values) {
+            $row = $entry.Fields
             if ($row['Identifiers'] -isnot [array]) { throw 'An existing OAuth app exclusion has an invalid identifier collection.' }
             foreach ($identifier in $row['Identifiers']) {
-                if ($identifier -isnot [System.Collections.IDictionary] -or $identifier['AppId'] -isnot [string] -or
-                    $identifier['ObjectId'] -isnot [string]) {
-                    throw 'An existing OAuth app exclusion has an invalid app identifier.'
-                }
-                if ([string]::Equals($identifier['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -or
-                    [string]::Equals($identifier['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase)) {
+                $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                if ([string]::Equals($fields['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -or
+                    [string]::Equals($fields['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase)) {
                     throw 'The app already has a Defender OAuth app exclusion.'
                 }
             }
@@ -98,7 +126,7 @@
         $payload = @{ ExclusionsToAdd = @($Rule) }
     } else {
         if (-not $before.ContainsKey($Id)) { throw "OAuth app exclusion '$Id' does not exist in the active tenant." }
-        $existing = $before[$Id]
+        $existing = $before[$Id].Fields
         if ($PSBoundParameters.ContainsKey('ObjectId')) {
             if ($existing['Identifiers'] -isnot [array] -or $existing['Identifiers'].Length -eq 0) {
                 throw 'The selected OAuth app exclusion has an invalid identifier collection.'
@@ -106,10 +134,8 @@
             $selected = 0
             $retained = @(
                 foreach ($identifier in $existing['Identifiers']) {
-                    if ($identifier -isnot [System.Collections.IDictionary] -or $identifier['ObjectId'] -isnot [string]) {
-                        throw 'The selected OAuth app exclusion has an invalid app identifier.'
-                    }
-                    if ([string]::Equals($identifier['ObjectId'], $ObjectId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
+                    $fields = Read-OAuthIdentifierFields -Identifier $identifier
+                    if ([string]::Equals($fields['ObjectId'], $ObjectId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
                         $selected++
                     } else { $identifier }
                 }
@@ -117,11 +143,11 @@
             if ($selected -ne 1) { throw 'The service principal does not identify exactly one app in the selected rule.' }
             if ($retained.Count) {
                 if ($existing['Name'] -isnot [string] -or ($null -ne $existing['Notes'] -and $existing['Notes'] -isnot [string]) -or
-                    $existing['IsDisabled'] -isnot [bool]) {
+                    ($null -ne $existing['IsDisabled'] -and $existing['IsDisabled'] -isnot [bool])) {
                     throw 'The selected OAuth app exclusion is missing its persisted settings.'
                 }
                 $target = "$uri/update"
-                $expected = @{ name = $existing['Name']; notes = [string]$existing['Notes']; isDisabled = $existing['IsDisabled']; identifiers = $retained }
+                $expected = @{ name = $existing['Name']; notes = [string]$existing['Notes']; isDisabled = [bool]$existing['IsDisabled']; identifiers = $retained }
                 $payload = @{ ExclusionsId = $existing['Id']; UpdatedExclusion = $expected }
             }
         }
@@ -145,7 +171,7 @@
         return
     }
     if (-not $create) {
-        $updated = $after[$Id]
+        $updated = $after[$Id].Fields
         if ($null -eq $updated -or $updated['Name'] -isnot [string] -or $updated['IsDisabled'] -isnot [bool] -or
             ($null -ne $updated['Notes'] -and $updated['Notes'] -isnot [string]) -or
             -not [string]::Equals($updated['Name'], $expected.name, [StringComparison]::Ordinal) -or
@@ -163,13 +189,13 @@
     $verified = @(
         foreach ($key in $after.get_Keys()) {
             if ($before.ContainsKey($key)) { continue }
-            $row = $after[$key]
+            $row = $after[$key].Fields
             if ($row['Name'] -isnot [string] -or -not [string]::Equals($row['Name'], $Rule.name, [StringComparison]::Ordinal) -or
                 ($null -ne $row['Notes'] -and $row['Notes'] -isnot [string]) -or
                 -not [string]::Equals([string]$row['Notes'], $Rule.notes, [StringComparison]::Ordinal) -or
                 $row['IsDisabled'] -isnot [bool] -or $row['IsDisabled'] -or $row['Identifiers'] -isnot [array] -or
                 $row['Identifiers'].Length -ne 1 -or $row['Identifiers'][0] -isnot [System.Collections.IDictionary]) { continue }
-            $candidate = $row['Identifiers'][0]
+            $candidate = Read-OAuthIdentifierFields -Identifier $row['Identifiers'][0]
             if ($candidate['AppId'] -is [string] -and $candidate['ObjectId'] -is [string] -and
                 [string]::Equals($candidate['AppId'], $app.AppId, [StringComparison]::OrdinalIgnoreCase) -and
                 [string]::Equals($candidate['ObjectId'], $app.ObjectId, [StringComparison]::OrdinalIgnoreCase) -and
@@ -177,7 +203,7 @@
                 $candidate['ProviderSource'] -is [string] -and [string]::Equals($candidate['ProviderSource'], 'Microsoft', [StringComparison]::Ordinal) -and
                 (-not $app.ContainsKey('TenantId') -or ($candidate['TenantId'] -is [string] -and
                         [string]::Equals($candidate['TenantId'], $app.TenantId, [StringComparison]::OrdinalIgnoreCase)))) {
-                $row
+                $after[$key].Native
             }
         }
     )

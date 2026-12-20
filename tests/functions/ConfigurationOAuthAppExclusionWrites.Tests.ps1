@@ -97,6 +97,38 @@
         $writes.Count | Should -Be 0
     }
 
+    It 'preserves camelCase rule field names in the public result' {
+        $camel = [ordered]@{ id = $id; name = $rule.Name; notes = $rule.Notes; isDisabled = $false; identifiers = @($app) }
+        $replies.Enqueue(@())
+        $replies.Enqueue(@($camel))
+        $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -Confirm:$false
+        $created['id'] | Should -BeExactly $id
+        $created['Id'] | Should -BeNullOrEmpty
+    }
+
+    It 'deletes a row with native camelCase keys' {
+        $camel = [ordered]@{ id = $id; name = $rule.Name; notes = $rule.Notes; identifiers = @($app) }
+        $replies.Enqueue(@($camel))
+        $replies.Enqueue(@())
+        Remove-XdrConfigurationOAuthAppExclusion -Id $id -Confirm:$false
+        $writes[0].Body | Should -BeExactly $id
+    }
+
+    It 'rejects case-ambiguous fields before dispatch' {
+        $ambiguous = ConvertFrom-Json -InputObject ('{"Id":"' + $id + '","id":"' + $id + '"}') -AsHashtable
+        $replies.Enqueue(@($ambiguous))
+        { Remove-XdrConfigurationOAuthAppExclusion -Id $id -Confirm:$false } | Should -Throw '*ambiguous OAuth app exclusion property*'
+        $writes.Count | Should -Be 0
+    }
+
+    It 'allows an unrelated legacy row containing only an application ID' {
+        $old = [ordered]@{ Id = '062a7a5a-f0e8-4c5f-b4e7-d84825111be6'; Identifiers = @(@{ AppId = $extra.AppId }) }
+        $replies.Enqueue(@($old))
+        $replies.Enqueue(@($old, $rule))
+        $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -Confirm:$false
+        $created['Id'] | Should -BeExactly $id
+    }
+
     It 'does not connect or write in WhatIf' {
         New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -WhatIf
         Remove-XdrConfigurationOAuthAppExclusion -Id $id -ObjectId $objectId -WhatIf

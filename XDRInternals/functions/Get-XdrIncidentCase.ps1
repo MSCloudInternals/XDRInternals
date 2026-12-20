@@ -97,20 +97,10 @@
                     $request = @{ Uri = $Uri; Method = 'Post'; Body = $body; ContentType = 'application/json' }
                     if ($null -ne $script:session) { $request.WebSession = $script:session }
                     if ($null -ne $script:headers) { $request.Headers = $script:headers }
-                    $pageResponse = Invoke-XdrIsolatedHttpRequest -Request $request -Send {
-                        param($Request)
-                        try {
-                            $status = $null
-                            $response = Microsoft.PowerShell.Utility\Invoke-RestMethod @Request -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Stop -StatusCodeVariable status
-                            if ($status -is [int]) {
-                                if ($status -lt 200 -or $status -ge 300) { $response = $null }
-                                [pscustomobject]@{ Status = $status; Response = $response }
-                            }
-                        } catch {
-                            return
-                        }
+                    $pageResponse = Invoke-XdrPortalRequest @request -RawResponse -SkipHttpErrorCheck
+                    if ($pageResponse.StatusCode -ge 200 -and $pageResponse.StatusCode -lt 300) {
+                        $result = ConvertFrom-Json -InputObject ([string]$pageResponse.Content) -NoEnumerate -ErrorAction Stop
                     }
-                    $result = $pageResponse.Response
                 }
             } catch {
                 if ($byId) {
@@ -125,8 +115,8 @@
                 if ($null -eq $pageResponse) {
                     throw "The incident case list returned no valid HTTP status on page $pageNumber."
                 }
-                if ($pageResponse.Status -lt 200 -or $pageResponse.Status -ge 300) {
-                    throw "The incident case list returned HTTP $($pageResponse.Status) on page $pageNumber."
+                if ($pageResponse.StatusCode -lt 200 -or $pageResponse.StatusCode -ge 300) {
+                    throw "The incident case list returned HTTP $($pageResponse.StatusCode) on page $pageNumber."
                 }
             }
 

@@ -1,16 +1,16 @@
 ﻿Describe 'Get-XdrConfigurationAdvancedFeatures' -Tag 'Functions' {
     BeforeAll {
-        $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
+        $expectedUri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
         $json = '{"RedirectAlertsToAttackStory":false,"IsEnhancedTelemetryEnabled":true,"ExcludeSentinelAlertsFromXDRCorrelation":false,"SurfaceAlertDesc":true,"UseCasesOverIncidents":false,"Future":{"Flag":true,"flag":false,"Date":"2026-01-01T00:00:00Z"}}'
-        $nativeTransport = & (Get-Module XDRInternals) { (Get-Command Invoke-XdrIsolatedHttpRequest).ScriptBlock }
+        $nativeTransport = & (Get-Module XDRInternals) { (Get-Command Invoke-XdrPortalRequest).ScriptBlock }
     }
 
     It 'accepts a single recognized false value and preserves unknown keys and omissions' {
         $partial = '{"Count":0,"SurfaceAlertDesc":false,"surfaceAlertDesc":"future","Keys":null}'
-        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $partial -AsHashtable -NoEnumerate -DateKind String) } } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = $partial } } -ModuleName XDRInternals
         ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
         ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'preserves the <Label> nullable settings shape on cold, warm, and forced reads' -ForEach @(
@@ -18,7 +18,7 @@
         @{ Label = 'LAB2'; BooleanCount = 1; NullCount = 4; Content = '{"RedirectAlertsToAttackStory":null,"IsEnhancedTelemetryEnabled":null,"ExcludeSentinelAlertsFromXDRCorrelation":null,"SurfaceAlertDesc":false,"UseCasesOverIncidents":null}' }
         @{ Label = 'all-null subset'; BooleanCount = 0; NullCount = 1; Content = '{"SurfaceAlertDesc":null}' }
     ) {
-        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $Content -AsHashtable -NoEnumerate -DateKind String) } } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = $Content } } -ModuleName XDRInternals
 
         foreach ($read in 'cold', 'warm', 'forced') {
             $settings = Get-XdrConfigurationAdvancedFeatures -Force:($read -eq 'forced')
@@ -26,7 +26,7 @@
             @($settings.get_Values() | Where-Object { $null -eq $_ }).Count | Should -Be $NullCount
             ConvertTo-Json -InputObject $settings -Compress | Should -BeExactly $Content
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     BeforeEach {
@@ -52,7 +52,7 @@
     }
 
     It 'sends the exact bodyless GET and emits one native object on cold and warm reads' {
-        Mock Invoke-XdrIsolatedHttpRequest { @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) } } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = $json } } -ModuleName XDRInternals
 
         foreach ($read in 1..2) {
             $results = @(Get-XdrConfigurationAdvancedFeatures)
@@ -61,17 +61,17 @@
             ConvertTo-Json -InputObject $results[0] -Depth 5 -Compress | Should -BeExactly $json
         }
 
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Request.Uri -ceq $uri -and $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body') -and
-            [object]::ReferenceEquals($Request.WebSession, $connection.Session) -and
-            [object]::ReferenceEquals($Request.Headers, $connection.Headers)
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri.AbsoluteUri -ceq $expectedUri -and $Method -ceq 'Get' -and -not $Body -and $RawResponse -and $SkipHttpErrorCheck -and
+            [object]::ReferenceEquals($WebSession, $connection.Session) -and
+            [object]::ReferenceEquals($Headers, $connection.Headers)
         }
     }
 
     It 'scopes Force to the active tenant and retries after an unsuccessful refresh' {
-        $response = @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
-        Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
+        $response = @{ StatusCode = 200; Content = $json }
+        Mock Invoke-XdrPortalRequest { $response } -ModuleName XDRInternals
         $tenantA = $connection
         $null = Get-XdrConfigurationAdvancedFeatures
 
@@ -81,21 +81,20 @@
             Session = $tenantA.Session
             Headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
         }
-        $response.Settings = ConvertFrom-Json -AsHashtable -DateKind String -InputObject ($json.Replace('"SurfaceAlertDesc":true', '"SurfaceAlertDesc":false'))
+        $response.Content = ($json.Replace('"SurfaceAlertDesc":true', '"SurfaceAlertDesc":false'))
         (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeFalse
         $response.StatusCode = 403
         { Get-XdrConfigurationAdvancedFeatures -Force } | Should -Throw '*HTTP 403*'
         $response.StatusCode = 200
-        $response.Settings = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
-        $response.InvalidJson = $false
+        $response.Content = $json
         (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeTrue
-        $response.Settings = ConvertFrom-Json -AsHashtable -DateKind String -InputObject ($json.Replace('"SurfaceAlertDesc":true', '"SurfaceAlertDesc":false'))
+        $response.Content = ($json.Replace('"SurfaceAlertDesc":true', '"SurfaceAlertDesc":false'))
         (Get-XdrConfigurationAdvancedFeatures -Force).SurfaceAlertDesc | Should -BeFalse
         (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeFalse
 
         $connection = $tenantA
         (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeTrue
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 5
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 5
     }
 
     It 'rejects <Label> before caching and keeps body and header values out of the error' -ForEach @(
@@ -121,11 +120,8 @@
         } else {
             $Content
         }
-        $response = @{ StatusCode = 200; InvalidJson = $Expected -eq '*invalid JSON*' }
-        if (-not $response.InvalidJson) {
-            $response.Settings = ConvertFrom-Json -InputObject $body -AsHashtable -NoEnumerate -DateKind String
-        }
-        Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
+        $response = @{ StatusCode = 200; Content = $body }
+        Mock Invoke-XdrPortalRequest { $response } -ModuleName XDRInternals
 
         $errorsBefore = @($global:Error)
         $emitted = [System.Collections.Generic.List[object]]::new()
@@ -135,16 +131,15 @@
         [System.Management.Automation.PSSerializer]::Serialize($newErrors, 12) |
             Should -Not -Match '(Request|Response)FixtureMarker'
 
-        $response.Settings = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
-        $response.InvalidJson = $false
+        $response.Content = $json
         (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeTrue
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'rejects a tenant change during the request' {
-        Mock Invoke-XdrIsolatedHttpRequest {
+        Mock Invoke-XdrPortalRequest {
             $connection.Headers['x-tid'] = 'tenant-b'
-            @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
+            @{ StatusCode = 200; Content = $json }
         } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot {
             [pscustomobject]@{
@@ -157,7 +152,7 @@
 
         { Get-XdrConfigurationAdvancedFeatures } | Should -Throw '*connection changed*'
         { Get-XdrConfigurationAdvancedFeatures } | Should -Throw '*matching tenant headers*'
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         $cache = & (Get-Module XDRInternals) { Get-XdrCache -CacheKey GetXdrConfigurationAdvancedFeatures -TenantId tenant-a }
         $cache | Should -BeNullOrEmpty
     }
@@ -212,11 +207,8 @@
                 }
             }
 
-            Mock Invoke-XdrIsolatedHttpRequest {
-                $Request.Uri = "$sourceUri/reader"
-                $Request.ConnectionTimeoutSeconds = 3
-                $Request.OperationTimeoutSeconds = 3
-                & $nativeTransport -Request $Request -Send $Send
+            Mock Invoke-XdrPortalRequest {
+                & $nativeTransport -Uri "$sourceUri/reader" -Method $Method -WebSession $WebSession -Headers $Headers -RawResponse:$RawResponse -SkipHttpErrorCheck:$SkipHttpErrorCheck -TimeoutSeconds 3
             } -ModuleName XDRInternals
 
             if ($Status -eq '200 OK') {

@@ -224,6 +224,8 @@ Describe 'Confirmed Defender portal mutation transport' {
                 }
                 else {
                     $failure.Exception.Message | Should -Match "HTTP $status.*unconfirmed"
+                    $failure.FullyQualifiedErrorId | Should -BeLike 'XdrPortalWriteOutcomeUnconfirmed,*'
+                    [int]$failure.Exception.InnerException.Response.StatusCode | Should -Be $status
                     $response | Should -BeNullOrEmpty
                 }
                 $read.result | Should -Be 'redirected'
@@ -244,5 +246,107 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $finished.Dispose()
             }
         }
+    }
+}
+
+Describe 'Unconfirmed Defender portal writes' {
+    It 'reports a single dispatch with the original exception on <Failure>' -ForEach @(
+        @{ Failure = 'timeout'; Reason = 'timed out' }
+        @{ Failure = 'disconnect'; Reason = 'interrupted' }
+        @{ Failure = 'reset'; Reason = 'interrupted' }
+        @{ Failure = 'truncated response'; Reason = 'interrupted' }
+    ) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $finished = [Threading.ManualResetEventSlim]::new($false)
+        $listener.Start()
+        $job = $null
+        try {
+            $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/write"
+            $job = Start-ThreadJob -ArgumentList $listener, $finished, $Failure -ScriptBlock {
+                param($Listener, $Finished, $Failure)
+                while (-not $Finished.IsSet -or $Listener.Pending()) {
+                    if (-not $Listener.Pending()) {
+                        $null = $Finished.Wait(15)
+                        continue
+                    }
+                    $client = $Listener.AcceptTcpClient()
+                    try {
+                        $client.ReceiveTimeout = 3000
+                        $stream = $client.GetStream()
+                        $reader = [IO.StreamReader]::new($stream)
+                        $reader.ReadLine()
+                        while ($line = $reader.ReadLine()) {
+                            if ($line -match '^Content-Length: (\d+)$') { $length = [int]$Matches[1] }
+                        }
+                        $body = [char[]]::new($length)
+                        $null = $reader.ReadBlock($body, 0, $length)
+                        if (-join $body -cne '{"fixture":true}') { throw 'Unexpected request body.' }
+                        switch ($Failure) {
+                            'timeout' { $null = $Finished.Wait(5000) }
+                            'reset' { $client.Client.LingerState = [Net.Sockets.LingerOption]::new($true, 0) }
+                            'truncated response' {
+                                $bytes = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 100`r`nConnection: close`r`n`r`n{")
+                                $stream.Write($bytes)
+                            }
+                        }
+                    } finally {
+                        $client.Dispose()
+                    }
+                }
+            }
+
+            InModuleScope XDRInternals -Parameters @{ Origin = $uri; Reason = $Reason } {
+                $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $session.MaximumRetryCount = 3
+                $session.MaximumRedirection = 4
+                $failure = { Invoke-XdrPortalWriteRequest -Uri $Origin -Method Post -Body '{"fixture":true}' -WebSession $session -TimeoutSeconds 2 } |
+                    Should -Throw -PassThru
+                $failure.FullyQualifiedErrorId | Should -BeLike 'XdrPortalWriteOutcomeUnconfirmed,*'
+                $failure.CategoryInfo.Category | Should -Be 'InvalidResult'
+                $failure.Exception.Message | Should -BeLike "*$Reason*Verify the current state in the original tenant before retrying."
+                $failure.Exception.InnerException | Should -Not -BeNullOrEmpty
+                $session.MaximumRetryCount | Should -Be 3
+                $session.MaximumRedirection | Should -Be 4
+            }
+            $finished.Set()
+            $requests = @(Receive-Job -Job $job -Wait -ErrorAction Stop)
+            $requests | Should -HaveCount 1
+            $requests[0] | Should -BeLike 'POST /write HTTP/*'
+        } finally {
+            $finished.Set()
+            if ($job) { Remove-Job $job -Force }
+            $listener.Stop()
+            $finished.Dispose()
+        }
+    }
+}
+
+Describe 'Defender portal write error identity' {
+    It 'preserves the original exception for <Label>' -ForEach @(
+        @{
+            Label = 'a timeout'
+            Exception = [OperationCanceledException]::new('Canceled', [TimeoutException]::new('Timeout'))
+            Unconfirmed = $true
+        }
+        @{
+            Label = 'a pre-send connection error'
+            Exception = [Net.Http.HttpRequestException]::new(
+                [Net.Http.HttpRequestError]::ConnectionError, 'Connection refused', $null, $null
+            )
+            Unconfirmed = $false
+        }
+    ) {
+        Mock Invoke-XdrPortalRequest { throw $Exception } -ModuleName XDRInternals
+        InModuleScope XDRInternals -Parameters @{ Original = $Exception; Unconfirmed = $Unconfirmed } {
+            $failure = { Invoke-XdrPortalWriteRequest -Uri 'http://127.0.0.1/write' -Method Post -Body '{}' } |
+                Should -Throw -PassThru
+            if ($Unconfirmed) {
+                $failure.FullyQualifiedErrorId | Should -BeLike 'XdrPortalWriteOutcomeUnconfirmed,*'
+                [object]::ReferenceEquals($failure.Exception.InnerException, $Original) | Should -BeTrue
+            } else {
+                [object]::ReferenceEquals($failure.Exception, $Original) | Should -BeTrue
+            }
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 }

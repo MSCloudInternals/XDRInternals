@@ -321,21 +321,7 @@ function Send-XdrSentinelBatch {
 
         $errorId = 'XdrSentinelBatchUnconfirmed'
         $category = 'WriteError'
-        $response = Invoke-XdrIsolatedHttpRequest -Request @{
-            Uri = $uri
-            Method = 'Post'
-            Headers = $headers
-            Body = $body
-            ContentType = $contentType
-        } -Send {
-            param($Request)
-            try {
-                $status = (Microsoft.PowerShell.Utility\Invoke-WebRequest @Request -UseBasicParsing -MaximumRedirection 0 -Verbose:$false -Debug:$false -ErrorAction Stop).StatusCode
-            } catch {
-                $status = $_.Exception.Response.StatusCode
-            }
-            if ($status) { [pscustomobject]@{ StatusCode = [int]$status } }
-        }
+        $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -Headers $headers -Body $json -ContentType $contentType -RawResponse -SkipHttpErrorCheck
         if ($response.StatusCode -ne 200) { throw 'The original POST did not return HTTP 200.' }
     }
     catch {

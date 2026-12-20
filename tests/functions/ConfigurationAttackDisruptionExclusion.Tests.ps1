@@ -1,6 +1,6 @@
 ﻿Describe 'Get-XdrConfigurationAttackDisruptionExclusion' -Tag 'Functions' {
     BeforeAll {
-        $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag'
+        $expectedUri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag'
         $empty = '{"ExclusionType":"DeviceTag","Exclusions":[]}'
         $populated = '{"Exclusions":[{"Fixture":"value"},{"DifferentFixture":null}],"ExclusionType":"DeviceTag"}'
     }
@@ -19,8 +19,8 @@
         }
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
-        $response = @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $empty -AsHashtable) }
-        Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
+        $response = @{ StatusCode = 200; Content = $empty }
+        Mock Invoke-XdrPortalRequest { $response } -ModuleName XDRInternals
     }
 
     AfterEach {
@@ -34,11 +34,11 @@
             $objects[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
             ConvertTo-Json -InputObject $objects[0] -Compress | Should -BeExactly $empty
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Request.Uri -ceq $uri -and $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body') -and
-            [object]::ReferenceEquals($Request.WebSession, $connection.Session) -and
-            [object]::ReferenceEquals($Request.Headers, $connection.Headers)
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri.AbsoluteUri -ceq $expectedUri -and $Method -ceq 'Get' -and -not $Body -and $RawResponse -and $SkipHttpErrorCheck -and
+            [object]::ReferenceEquals($WebSession, $connection.Session) -and
+            [object]::ReferenceEquals($Headers, $connection.Headers)
         }
         $entry = & (Get-Module XDRInternals) { Get-XdrCache -CacheKey GetXdrConfigurationAttackDisruptionExclusionDeviceTag -TenantId tenant-a }
         ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -BeGreaterOrEqual 30
@@ -54,25 +54,25 @@
             Session = $tenantA.Session
             Headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
         }
-        $response.Settings = ConvertFrom-Json -InputObject $populated -AsHashtable
+        $response.Content = $populated
         ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Depth 4 -Compress | Should -BeExactly $populated
         $response.StatusCode = 403
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag -Force } | Should -Throw '*HTTP 403*'
         $response.StatusCode = 200
-        $response.Settings = ConvertFrom-Json -InputObject $empty -AsHashtable
+        $response.Content = $empty
         ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Compress | Should -BeExactly $empty
         $connection = $tenantA
         ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Compress | Should -BeExactly $empty
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 4
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 4
     }
 
     It 'preserves benign completion metadata and unknown fields on cold and warm reads' {
         $complete = '{"Exclusions":[{"Fixture":null}],"ExclusionType":"DeviceTag","totalCount":1,"Count":"1","nextLink":null,"continuation":false,"@odata.deltaLink":"checkpoint","hasMore":false,"isPartial":false,"success":true,"errors":[],"Other":{"state":"uninterpreted"}}'
-        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        $response.Content = $complete
         foreach ($read in 1..2) {
             ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Depth 4 -Compress | Should -BeExactly $complete
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'preserves a lower reported count represented as <Label>' -ForEach @(
@@ -80,11 +80,11 @@
         @{ Label = 'a numeric string'; CountJson = '"0"' }
     ) {
         $complete = '{"ExclusionType":"DeviceTag","Exclusions":[{"Fixture":null}],"totalCount":' + $CountJson + '}'
-        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        $response.Content = $complete
         foreach ($read in 1..2) {
             ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Depth 4 -Compress | Should -BeExactly $complete
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'rejects <Label> before caching' -ForEach @(
@@ -117,20 +117,19 @@
         @{ Label = 'a reported count exceeding the row count'; Body = '{"ExclusionType":"DeviceTag","Exclusions":[],"totalCount":1}'; Expected = '*failure or incomplete*' }
     ) {
         if ($Status) { $response.StatusCode = $Status }
-        if ($InvalidJson) { $response.InvalidJson = $true }
-        if ($PartialResponse) { $response.PartialResponse = $true }
-        if ($Body) { $response.Settings = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate }
+        if ($InvalidJson) { $response.Content = '{"Marker":"ResponseFixtureMarker"' }
+        if ($PartialResponse) { $response.Headers = @{ 'x-ms-continuation' = 'synthetic' } }
+        if ($Body) { $response.Content = $Body
         if (-not $Expected) { $Expected = '*Defender XDR DeviceTag exclusion object*' }
         $errorsBefore = @($global:Error)
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag } | Should -Throw $Expected
         $newErrors = @($global:Error | Where-Object { $_ -notin $errorsBefore })
         [System.Management.Automation.PSSerializer]::Serialize($newErrors, 12) | Should -Not -Match 'ResponseFixtureMarker'
         $response.StatusCode = 200
-        $response.InvalidJson = $false
-        $response.PartialResponse = $false
-        $response.Settings = ConvertFrom-Json -InputObject $empty -AsHashtable
+        $response.Headers = @{}
+        $response.Content = $empty
         ConvertTo-Json -InputObject (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag) -Compress | Should -BeExactly $empty
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'reads the exact device route and preserves the returned property and row order for <Type>' -ForEach @(
@@ -138,27 +137,27 @@
         @{ Type = 'DeviceTag'; Path = 'DeviceTag'; Json = '{"ExclusionType":"DeviceTag","Exclusions":[]}' }
         @{ Type = 'DefaultDeviceTag'; Path = 'deviceTag/default'; Json = '{"DefaultIdentifiers":["second","first"],"ExclusionType":"DeviceTag"}' }
     ) {
-        $response.Settings = ConvertFrom-Json -InputObject $Json -AsHashtable
+        $response.Content = $Json
         $deviceUri = "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/$Path"
         foreach ($force in $false, $false, $true) {
             $result = @(Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope $Type.ToLowerInvariant() -Force:$force)
             $result.Count | Should -Be 1
             ConvertTo-Json -InputObject $result[0] -Depth 4 -Compress | Should -BeExactly $Json
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
-            $Request.Uri -ceq $deviceUri -and $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $Uri -ceq $deviceUri -and $Method -ceq 'Get' -and -not $Body
         }
     }
 
     It 'keeps DeviceTag and IP cache entries independent' {
         $null = Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
 
         $response.StatusCode = 403
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope IP } | Should -Throw '*HTTP 403*'
         (Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope DeviceTag).Exclusions.Count | Should -Be 0
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
 
@@ -166,16 +165,16 @@
         @{ IdentityScope = 'Specific'; Path = 'Identity'; Json = '{"Exclusions":[{"Fixture":2},{"Fixture":1}],"ExclusionType":"Identity"}' }
         @{ IdentityScope = 'Global'; Path = 'Identity/global-exclusion'; Json = '{"IsGlobalyExcluded":false,"count":1,"ExclusionType":"Identity"}' }
     ) {
-        $response.Settings = ConvertFrom-Json -InputObject $Json -AsHashtable
+        $response.Content = $Json
         $identityUri = "https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/$Path"
         $first = @(Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope $IdentityScope.ToLowerInvariant())
         $second = Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope $IdentityScope
         $first.Count | Should -Be 1
         ConvertTo-Json -InputObject $first[0] -Depth 4 -Compress | Should -BeExactly $Json
         ConvertTo-Json -InputObject $second -Depth 4 -Compress | Should -BeExactly $Json
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Request.Uri -ceq $identityUri -and $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri -ceq $identityUri -and $Method -ceq 'Get' -and -not $Body
         }
     }
 
@@ -186,20 +185,20 @@
         @{ Label = 'a wrong discriminator'; Json = '{"ExclusionType":"identity","IsGlobalyExcluded":false}'; Expected = '*ExclusionType*' }
         @{ Label = 'a continuation'; Json = '{"ExclusionType":"Identity","IsGlobalyExcluded":false,"count":1,"nextLink":"fixture"}'; Expected = '*incomplete*' }
     ) {
-        $response.Settings = ConvertFrom-Json -InputObject $Json -AsHashtable
+        $response.Content = $Json
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global } | Should -Throw $Expected
-        $response.Settings = ConvertFrom-Json -InputObject '{"ExclusionType":"Identity","IsGlobalyExcluded":true}' -AsHashtable
+        $response.Content = '{"ExclusionType":"Identity","IsGlobalyExcluded":true}'
         (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global)['IsGlobalyExcluded'] | Should -BeTrue
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'keeps Identity global and specific cache entries independent when one is unavailable' {
-        $response.Settings = ConvertFrom-Json -InputObject '{"ExclusionType":"Identity","Exclusions":[]}' -AsHashtable
+        $response.Content = '{"ExclusionType":"Identity","Exclusions":[]}'
         (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Specific).Exclusions.Count | Should -Be 0
         $response.StatusCode = 403
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Global } | Should -Throw '*HTTP 403*'
         (Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope Specific).Exclusions.Count | Should -Be 0
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'rejects invalid selections before using the connection or cache' {
@@ -209,7 +208,7 @@
         { Get-XdrConfigurationAttackDisruptionExclusion -Area User -Scope IP } | Should -Throw '*Specific or Global*'
         { Get-XdrConfigurationAttackDisruptionExclusion -Area Device -Scope Global } | Should -Throw '*Specify -Scope IP*'
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
     }
 
     Context 'Multiple scopes' {
@@ -224,12 +223,12 @@
             $requests = [System.Collections.Generic.List[string]]::new()
             $state = @{ Connection = $connection }
             Mock Get-XdrPortalConnectionSnapshot { $state.Connection } -ModuleName XDRInternals
-            Mock Invoke-XdrIsolatedHttpRequest {
+            Mock Invoke-XdrPortalRequest {
                 $root = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/'
-                $Request.Uri | Should -BeLike "$root*"
-                $Request.Method | Should -BeExactly 'Get'
-                $Request.ContainsKey('Body') | Should -BeFalse
-                $path = $Request.Uri.Substring($root.Length)
+                $Uri | Should -BeLike "$root*"
+                $Method | Should -BeExactly 'Get'
+                $Body | Should -BeFalse
+                $path = $Uri.AbsoluteUri.Substring($root.Length)
                 $requests.Add($path)
                 if ($state.SwitchAt -ceq $path) {
                     $state.Connection = [pscustomobject]@{
@@ -240,7 +239,7 @@
                     }
                 }
                 if ($state.Deny -ceq $path) { return @{ StatusCode = 403 } }
-                @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $fixtures[$path] -AsHashtable) }
+                @{ StatusCode = 200; Content = $fixtures[$path] }
             } -ModuleName XDRInternals
         }
 
@@ -325,7 +324,7 @@ Describe 'Partial response headers over the native portal transport' -Tag 'Funct
         $job = $null
         try {
             $listener.Start()
-            $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/settings"
+            $expectedUri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/settings"
             $headerBlock = $Headers -join "`r`n"
             $job = Start-ThreadJob -ArgumentList $listener, $headerBlock -ScriptBlock {
                 param($Listener, $HeaderBlock)

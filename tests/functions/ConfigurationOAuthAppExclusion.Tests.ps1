@@ -1,6 +1,6 @@
 ﻿Describe 'Get-XdrConfigurationOAuthAppExclusion' -Tag 'Functions' {
     BeforeAll {
-        $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
+        $expectedUri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
         $empty = '{"ExclusionType":"OAuthApplication","Exclusions":[]}'
         $populated = '{"Exclusions":[{"Fixture":"value"},{"DifferentFixture":null}],"ExclusionType":"OAuthApplication"}'
     }
@@ -19,8 +19,8 @@
         }
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
-        $response = @{ StatusCode = 200; Settings = (ConvertFrom-Json -InputObject $empty -AsHashtable) }
-        Mock Invoke-XdrIsolatedHttpRequest { $response } -ModuleName XDRInternals
+        $response = @{ StatusCode = 200; Content = $empty }
+        Mock Invoke-XdrPortalRequest { $response } -ModuleName XDRInternals
     }
 
     AfterEach {
@@ -34,11 +34,11 @@
             $objects[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
             ConvertTo-Json -InputObject $objects[0] -Compress | Should -BeExactly $empty
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Request.Uri -ceq $uri -and $Request.Method -ceq 'Get' -and -not $Request.ContainsKey('Body') -and $Request.RejectPartialResponse -and
-            [object]::ReferenceEquals($Request.WebSession, $connection.Session) -and
-            [object]::ReferenceEquals($Request.Headers, $connection.Headers)
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri.AbsoluteUri -ceq $expectedUri -and $Method -ceq 'Get' -and -not $Body -and $RawResponse -and $SkipHttpErrorCheck -and
+            [object]::ReferenceEquals($WebSession, $connection.Session) -and
+            [object]::ReferenceEquals($Headers, $connection.Headers)
         }
         $entry = & (Get-Module XDRInternals) { Get-XdrCache -CacheKey GetXdrConfigurationOAuthAppExclusion -TenantId tenant-a }
         ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -BeGreaterOrEqual 30
@@ -54,32 +54,32 @@
             Session = $tenantA.Session
             Headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
         }
-        $response.Settings = ConvertFrom-Json -InputObject $populated -AsHashtable
+        $response.Content = $populated
         ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $populated
         $response.StatusCode = 403
         { Get-XdrConfigurationOAuthAppExclusion -Force } | Should -Throw '*HTTP 403*'
         $response.StatusCode = 200
-        $response.Settings = ConvertFrom-Json -InputObject $empty -AsHashtable
+        $response.Content = $empty
         ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Compress | Should -BeExactly $empty
         $connection = $tenantA
         ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Compress | Should -BeExactly $empty
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 4
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 4
     }
 
     It 'rejects a stale tenant selector before refreshing or dispatching' {
         & (Get-Module XDRInternals) { Set-XdrCache -CacheKey XdrTenantId -Value tenant-b -TTLMinutes 30 }
         { Get-XdrConfigurationOAuthAppExclusion -Force } | Should -Throw '*selector conflicts*'
         Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'preserves benign completion metadata and unknown fields on cold and warm reads' {
         $complete = '{"Exclusions":[{"Fixture":null}],"ExclusionType":"OAuthApplication","totalCount":1,"Count":"1","nextLink":null,"continuation":false,"@odata.deltaLink":"checkpoint","hasMore":false,"isPartial":false,"success":true,"errors":[],"Other":{"state":"uninterpreted"}}'
-        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        $response.Content = $complete
         foreach ($read in 1..2) {
             ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $complete
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'preserves a lower reported count represented as <Label>' -ForEach @(
@@ -87,11 +87,11 @@
         @{ Label = 'a numeric string'; CountJson = '"0"' }
     ) {
         $complete = '{"ExclusionType":"OAuthApplication","Exclusions":[{"Fixture":null}],"totalCount":' + $CountJson + '}'
-        $response.Settings = ConvertFrom-Json -InputObject $complete -AsHashtable
+        $response.Content = $complete
         foreach ($read in 1..2) {
             ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Depth 4 -Compress | Should -BeExactly $complete
         }
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'rejects <Label> before caching' -ForEach @(
@@ -122,19 +122,18 @@
         @{ Label = 'a reported count exceeding the row count'; Body = '{"ExclusionType":"OAuthApplication","Exclusions":[],"totalCount":1}'; Expected = '*failure or incomplete*' }
     ) {
         if ($Status) { $response.StatusCode = $Status }
-        if ($InvalidJson) { $response.InvalidJson = $true }
-        if ($PartialResponse) { $response.PartialResponse = $true }
-        if ($Body) { $response.Settings = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate }
+        if ($InvalidJson) { $response.Content = '{"Marker":"ResponseFixtureMarker"' }
+        if ($PartialResponse) { $response.Headers = @{ 'x-ms-continuation' = 'synthetic' } }
+        if ($Body) { $response.Content = $Body
         if (-not $Expected) { $Expected = '*complete Defender XDR OAuth app exclusions object*' }
         $errorsBefore = @($global:Error)
         { Get-XdrConfigurationOAuthAppExclusion } | Should -Throw $Expected
         $newErrors = @($global:Error | Where-Object { $_ -notin $errorsBefore })
         [System.Management.Automation.PSSerializer]::Serialize($newErrors, 12) | Should -Not -Match 'ResponseFixtureMarker'
         $response.StatusCode = 200
-        $response.InvalidJson = $false
-        $response.PartialResponse = $false
-        $response.Settings = ConvertFrom-Json -InputObject $empty -AsHashtable
+        $response.Headers = @{}
+        $response.Content = $empty
         ConvertTo-Json -InputObject (Get-XdrConfigurationOAuthAppExclusion) -Compress | Should -BeExactly $empty
-        Should -Invoke Invoke-XdrIsolatedHttpRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 }

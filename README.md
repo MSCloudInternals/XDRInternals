@@ -48,8 +48,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 
 | Cmdlet | Description |
 | --- | --- |
-| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IPv4 host exclusions. |
-| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IPv4 host exclusion. |
+| Add-XdrIdentityDetectionExclusion                               | Adds detection-specific Defender for Identity IP host or domain exclusions. |
+| Add-XdrIdentityGlobalExclusion                                  | Adds a global Defender for Identity IP host or domain exclusion. |
 | Connect-XdrByBrowser                                            | Authenticates to Microsoft Defender XDR using an interactive browser sign-in. |
 | Connect-XdrByCredential                                         | Authenticates to Microsoft Defender XDR using username, password, and optional TOTP MFA. |
 | Connect-XdrByEstsCookie                                         | Establishes an authenticated session to the Microsoft Defender XDR portal. |
@@ -186,8 +186,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
-| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IPv4 host exclusions. |
-| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IPv4 host exclusion. |
+| Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IP host or domain exclusions. |
+| Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IP host or domain exclusion. |
 | Set-XdrAdvancedHuntingFunction                                  | Updates an existing Advanced Hunting function in Microsoft Defender XDR. |
 | Set-XdrAzureDataExplorerConnection                              | Configures Azure Data Explorer connection settings for export cmdlets. |
 | Set-XdrCloudAppsDiscoveredApp                                   | Updates a discovered app note in Microsoft Defender for Cloud Apps. |

@@ -44,6 +44,18 @@
         { Get-XdrIdentityExclusionEntity -ExclusionType Computer } | Should -Throw '*invalid or duplicate entity*'
     }
 
+    It 'rejects a picker error wrapped in an empty result' {
+        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 0; value = @(); error = 'Service error' })
+        { Get-XdrIdentityExclusionEntity -ExclusionType User } | Should -Throw '*Invalid identity exclusion page*'
+    }
+
+    It 'rejects a noncanonical persisted member ID before writing' {
+        $pages.Enqueue(@([pscustomobject]@{ Id = '{' + $id + '}'; ExclusionType = 'User' }))
+        { Add-XdrIdentityGlobalExclusion -ExclusionType User -EntityId $id -Confirm:$false } |
+            Should -Throw '*invalid security principal ID*'
+        $writes.Count | Should -Be 0
+    }
+
     It 'adds a picker user ID to the global collection and verifies membership' {
         $pages.Enqueue(@())
         $pages.Enqueue(@([pscustomobject]@{ Id = $id; ExclusionType = 'User'; SystemDisplayName = 'Fixture' }))

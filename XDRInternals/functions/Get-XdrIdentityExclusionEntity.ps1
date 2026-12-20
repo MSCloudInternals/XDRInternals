@@ -48,12 +48,7 @@
         $uri = 'https://security.microsoft.com/apiproxy/aatp/odata/SearchSecurityPrincipals?$count=true&$top={0}&$skip={1}' -f $pageSize, $items.Count
         $response = Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $connection.Session -Headers $connection.Headers -TimeoutSeconds 30 -ErrorAction Stop
         Assert-XdrPortalConnection -Connection $connection
-        if ($response -isnot [pscustomobject] -or $response.value -isnot [array] -or
-            ($response.'@odata.count' -isnot [int] -and $response.'@odata.count' -isnot [long]) -or
-            $response.'@odata.count' -lt 0 -or $response.'@odata.count' -gt $script:XdrIdentityExclusionReadLimit -or
-            $null -ne $response.'@odata.nextLink') {
-            throw 'The identity exclusion picker returned an invalid or oversized collection. Narrow the search and retry.'
-        }
+        Assert-XdrIdentityExclusionPage -Page $response
         if ($null -eq $total) { $total = $response.'@odata.count' }
         $remaining = $total - $items.Count
         if ($response.'@odata.count' -ne $total -or $response.value.Length -gt [Math]::Min($remaining, $pageSize) -or

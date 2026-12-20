@@ -68,6 +68,14 @@
                     throw 'A Defender for Identity domain exclusion has conflicting identifiers.'
                 }
             }
+            if ($ExclusionType -cne 'DomainName') {
+                $entityId = [guid]::Empty
+                if ($key -isnot [string] -or -not [guid]::TryParseExact($key, 'D', [ref]$entityId) -or
+                    $entityId -eq [guid]::Empty -or
+                    -not [string]::Equals($key, $entityId.ToString('D'), [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'The Defender for Identity collection contains an invalid security principal ID.'
+                }
+            }
             if (-not $index.TryAdd($key, $row)) {
                 throw 'The Defender for Identity collection contains duplicate effective identifiers.'
             }

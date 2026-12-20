@@ -32,7 +32,7 @@
     param (
         [Parameter()]
         [ValidateNotNullOrEmpty()]
-        [ArgumentCompletions('User', 'Computer', 'DomainName', 'Subnet')]
+        [ValidateSet('User', 'Computer', 'DomainName', 'Subnet')]
         [string]$ExclusionType
     )
 

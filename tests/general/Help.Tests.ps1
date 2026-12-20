@@ -82,6 +82,17 @@ foreach ($command in $commands) {
 			$parameters = $command.ParameterSets.Parameters | Sort-Object -Property Name -Unique | Where-Object Name -NotIn $common
 			$parameterNames = $parameters.Name
 			$HelpParameterNames = $Help.Parameters.Parameter.Name | Sort-Object -Unique
+			# Help syntax items omit set names. Match each set by its non-common parameters.
+			$syntaxByParameters = @{}
+			foreach ($syntax in $Help.Syntax.SyntaxItem) {
+				$signature = ($syntax.Parameter.Name | Where-Object { $_ -notin $common } | Sort-Object) -join ','
+				$syntaxByParameters[$signature] = $syntax
+			}
+			$syntaxBySet = @{}
+			foreach ($set in $command.ParameterSets) {
+				$signature = ($set.Parameters.Name | Where-Object { $_ -notin $common } | Sort-Object) -join ','
+				$syntaxBySet[$set.Name] = $syntaxByParameters[$signature]
+			}
 			foreach ($parameter in $parameters) {
 				$parameterName = $parameter.Name
 				$parameterHelp = $Help.parameters.parameter | Where-Object Name -EQ $parameterName
@@ -91,9 +102,16 @@ foreach ($command in $commands) {
 					$parameterHelp.Description.Text | Should -Not -BeNullOrEmpty
 				}
                 
-				$codeMandatory = $parameter.IsMandatory.toString()
-				It "help for $parameterName parameter in $commandName has correct Mandatory value" -TestCases @{ parameterHelp = $parameterHelp; codeMandatory = $codeMandatory } {
-					$parameterHelp.Required | Should -Be $codeMandatory
+				$requirements = foreach ($set in $command.ParameterSets) {
+					$setParameter = $set.Parameters | Where-Object Name -EQ $parameterName
+					if ($null -eq $setParameter) { continue }
+					$syntaxParameter = $syntaxBySet[$set.Name].Parameter | Where-Object Name -EQ $parameterName
+					@{ Set = $set.Name; Expected = $setParameter.IsMandatory.ToString(); Actual = $syntaxParameter.Required }
+				}
+				It "help syntax for $parameterName in $commandName has correct Mandatory values" -TestCases @{ Requirements = $requirements } {
+					foreach ($requirement in $Requirements) {
+						$requirement.Actual | Should -Be $requirement.Expected -Because "of parameter set $($requirement.Set)"
+					}
 				}
                 
 				if ($HelpTestSkipParameterType[$commandName] -contains $parameterName) { continue }

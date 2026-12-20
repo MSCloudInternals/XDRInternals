@@ -1,4 +1,4 @@
-﻿function Add-XdrConfigurationAttackDisruptionUserExclusion {
+﻿function New-XdrConfigurationAttackDisruptionUserExclusion {
     <#
     .SYNOPSIS
         Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption.
@@ -35,7 +35,7 @@
         Previews the operation without connecting or sending requests.
 
     .EXAMPLE
-        Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName $user.displayName -AadId $user.ids.aad -WhatIf
+        New-XdrConfigurationAttackDisruptionUserExclusion -DisplayName $user.displayName -AadId $user.ids.aad -WhatIf
 
     .OUTPUTS
         PSCustomObject

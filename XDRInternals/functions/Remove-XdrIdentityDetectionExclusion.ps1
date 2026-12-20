@@ -19,7 +19,8 @@
         The exact SecurityAlertTypeName from the current exclusion catalog.
 
     .PARAMETER ExclusionType
-        Select Subnet, DomainName, User, or Computer.
+        Select Subnet, DomainName, User, or Computer. IpAddress and DomainName
+        imply their respective types. EntityId requires User or Computer.
 
     .PARAMETER IpAddress
         One or more distinct IPv4 or IPv6 address literals or CIDR networks.
@@ -29,7 +30,8 @@
         accepted. Wildcards, IP addresses and trailing dots are rejected.
 
     .PARAMETER EntityId
-        One or more resolved user or computer GUIDs returned by Get-XdrIdentityExclusionEntity.
+        One or more resolved user or computer GUIDs. You can pipe resolved records
+        from Get-XdrIdentityExclusionEntity to supply both EntityId and ExclusionType.
 
     .PARAMETER Confirm
         Prompts before connecting or changing the explicitly selected scope.
@@ -38,18 +40,23 @@
         Shows the intended change without connecting, reading, or changing an exclusion.
 
     .EXAMPLE
-        Remove-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -ExclusionType Subnet -IpAddress '192.0.2.4' -WhatIf
+        Remove-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -IpAddress '192.0.2.4' -WhatIf
     .EXAMPLE
-        Remove-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -ExclusionType DomainName -DomainName 'example.com' -WhatIf
+        Remove-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -DomainName 'example.com' -WhatIf
+    .EXAMPLE
+        Get-XdrIdentityExclusionEntity -ExclusionType User | Remove-XdrIdentityDetectionExclusion -DetectionName $detection.SecurityAlertTypeName -WhatIf
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Subnet', SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param (
-        [Parameter(Mandatory, Position = 0)]
+        [Parameter(Mandatory, Position = 0, ValueFromPipelineByPropertyName)]
         [ValidatePattern('(?-i)\A[A-Za-z][A-Za-z0-9_]{0,127}\z')]
         [string]$DetectionName,
 
-        [Parameter(Mandatory, Position = 1)]
-        [ArgumentCompletions('Subnet', 'DomainName', 'User', 'Computer')]
+        [Parameter(Position = 1, ParameterSetName = 'Subnet')]
+        [Parameter(Position = 1, ParameterSetName = 'DomainName')]
+        [Parameter(Mandatory, Position = 1, ParameterSetName = 'Entity', ValueFromPipelineByPropertyName)]
+        [Alias('Type')]
+        [ValidateSet('User', 'Computer', 'DomainName', 'Subnet')]
         [string]$ExclusionType,
 
         [Parameter(Mandatory, Position = 2, ParameterSetName = 'Subnet')]
@@ -60,36 +67,44 @@
         [ValidateNotNullOrEmpty()]
         [string[]]$DomainName,
 
-        [Parameter(Mandatory, ParameterSetName = 'Entity')]
+        [Parameter(Mandatory, ParameterSetName = 'Entity', ValueFromPipelineByPropertyName)]
+        [Alias('Id')]
         [ValidateNotNullOrEmpty()]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid[]]$EntityId
     )
 
-    if ([string]::Equals($DetectionName, 'Global', [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Use the explicit Global exclusion cmdlet for global scope.'
-    }
-    if ($PSCmdlet.ParameterSetName -eq 'Entity') {
-        $type = Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
-        if ($type -cnotin 'User', 'Computer') { throw 'Specify ExclusionType User or Computer with EntityId.' }
-        $targets = ConvertTo-XdrIdentityExclusionEntityId -EntityId $EntityId
-        if ($PSCmdlet.ShouldProcess("identity exclusion scope $DetectionName ($($targets.Count) $type entries)", 'Remove exclusions')) {
-            Invoke-XdrIdentityMembershipExclusionChange -Scope $DetectionName -Action Remove -ExclusionType $type -Targets $targets
+    process {
+        if ([string]::Equals($DetectionName, 'Global', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Use the explicit Global exclusion cmdlet for global scope.'
         }
-        return
-    }
-    if ($PSCmdlet.ParameterSetName -eq 'DomainName') {
-        if ((Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType) -cne 'DomainName') {
-            throw 'Specify ExclusionType DomainName when using the DomainName parameter.'
+        if ($PSCmdlet.ParameterSetName -eq 'Entity') {
+            if ($MyInvocation.ExpectingInput) {
+                Assert-XdrIdentityExclusionPipelineEntity -InputObject $_
+            }
+            $type = Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType
+            if ($type -cnotin 'User', 'Computer') { throw 'Specify ExclusionType User or Computer with EntityId.' }
+            $targets = ConvertTo-XdrIdentityExclusionEntityId -EntityId $EntityId
+            if ($PSCmdlet.ShouldProcess("identity exclusion scope $DetectionName ($($targets.Count) $type entries)", 'Remove exclusions')) {
+                Invoke-XdrIdentityMembershipExclusionChange -Scope $DetectionName -Action Remove -ExclusionType $type -Targets $targets
+            }
+            return
         }
-        $domainTargets = ConvertTo-XdrIdentityExclusionDomainName -DomainName $DomainName
-        if ($PSCmdlet.ShouldProcess("identity exclusion scope $DetectionName ($($domainTargets.Count) domains)", 'Remove exclusions')) {
-            Invoke-XdrIdentityMembershipExclusionChange -Scope $DetectionName -Action Remove -ExclusionType DomainName -Targets $domainTargets
+        if ($PSCmdlet.ParameterSetName -eq 'DomainName') {
+            if (-not [string]::IsNullOrWhiteSpace($ExclusionType) -and
+                (Resolve-XdrIdentityExclusionType -ExclusionType $ExclusionType) -cne 'DomainName') {
+                throw 'Specify ExclusionType DomainName when using the DomainName parameter.'
+            }
+            $domainTargets = ConvertTo-XdrIdentityExclusionDomainName -DomainName $DomainName
+            if ($PSCmdlet.ShouldProcess("identity exclusion scope $DetectionName ($($domainTargets.Count) domains)", 'Remove exclusions')) {
+                Invoke-XdrIdentityMembershipExclusionChange -Scope $DetectionName -Action Remove -ExclusionType DomainName -Targets $domainTargets
+            }
+            return
         }
-        return
-    }
-    $targets = Resolve-XdrIdentityExclusionSubnet -ExclusionType $ExclusionType -IpAddress $IpAddress
-    if ($PSCmdlet.ShouldProcess("identity detection $DetectionName ($($targets.Count) IP exclusions)", 'Remove exclusions')) {
-        Invoke-XdrIdentitySubnetExclusionChange -Scope $DetectionName -Action Remove -Targets $targets
+        $subnetType = if ([string]::IsNullOrWhiteSpace($ExclusionType)) { 'Subnet' } else { $ExclusionType }
+        $targets = Resolve-XdrIdentityExclusionSubnet -ExclusionType $subnetType -IpAddress $IpAddress
+        if ($PSCmdlet.ShouldProcess("identity detection $DetectionName ($($targets.Count) IP exclusions)", 'Remove exclusions')) {
+            Invoke-XdrIdentitySubnetExclusionChange -Scope $DetectionName -Action Remove -Targets $targets
+        }
     }
 }

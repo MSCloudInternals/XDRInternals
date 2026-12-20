@@ -14,7 +14,7 @@
         Optional justification, up to 250 characters.
 
     .PARAMETER DomainName
-        The domain from the native Microsoft identity selection, when available.
+        The domain from the native Microsoft or Okta identity selection, when available.
 
     .PARAMETER AadId
         The Microsoft Entra user object ID.
@@ -53,6 +53,7 @@
         [string]$Notes,
 
         [Parameter(ParameterSetName = 'Microsoft')]
+        [Parameter(ParameterSetName = 'Okta')]
         [AllowEmptyString()]
         [string]$DomainName,
 

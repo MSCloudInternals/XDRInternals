@@ -69,10 +69,11 @@
         $reads.Enqueue(@())
         $rule.Identifiers = @(@{ ProviderSource = 'Okta'; OktaUserId = '00uFixture' })
         $reads.Enqueue(@($rule))
-        $null = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -OktaUserId '00uFixture' -Notes $notes -Confirm:$false
+        $null = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -OktaUserId '00uFixture' -DomainName 'corp.example.test' -Notes $notes -Confirm:$false
         $posted = $writes[0].Payload.ExclusionsToAdd[0].identifiers[0]
         $posted.ProviderSource | Should -BeExactly 'Okta'
         $posted.OktaUserId | Should -BeExactly '00uFixture'
+        $posted.DomainName | Should -BeExactly 'corp.example.test'
     }
 
     It 'does not verify a different persisted Microsoft identity' {

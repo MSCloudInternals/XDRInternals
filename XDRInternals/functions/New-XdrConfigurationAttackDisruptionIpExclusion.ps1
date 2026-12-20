@@ -26,10 +26,10 @@
         New-XdrConfigurationAttackDisruptionIpExclusion -Name 'Example' -Address '192.0.2.10', '2001:db8::/64' -WhatIf
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter(Mandatory)]
         [ValidateNotNullOrWhiteSpace()]

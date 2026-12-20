@@ -16,10 +16,10 @@
         Get-XdrConfigurationAttackDisruptionDeviceState
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [switch]$Force
@@ -44,14 +44,14 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment'
-    $settings = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'device containment'
-    if ($null -eq $settings -or $settings.get_Keys() -cnotcontains 'IsAutomatedIrContainDeviceEnabled' -or
-        $settings['IsAutomatedIrContainDeviceEnabled'] -isnot [bool]) {
+    $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'device containment'
+    if ($null -eq $settings -or $settings.PSObject.Properties.Name -cnotcontains 'IsAutomatedIrContainDeviceEnabled' -or
+        $settings.IsAutomatedIrContainDeviceEnabled -isnot [bool]) {
         throw 'Expected a Defender XDR device containment settings object with a Boolean IsAutomatedIrContainDeviceEnabled property.'
     }
 
-    foreach ($key in $settings.get_Keys()) {
-        $value = $settings[$key]
+    foreach ($key in $settings.PSObject.Properties.Name) {
+        $value = $settings.PSObject.Properties[$key].Value
         if (($key -eq 'error' -and $null -ne $value) -or
             ($key -eq 'success' -and (($value -is [bool] -and -not $value) -or
                 ($value -is [string] -and $value -eq 'false')))) {

@@ -7,7 +7,7 @@
         Locates the exact rule ID in the active tenant and verifies its absence after deletion.
 
     .PARAMETER Id
-        The Defender rule ID from the IP exclusion collection.
+        The Defender rule ID from the IP exclusion collection. Accepts Id from pipeline objects.
 
     .PARAMETER Confirm
         Prompts before changing IP exclusions in the active tenant.
@@ -24,12 +24,14 @@
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     [OutputType([void])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid]$Id
     )
 
-    if ($PSCmdlet.ShouldProcess("Defender XDR IP exclusion $Id", 'Remove')) {
-        Invoke-XdrAttackDisruptionIpExclusionChange -Id $Id -ErrorAction Stop
+    process {
+        if ($PSCmdlet.ShouldProcess("Defender XDR IP exclusion $Id", 'Remove')) {
+            Invoke-XdrAttackDisruptionIpExclusionChange -Id $Id -ErrorAction Stop
+        }
     }
 }

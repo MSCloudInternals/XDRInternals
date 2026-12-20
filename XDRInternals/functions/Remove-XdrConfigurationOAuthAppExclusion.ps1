@@ -9,7 +9,7 @@
         and preserves the rest of that rule.
 
     .PARAMETER Id
-        The rule ID returned by Get-XdrConfigurationOAuthAppExclusion.
+        The rule ID returned by Get-XdrConfigurationOAuthAppExclusion. Accepts Id from pipeline objects.
 
     .PARAMETER ObjectId
         The service principal object ID to remove when retaining other apps in the rule.
@@ -29,7 +29,7 @@
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
     [OutputType([void])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid]$Id,
 
@@ -38,13 +38,15 @@
         [guid]$ObjectId
     )
 
-    $arguments = @{ Id = $Id }
-    $target = "Defender OAuth app exclusion $Id"
-    if ($PSBoundParameters.ContainsKey('ObjectId')) {
-        $arguments.ObjectId = $ObjectId
-        $target = "Defender OAuth app $ObjectId in exclusion $Id"
-    }
-    if ($PSCmdlet.ShouldProcess($target, 'Remove')) {
-        Invoke-XdrOAuthAppExclusionChange @arguments
+    process {
+        $arguments = @{ Id = $Id }
+        $target = "Defender OAuth app exclusion $Id"
+        if ($PSBoundParameters.ContainsKey('ObjectId')) {
+            $arguments.ObjectId = $ObjectId
+            $target = "Defender OAuth app $ObjectId in exclusion $Id"
+        }
+        if ($PSCmdlet.ShouldProcess($target, 'Remove')) {
+            Invoke-XdrOAuthAppExclusionChange @arguments
+        }
     }
 }

@@ -30,7 +30,7 @@
         foreach ($force in $false, $false, $true) {
             $result = @(Get-XdrConfigurationAttackDisruptionDeviceState -Force:$force)
             $result.Count | Should -Be 1
-            $result[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            $result[0] | Should -BeOfType ([pscustomobject])
             ConvertTo-Json -InputObject $result[0] -Compress | Should -BeExactly $Json
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2

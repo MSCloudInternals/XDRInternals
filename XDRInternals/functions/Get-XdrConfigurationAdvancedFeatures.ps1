@@ -18,14 +18,14 @@
         Get-XdrConfigurationAdvancedFeatures
 
     .EXAMPLE
-        (Get-XdrConfigurationAdvancedFeatures -Force)['SurfaceAlertDesc']
+        (Get-XdrConfigurationAdvancedFeatures -Force).SurfaceAlertDesc
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Advanced features is the portal setting name')]
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [switch]$Force
@@ -50,15 +50,15 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
-    $settings = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'advanced features'
+    $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'advanced features'
     if ($null -eq $settings) {
         throw 'Expected a Defender XDR advanced features settings object.'
     }
     $knownSettings = 'RedirectAlertsToAttackStory', 'IsEnhancedTelemetryEnabled',
         'ExcludeSentinelAlertsFromXDRCorrelation', 'SurfaceAlertDesc', 'UseCasesOverIncidents'
     $hasKnownSetting = $false
-    foreach ($key in $settings.get_Keys()) {
-        $value = $settings[$key]
+    foreach ($key in $settings.PSObject.Properties.Name) {
+        $value = $settings.PSObject.Properties[$key].Value
         if (($key -eq 'error' -and $null -ne $value) -or ($key -eq 'success' -and $value -is [bool] -and -not $value)) {
             throw 'The Defender XDR advanced features response reported a failure.'
         }

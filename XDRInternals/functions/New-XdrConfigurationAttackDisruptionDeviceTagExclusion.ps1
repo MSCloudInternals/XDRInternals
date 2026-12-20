@@ -37,10 +37,10 @@
         New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name 'Lab example' -DeviceTag 'LabTag' -ExcludedFeature IsolateDevice -Enabled $false -WhatIf
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter(Mandatory)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]

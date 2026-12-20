@@ -28,7 +28,7 @@
     }
 
     It 'preserves a recognized null, omitted keys, and additional values on cold, warm, and forced reads' {
-        $partial = '{"Future":{"Flag":true,"flag":false,"Date":"2026-01-01T00:00:00Z"},"RetentionPolicy":null,"retentionPolicy":"extra","Keys":null}'
+        $partial = '{"Future":{"Flag":true,"Date":"2026-01-01T00:00:00Z"},"RetentionPolicy":null,"Keys":null}'
         Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = $partial } } -ModuleName XDRInternals
 
         foreach ($read in 'cold', 'warm', 'forced') {
@@ -44,7 +44,7 @@
         foreach ($read in 1..2) {
             $results = @(Get-XdrConfigurationAccount)
             $results.Count | Should -Be 1
-            $results[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            $results[0] | Should -BeOfType ([pscustomobject])
             ConvertTo-Json -InputObject $results[0] -Depth 5 -Compress | Should -BeExactly $json
         }
 
@@ -144,7 +144,7 @@
         @{ Status = '200 OK' }
         @{ Status = '302 Found' }
         @{ Status = '403 Forbidden' }
-        @{ Status = '200 OK'; Label = 'case-distinct keys'; Body = '{"GeoRegion":null,"geoRegion":"extra"}' }
+        @{ Status = '200 OK'; Label = 'case-distinct keys'; Invalid = '{"GeoRegion":null,"geoRegion":"extra"}' }
         @{ Status = '200 OK'; Label = 'duplicate success'; Invalid = '{"GeoRegion":null,"success":false,"success":true}' }
         @{ Status = '200 OK'; Label = 'duplicate error'; Invalid = '{"GeoRegion":null,"error":{"FixturePrivateProperty":"ResponseFixtureMarker"},"error":null}' }
         @{ Status = '200 OK'; Label = 'duplicate nested key'; Invalid = '{"GeoRegion":null,"extra":{"FixturePrivateProperty":1,"FixturePrivateProperty":2}}' }

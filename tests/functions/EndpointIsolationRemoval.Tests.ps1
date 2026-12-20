@@ -8,7 +8,7 @@
             $originalSession = $script:session
             $originalHeaders = $script:headers
             $script:defenderOrg = '88888888-aaaa-2222-3333-444444444444'
-            $script:tenantContext = @{ OrgId = $script:defenderOrg; AuthInfo = @{ TenantId = 'tenant-fixture' } }
+            $script:tenantContext = [pscustomobject]@{ OrgId = $script:defenderOrg; AuthInfo = [pscustomobject]@{ TenantId = 'tenant-fixture' } }
             $script:ruleId = '55555555-aaaa-2222-3333-444444444444'
             $script:rule = [pscustomobject]@{
                 id = $script:ruleId
@@ -22,7 +22,7 @@
             $script:rules = @($script:unrelated, $script:rule)
             Mock Update-XdrConnectionSettings {}
             Mock Get-XdrCache { $null }
-            Mock Read-XdrPortalSettingsObject { $script:tenantContext }
+            Mock Get-XdrPortalSettingsObject { $script:tenantContext }
             Mock Clear-XdrCache {}
             Mock Invoke-RestMethod { return ,$script:rules }
             Mock Invoke-XdrPortalWriteRequest { $script:rules = @($script:unrelated); 'ignored write response' }
@@ -49,7 +49,7 @@
                 $Body -ceq '{}' -and [object]::ReferenceEquals($WebSession, $originalSession) -and
                 [object]::ReferenceEquals($Headers, $originalHeaders)
             }
-            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 1 -ParameterFilter {
+            Should -Invoke Get-XdrPortalSettingsObject -Exactly -Times 1 -ParameterFilter {
                 $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
                 $Connection.TenantId -eq 'tenant-fixture' -and
                 [object]::ReferenceEquals($Connection.Session, $originalSession) -and
@@ -69,7 +69,7 @@
         It 'makes no HTTP requests or cache changes under WhatIf' {
             Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId -WhatIf
             Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
-            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 0
+            Should -Invoke Get-XdrPortalSettingsObject -Exactly -Times 0
             Should -Invoke Invoke-RestMethod -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
@@ -108,17 +108,28 @@
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
 
-        It 'rejects <Scenario> before taking a connection snapshot' -ForEach @(
-            @{ Scenario = 'an empty pipeline'; PipelineInput = @() }
-            @{ Scenario = 'an incompatible pipeline object'; PipelineInput = @([pscustomobject]@{ Unknown = 'value' }) }
-        ) {
-            Mock Get-XdrPortalConnectionSnapshot { throw 'Unexpected connection snapshot' }
-            { $PipelineInput | Remove-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Id $script:ruleId } |
-                Should -Throw '*Pipeline input is unsupported*'
-            Should -Invoke Get-XdrPortalConnectionSnapshot -Exactly -Times 0
+        It 'streams and removes each rule from the selected platform' {
+            Mock Invoke-XdrPortalWriteRequest {
+                $script:rules = @($script:rules | Where-Object { $Uri.AbsoluteUri -notlike "*/$($_.id)?*" })
+            }
+            $first = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows | Select-Object -First 1
+            $first | Should -BeOfType ([pscustomobject])
+            $first.id | Should -BeExactly $script:unrelated.id
+
+            Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows |
+                Remove-XdrEndpointConfigurationIsolationAllowRule -WhatIf
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
+
+            Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows |
+                Remove-XdrEndpointConfigurationIsolationAllowRule -Confirm:$false
+            Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 2
+            @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Count | Should -Be 0
+        }
+
+        It 'does no work for an empty pipeline' {
+            @() | Remove-XdrEndpointConfigurationIsolationAllowRule -Confirm:$false
             Should -Invoke Invoke-RestMethod -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
-            Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
 
         It 'rejects <Problem> in the <Phase> collection' -ForEach @(
@@ -190,7 +201,7 @@
                 'the wrong Entra tenant' { $script:tenantContext.AuthInfo.TenantId = 'another-tenant' }
                 'an array-valued Entra tenant' { $script:tenantContext.AuthInfo.TenantId = @('tenant-fixture') }
                 'array-valued authentication information' { $script:tenantContext.AuthInfo = @($script:tenantContext.AuthInfo) }
-                'no Defender organization' { $script:tenantContext.Remove('OrgId') }
+                'no Defender organization' { $script:tenantContext.PSObject.Properties.Remove('OrgId') }
                 'the nil Defender organization ID' { $script:tenantContext.OrgId = [guid]::Empty.ToString() }
                 'an array-valued Defender organization' { $script:tenantContext.OrgId = @($script:defenderOrg) }
             }
@@ -201,7 +212,7 @@
         }
 
         It 'rejects a connection switch during the Defender organization lookup' {
-            Mock Read-XdrPortalSettingsObject {
+            Mock Get-XdrPortalSettingsObject {
                 $script:headers = @{ 'x-tid' = 'replacement'; 'tenant-id' = 'replacement' }
                 $script:tenantContext
             }

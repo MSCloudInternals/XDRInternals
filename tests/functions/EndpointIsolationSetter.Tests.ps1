@@ -41,9 +41,9 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
                 supportedOs = 'Windows'
             }
         }
-        Mock Read-XdrPortalSettingsObject {
-            @{
-                AuthInfo = @{ TenantId = $global:__xdrIsolationSetterTest.Tenant }
+        Mock Get-XdrPortalSettingsObject {
+            [pscustomobject]@{
+                AuthInfo = [pscustomobject]@{ TenantId = $global:__xdrIsolationSetterTest.Tenant }
                 OrgId = $global:__xdrIsolationSetterTest.Org
             }
         } -ModuleName XDRInternals
@@ -110,7 +110,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         @{ Platform = 'MacOs' }
     ) {
         InModuleScope XDRInternals -Parameters @{ Os = $Platform } { $global:__xdrIsolationSetterTest.Rule.supportedOs = $Os }
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform -Force)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform -Force)[0]
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Edited name' -Description 'Edited description' -RemoteIpAddress '198.51.100.4' -PassThru -Confirm:$false
 
         $result.name | Should -BeExactly 'Edited name'
@@ -149,7 +149,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'rejects stale snapshots and unsupported top-level fields before writing' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         InModuleScope XDRInternals { $global:__xdrIsolationSetterTest.Rule.description = 'Concurrent change' }
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'New name' } |
             Should -Throw '*differs from the supplied snapshot*'
@@ -160,7 +160,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'accepts reordered root and nested objects while preserving array order and property casing' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $reorderedRoot = [ordered]@{}
         $rootNames = @($snapshot.PSObject.Properties.Name)
         [array]::Reverse($rootNames)
@@ -180,7 +180,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'rejects an array reorder or a nested key case change as a stale snapshot' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $snapshot.allowRule.opaqueField.Values = @('second', 'first')
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
             Should -Throw '*differs from the supplied snapshot*'
@@ -191,7 +191,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'treats a zero-width space difference as a stale snapshot' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $snapshot.description += [char]0x200B
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
             Should -Throw '*differs from the supplied snapshot*'
@@ -208,7 +208,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         @{ SourceShape = 'string version alias'; Location = @([pscustomobject]@{ address = '192.0.2.4'; ipVersion = '4'; prefix = $null }) }
     ) {
         $global:__xdrIsolationSetterTest.Rule.allowRule.remoteIpAddress = $Location
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' } |
             Should -Throw
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
@@ -218,7 +218,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $global:__xdrIsolationSetterTest.Rule.description = $null
         $extension = 'localPort' + [char]0x200B + 'Ranges'
         $global:__xdrIsolationSetterTest.Rule.allowRule | Add-Member -NotePropertyName $extension -NotePropertyValue $null
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' -PassThru
         $result.name | Should -BeExactly 'Updated'
         ($null -eq $result.description) | Should -BeTrue
@@ -239,7 +239,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         } else {
             $global:__xdrIsolationSetterTest.Rule.$Field = @($global:__xdrIsolationSetterTest.Rule.$Field)
         }
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
             Should -Throw '*complete Windows or MacOs*'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
@@ -252,7 +252,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         @{ Behavior = 'readback empty description'; Clears = 3 }
     ) {
         $global:__xdrIsolationSetterTest.Rule.description = if ($Behavior -eq 'readback empty description') { $null } else { '' }
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $global:__xdrIsolationSetterTest.Behavior = $Behavior
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' } |
             Should -Throw '*update could not be verified*'
@@ -263,7 +263,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'does not write when the requested values already match' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name $snapshot.name -PassThru
         $result.id | Should -BeExactly $snapshot.id
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
@@ -280,7 +280,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
             [pscustomobject]@{ address = '192.0.2.4'; ipVersion = 4; prefix = 28; extension = 'retained' }
             [pscustomobject]@{ address = '2001:db8::5'; ipVersion = 6; prefix = $null }
         )
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform $Platform)[0]
         $edit = @{ Direction = 'Outbound'; RemoteIpAddress = @('2001:db8:1::/64, 192.0.2.4/28', '198.51.100.4') }
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @edit -PassThru
         $result.allowRule.direction | Should -BeExactly 'Out'
@@ -302,7 +302,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $rule = $global:__xdrIsolationSetterTest.Rule
         $rule.allowRule.direction = 'In'
         $rule.allowRule.remoteIpAddress = @([pscustomobject]@{ address = '2001:db8::'; ipVersion = 6; prefix = 64 })
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress '198.51.100.10' -PassThru
         $result.allowRule.direction | Should -BeExactly 'In'
         $result.allowRule.remoteIpAddress.Count | Should -Be 1
@@ -313,7 +313,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $rule = $global:__xdrIsolationSetterTest.Rule
         $rule.allowRule.serviceName = 'FixtureService'
         $rule.allowRule.remoteIpAddress[0].PSObject.Properties.Remove('extension')
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -PackageFamilyName 'Fixture_8wekyb3d8bbwe' } |
             Should -Throw '*Clear the existing matcher explicitly*'
         $global:__xdrIsolationSetterTest.Behavior = 'omit cleared'
@@ -336,7 +336,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $rule = $global:__xdrIsolationSetterTest.Rule
         $rule.allowRule.packageFamilyName = 'Fixture_8wekyb3d8bbwe'
         $rule.allowRule.applicationPath = 'C:\Fixture.exe'
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $edit = @{ ServiceName = 'FixtureService'; PackageFamilyName = ''; ProcessPath = '' }
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule @edit -PassThru
         $result.allowRule.serviceName | Should -BeExactly 'FixtureService'
@@ -395,7 +395,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $rule = $global:__xdrIsolationSetterTest.Rule
         $rule.allowRule.serviceName = 'FixtureService'
         $rule.allowRule.remoteIpAddress = @()
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $result = $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Direction Inbound -PassThru
         $result.allowRule.direction | Should -BeExactly 'In'
         $result.allowRule.serviceName | Should -BeExactly 'FixtureService'
@@ -453,7 +453,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         ($null -eq $verified.allowRule.PSObject.Properties['serviceName']) | Should -BeTrue
         $fixture.Behavior = 'no rows'
         { $fixture.Rule | Set-XdrEndpointConfigurationIsolationAllowRule -ServiceName '' } | Should -Throw '*exactly one canonical item*'
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $Method -eq 'Get' }
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0 -ParameterFilter { $Method -eq 'Put' }
     }
@@ -463,7 +463,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name ('n' * 256) -Description ('d' * 256) -WhatIf
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name ('n' * 257) } | Should -Throw
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Description ('d' * 257) } | Should -Throw
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 0
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 0
     }
 
@@ -485,7 +485,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
     }
 
     It 'invalidates the original tenant without reading again after a switch during PUT' {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         $global:__xdrIsolationSetterTest.Behavior = 'switch during PUT'
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Name 'Updated' -PassThru } |
             Should -Throw '*update could not be verified*'
@@ -506,7 +506,7 @@ Describe 'Set-XdrEndpointConfigurationIsolationAllowRule' -Tag 'Functions', 'End
         @{ Behavior = 'duplicate response'; Clears = 2 }
         @{ Behavior = 'empty metadata'; Clears = 3 }
     ) {
-        $snapshot = (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
+        $snapshot = @(Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows)[0]
         InModuleScope XDRInternals -Parameters @{ Mode = $Behavior } { $global:__xdrIsolationSetterTest.Behavior = $Mode }
         { $snapshot | Set-XdrEndpointConfigurationIsolationAllowRule -Description 'New description' } |
             Should -Throw '*update could not be verified*'

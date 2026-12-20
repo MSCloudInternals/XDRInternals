@@ -31,7 +31,7 @@
         foreach ($read in 1..2) {
             $objects = @(Get-XdrConfigurationOAuthAppExclusion)
             $objects.Count | Should -Be 1
-            $objects[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            $objects[0] | Should -BeOfType ([pscustomobject])
             ConvertTo-Json -InputObject $objects[0] -Compress | Should -BeExactly $empty
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1

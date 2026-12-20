@@ -38,10 +38,10 @@
         Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName $user.displayName -AadId $user.ids.aad -WhatIf
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding(DefaultParameterSetName = 'Microsoft', SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter(Mandatory)]
         [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]

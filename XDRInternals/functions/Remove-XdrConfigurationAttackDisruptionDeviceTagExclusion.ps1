@@ -7,7 +7,7 @@
         Deletes one rule by exact ID and verifies its absence in the active tenant.
 
     .PARAMETER Id
-        The Defender rule ID from the device-tag exclusion collection.
+        The Defender rule ID from the device-tag exclusion collection. Accepts Id from pipeline objects.
 
     .PARAMETER Confirm
         Prompts before changing exclusions in the active tenant.
@@ -24,12 +24,14 @@
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', PositionalBinding = $false)]
     [OutputType([void])]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
         [ValidateScript({ $_ -ne [guid]::Empty })]
         [guid]$Id
     )
 
-    if ($PSCmdlet.ShouldProcess("Defender XDR device-tag exclusion '$Id'", 'Remove')) {
-        Invoke-XdrAttackDisruptionDeviceTagExclusionChange -Operation Remove -Id $Id
+    process {
+        if ($PSCmdlet.ShouldProcess("Defender XDR device-tag exclusion '$Id'", 'Remove')) {
+            Invoke-XdrAttackDisruptionDeviceTagExclusionChange -Operation Remove -Id $Id
+        }
     }
 }

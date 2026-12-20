@@ -19,7 +19,7 @@
 
         Mock Initialize-XdrCollectionReadConnection { $connection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
-        Mock Read-XdrPortalSettingsObject { $replies.Dequeue() } -ModuleName XDRInternals
+        Mock Get-XdrPortalSettingsObject { ConvertTo-Json -InputObject ($replies.Dequeue()) -Depth 16 | ConvertFrom-Json } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {} -ModuleName XDRInternals
         Mock Clear-XdrCache {} -ModuleName XDRInternals
     }
@@ -29,10 +29,10 @@
         $replies.Enqueue(@{ ExclusionType = 'IP'; Exclusions = @($rule) })
 
         $result = New-XdrConfigurationAttackDisruptionIpExclusion -Name fixture -Notes 'fixture notes' -Address $addresses -Confirm:$false
-        $result['Id'] | Should -BeExactly $id
-        ($result['Identifiers'] | ForEach-Object { $_['Address'] }) | Should -Be $addresses
+        $result.Id | Should -BeExactly $id
+        ($result.Identifiers | ForEach-Object { $_.Address }) | Should -Be $addresses
 
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $RejectPartialResponse }
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter { $RejectPartialResponse }
         Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $item = (ConvertFrom-Json -InputObject $Body).ExclusionsToAdd
             $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP' -and $Method -ceq 'Post' -and
@@ -69,7 +69,7 @@
         Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Method -eq 'Delete' -and $Body -ceq ('["' + $id + '"]')
         }
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'rejects a missing removal target before transport or cache changes' {
@@ -110,5 +110,20 @@
     ) {
         { New-XdrConfigurationAttackDisruptionIpExclusion -Name fixture -Address $Value -Confirm:$false } | Should -Throw
         Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'binds both piped rule IDs and honors WhatIf per item' {
+        $ids = @([guid]::NewGuid(), [guid]::NewGuid())
+        $rules = foreach ($ruleId in $ids) { [pscustomobject]@{ Id = $ruleId.ToString() } }
+        Mock Invoke-XdrAttackDisruptionIpExclusionChange {} -ModuleName XDRInternals
+
+        $rules | Remove-XdrConfigurationAttackDisruptionIpExclusion -WhatIf
+        Should -Invoke Invoke-XdrAttackDisruptionIpExclusionChange -ModuleName XDRInternals -Exactly -Times 0
+
+        $rules | Remove-XdrConfigurationAttackDisruptionIpExclusion -Confirm:$false
+        Should -Invoke Invoke-XdrAttackDisruptionIpExclusionChange -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($ruleId in $ids) {
+            Should -Invoke Invoke-XdrAttackDisruptionIpExclusionChange -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Id -eq $ruleId }
+        }
     }
 }

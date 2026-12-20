@@ -6,9 +6,8 @@
     .DESCRIPTION
         Gets the visible or hidden Windows onboarding activator metadata from the
         Defender portal. Each list is cached independently per tenant for 30 minutes.
-        The cmdlet emits one ordered dictionary per row. Use @() to collect the rows
-        into an array, including for an empty list. If keys differ only by case, use
-        exact-case bracket access such as $_['Name'] to select the intended key.
+        The cmdlet emits one PSCustomObject per row. Use @() to collect the rows
+        into an array, including for an empty list.
 
     .PARAMETER Hidden
         Retrieves the hidden list.
@@ -20,14 +19,14 @@
         $hidden = @(Get-XdrEndpointOnboardingActivator -Hidden -Force)
 
     .EXAMPLE
-        Get-XdrEndpointOnboardingActivator | Where-Object { $_['Name'] -eq 'Example' }
+        Get-XdrEndpointOnboardingActivator | Where-Object Name -EQ 'Example'
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
         Returns metadata rows with the original JSON key order, casing, and values.
     #>
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [switch]$Hidden,
@@ -84,13 +83,17 @@
         if ([string]::IsNullOrWhiteSpace($content) -or -not (Test-Json -Json $content -ErrorAction Ignore)) {
             throw 'The Windows onboarding activator list returned invalid JSON.'
         }
-        $result = ConvertFrom-Json -InputObject $content -AsHashtable -NoEnumerate -DateKind String -ErrorAction Ignore
+        try {
+            $result = ConvertFrom-Json -InputObject $content -NoEnumerate -DateKind String -ErrorAction Stop
+        } catch {
+            throw 'The Windows onboarding activator list returned invalid JSON.'
+        }
 
         if ($result -isnot [array]) {
             throw 'Expected an array of Windows onboarding activator metadata objects.'
         }
         foreach ($entry in $result) {
-            if ($entry -isnot [System.Collections.IDictionary]) {
+            if ($entry -isnot [pscustomobject]) {
                 throw 'Expected an array of Windows onboarding activator metadata objects.'
             }
         }

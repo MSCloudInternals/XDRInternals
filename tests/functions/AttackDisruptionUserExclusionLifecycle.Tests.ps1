@@ -17,9 +17,9 @@
         $writes = [System.Collections.Generic.List[object]]::new()
         Mock Initialize-XdrCollectionReadConnection { $boundConnection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $boundConnection } -ModuleName XDRInternals
-        Mock Read-XdrPortalSettingsObject {
+        Mock Get-XdrPortalSettingsObject {
             ConvertTo-Json -InputObject @{ ExclusionType = 'Identity'; Exclusions = $reads.Dequeue() } -Depth 12 |
-                ConvertFrom-Json -AsHashtable -NoEnumerate
+                ConvertFrom-Json -NoEnumerate
         } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {
             $writes.Add([pscustomobject]@{
@@ -36,7 +36,7 @@
 
         $result = Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -AadId $aad -Notes $notes -Confirm:$false
 
-        $result['Id'] | Should -BeExactly $ruleId
+        $result.Id | Should -BeExactly $ruleId
         $writes.Count | Should -Be 1
         $writes[0].Uri.AbsolutePath | Should -BeExactly '/apiproxy/mtp/exclusionsApi/exclusions/Identity'
         $writes[0].Payload.ExclusionsToAdd[0].identifiers[0].AadId | Should -BeExactly $aad
@@ -105,5 +105,20 @@
         { Add-XdrConfigurationAttackDisruptionUserExclusion -DisplayName 'Fixture user' -WhatIf } |
             Should -Throw '*user object ID, an account SID, or both*'
         Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Times 0 -Exactly
+    }
+
+    It 'binds both piped rule IDs and honors WhatIf per item' {
+        $ids = @([guid]::NewGuid(), [guid]::NewGuid())
+        $rules = foreach ($ruleId in $ids) { [pscustomobject]@{ Id = $ruleId.ToString() } }
+        Mock Invoke-XdrAttackDisruptionUserExclusionChange {} -ModuleName XDRInternals
+
+        $rules | Remove-XdrConfigurationAttackDisruptionUserExclusion -WhatIf
+        Should -Invoke Invoke-XdrAttackDisruptionUserExclusionChange -ModuleName XDRInternals -Exactly -Times 0
+
+        $rules | Remove-XdrConfigurationAttackDisruptionUserExclusion -Confirm:$false
+        Should -Invoke Invoke-XdrAttackDisruptionUserExclusionChange -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($ruleId in $ids) {
+            Should -Invoke Invoke-XdrAttackDisruptionUserExclusionChange -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Id -eq $ruleId }
+        }
     }
 }

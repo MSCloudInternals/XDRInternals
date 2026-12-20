@@ -6,7 +6,7 @@
             $originalSession = $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $originalHeaders = $script:headers = @{ 'x-tid' = 'tenant-fixture'; 'tenant-id' = 'tenant-fixture' }
             $script:org = '88888888-aaaa-2222-3333-444444444444'
-            $script:context = @{ OrgId = $script:org; AuthInfo = @{ TenantId = 'tenant-fixture' } }
+            $script:context = [pscustomobject]@{ OrgId = $script:org; AuthInfo = [pscustomobject]@{ TenantId = 'tenant-fixture' } }
             $script:argsForNew = @{ OsPlatform = 'Windows'; Name = 'Support "fixture"'; Description = 'Temporary rule'; RemoteIpAddress = '192.0.2.7'; Confirm = $false }
             $script:stored = [pscustomobject]@{
                 allowRule = [pscustomobject]@{
@@ -38,7 +38,7 @@
             Mock Update-XdrConnectionSettings {}
             Mock Get-XdrCache {}
             Mock Clear-XdrCache {}
-            Mock Read-XdrPortalSettingsObject { $script:context }
+            Mock Get-XdrPortalSettingsObject { $script:context }
             Mock Invoke-RestMethod {
                 if ($script:dispatched) { return ,$script:later }
                 return ,$script:prior
@@ -91,7 +91,7 @@
             ($destination.ipVersion -is [long] -or $destination.ipVersion -is [int]) | Should -BeTrue
             $destination.ipVersion | Should -Be 4
             ($null -eq $destination.prefix) | Should -BeTrue
-            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 1 -ParameterFilter {
+            Should -Invoke Get-XdrPortalSettingsObject -Exactly -Times 1 -ParameterFilter {
                 $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
                 $Connection.TenantId -eq 'tenant-fixture' -and [object]::ReferenceEquals($Connection.Session, $originalSession)
             }
@@ -111,7 +111,7 @@
             $output = @(New-XdrEndpointConfigurationIsolationAllowRule @params -WhatIf)
             $output.Count | Should -Be 0
             Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
-            Should -Invoke Read-XdrPortalSettingsObject -Exactly -Times 0
+            Should -Invoke Get-XdrPortalSettingsObject -Exactly -Times 0
             Should -Invoke Invoke-RestMethod -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
@@ -160,7 +160,7 @@
             $params = $script:argsForNew
             $result = New-XdrEndpointConfigurationIsolationAllowRule @params
             [object]::ReferenceEquals($result, $script:stored) | Should -BeTrue
-            Mock Get-XdrEndpointConfigurationIsolationAllowRule { return ,@($script:stored) }
+
             $setterResult = $result | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress $params.RemoteIpAddress -PassThru -Confirm:$false
             [object]::ReferenceEquals($setterResult, $script:stored) | Should -BeTrue
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
@@ -293,12 +293,12 @@
                 'cached tenant' { Mock Get-XdrCache { @{ Value = 'different' } } }
                 'wrong Entra tenant' { $script:context.AuthInfo.TenantId = 'different' }
                 'non-object AuthInfo' { $script:context.AuthInfo = @($script:context.AuthInfo) }
-                'missing OrgId' { $script:context.Remove('OrgId') }
+                'missing OrgId' { $script:context.PSObject.Properties.Remove('OrgId') }
                 'nil OrgId' { $script:context.OrgId = [guid]::Empty.ToString() }
                 'array OrgId' { $script:context.OrgId = @($script:org) }
-                'tenant context failure' { Mock Read-XdrPortalSettingsObject { throw 'Context failed' } }
+                'tenant context failure' { Mock Get-XdrPortalSettingsObject { throw 'Context failed' } }
                 'connection swap inside tenant context' {
-                    Mock Read-XdrPortalSettingsObject {
+                    Mock Get-XdrPortalSettingsObject {
                         $script:headers = $script:headers.Clone()
                         $script:context
                     }

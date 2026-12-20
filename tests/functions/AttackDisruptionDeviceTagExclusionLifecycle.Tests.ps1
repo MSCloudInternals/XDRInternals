@@ -31,14 +31,14 @@
 
         Mock Initialize-XdrCollectionReadConnection { $connection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $connection } -ModuleName XDRInternals
-        Mock Read-XdrPortalSettingsObject {
-            if ($Uri.EndsWith('/rulesengine/rules')) { return $catalog }
+        Mock Get-XdrPortalSettingsObject {
+            if ($Uri.EndsWith('/rulesengine/rules')) { return (ConvertTo-Json -InputObject $catalog -Depth 16 | ConvertFrom-Json) }
             if ($Uri.EndsWith('/deviceTag/default')) {
-                return (ConvertTo-Json -InputObject $defaults -Depth 16 | ConvertFrom-Json -AsHashtable -DateKind String)
+                return (ConvertTo-Json -InputObject $defaults -Depth 16 | ConvertFrom-Json -DateKind String)
             }
             if ($writes.Count) { $source = $rowsAfter } else { $source = $rows }
             return (ConvertTo-Json -InputObject @{ ExclusionType = 'DeviceTag'; Exclusions = $source.Dequeue() } -Depth 16 |
-                ConvertFrom-Json -AsHashtable -DateKind String)
+                ConvertFrom-Json -DateKind String)
         } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {
             $writes.Add([pscustomobject]@{ Uri = $Uri; Method = $Method; Body = (ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate) })
@@ -82,7 +82,7 @@
         $writes[0].Body.ExclusionsId | Should -BeExactly $id
         $writes[0].Body.UpdatedExclusion.IsDisabled | Should -BeTrue
         $writes[0].Body.UpdatedExclusion.Identifiers[0].FeaturesExclusions[$firstFeature].IsExcluded | Should -BeTrue
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly
     }
 
     It 'sets the exclude-all flag and selects every current feature' {
@@ -136,13 +136,13 @@
         $catalog['rules'] = @()
         $null = Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Id $id -DeviceTag LabTag -Confirm:$false
         $writes.Count | Should -Be 1
-        Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly
+        Should -Invoke Get-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly
     }
 
-    It 'rejects a feature catalog with case-ambiguous selector names' {
+    It 'rejects a feature catalog with a blank selector name' {
         $defaults.DefaultIdentifiers[0].FeaturesExclusions = '{
             "IsolateDevice": {"FeatureIdentifier":"IsolateDevice","IsExcluded":false,"IsExcludedAsPreview":false},
-            "isolatedevice": {"FeatureIdentifier":"isolatedevice","IsExcluded":false,"IsExcludedAsPreview":false}
+            " ": {"FeatureIdentifier":" ","IsExcluded":false,"IsExcludedAsPreview":false}
         }' | ConvertFrom-Json -AsHashtable
         $rows.Enqueue(@())
         { New-XdrConfigurationAttackDisruptionDeviceTagExclusion -Name fixture -DeviceTag LabTag -ExcludedFeature IsolateDevice -Confirm:$false } |
@@ -175,5 +175,38 @@
         Remove-XdrConfigurationAttackDisruptionDeviceTagExclusion -Id $id -WhatIf
         Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Times 0 -Exactly
         $writes.Count | Should -Be 0
+    }
+
+    It 'binds both piped rule IDs and honors WhatIf per item' {
+        $ids = @([guid]::NewGuid(), [guid]::NewGuid())
+        $rules = foreach ($ruleId in $ids) { [pscustomobject]@{ Id = $ruleId.ToString() } }
+        Mock Invoke-XdrAttackDisruptionDeviceTagExclusionChange {} -ModuleName XDRInternals
+
+        $rules | Remove-XdrConfigurationAttackDisruptionDeviceTagExclusion -WhatIf
+        Should -Invoke Invoke-XdrAttackDisruptionDeviceTagExclusionChange -ModuleName XDRInternals -Exactly -Times 0
+
+        $rules | Remove-XdrConfigurationAttackDisruptionDeviceTagExclusion -Confirm:$false
+        Should -Invoke Invoke-XdrAttackDisruptionDeviceTagExclusionChange -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($ruleId in $ids) {
+            Should -Invoke Invoke-XdrAttackDisruptionDeviceTagExclusionChange -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Id -eq $ruleId }
+        }
+    }
+
+    It 'sets both piped rule IDs and emits one verified object per update' {
+        $ids = @([guid]::NewGuid(), [guid]::NewGuid())
+        $rules = foreach ($ruleId in $ids) { [pscustomobject]@{ Id = $ruleId.ToString() } }
+        Mock Invoke-XdrAttackDisruptionDeviceTagExclusionChange {
+            [pscustomobject]@{ Id = $Id; Notes = $Changes.Notes }
+        } -ModuleName XDRInternals
+
+        @($rules | Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Notes updated -WhatIf).Count | Should -Be 0
+        Should -Invoke Invoke-XdrAttackDisruptionDeviceTagExclusionChange -ModuleName XDRInternals -Exactly -Times 0
+
+        $updated = @($rules | Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Notes updated -Confirm:$false)
+        $updated.Id | Should -Be $ids
+        foreach ($rule in $updated) {
+            $rule | Should -BeOfType ([pscustomobject])
+            $rule.Notes | Should -BeExactly 'updated'
+        }
     }
 }

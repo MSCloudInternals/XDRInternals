@@ -32,13 +32,25 @@
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($first) })
         $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 2; value = @($second) })
 
-        $records = Get-XdrIdentityExclusionEntity -ExclusionType User -Search fixture
+        $records = @(Get-XdrIdentityExclusionEntity -ExclusionType User -Search fixture)
 
         $records.Id | Should -Be @($id, $secondId)
         $writes[0].Uri.Query | Should -Match '\$skip=0'
         $writes[1].Uri.Query | Should -Match '\$skip=1'
         $writes[0].Payload.SearchType | Should -BeExactly 'User'
         $writes[0].Payload.Filter | Should -BeExactly 'fixture'
+    }
+
+    It 'streams individual picker results and emits nothing when empty' {
+        $rows = @(1..6 | ForEach-Object {
+            [pscustomobject]@{ Id = [guid]::NewGuid().ToString(); Type = 'User'; IsFullyResolved = $true }
+        })
+        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = $rows.Count; value = $rows })
+        $pickerReplies.Enqueue([pscustomobject]@{ '@odata.count' = 0; value = @() })
+
+        $first = @(Get-XdrIdentityExclusionEntity -ExclusionType User | Select-Object -First 5)
+        $first.Id | Should -Be $rows[0..4].Id
+        @(Get-XdrIdentityExclusionEntity -ExclusionType User).Count | Should -Be 0
     }
 
     It 'preserves the original <Kind> search error without calling the write helper' -ForEach @(
@@ -68,7 +80,7 @@
             [pscustomobject]@{ Id = $opaque; Type = 'Computer'; IsFullyResolved = $false }
         ) })
 
-        $records = Get-XdrIdentityExclusionEntity -ExclusionType Computer
+        $records = @(Get-XdrIdentityExclusionEntity -ExclusionType Computer)
 
         $records[0].Id | Should -BeExactly $opaque
         $records[0].IsFullyResolved | Should -BeFalse

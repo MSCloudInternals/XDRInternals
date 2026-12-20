@@ -20,11 +20,15 @@
     .EXAMPLE
         Get-XdrIdentityExclusionEntity -ExclusionType User -Search 'example'
 
+    .EXAMPLE
+        Get-XdrIdentityExclusionEntity -ExclusionType User | Select-Object -First 5
+
     .OUTPUTS
-        Object[]
+        System.Management.Automation.PSCustomObject
+        Emits one picker record at a time. An empty result emits nothing.
     #>
     [CmdletBinding()]
-    [OutputType([object[]])]
+    [OutputType([pscustomobject])]
     param (
         [Parameter(Mandatory)]
         [ValidateSet('User', 'Computer')]
@@ -76,5 +80,7 @@
         }
     } while ($items.Count -lt $total)
 
-    return ,$items.ToArray()
+    foreach ($item in $items) {
+        [pscustomobject]$item
+    }
 }

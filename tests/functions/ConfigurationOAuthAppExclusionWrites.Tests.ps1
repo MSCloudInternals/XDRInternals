@@ -19,9 +19,9 @@
 
         Mock Initialize-XdrCollectionReadConnection { $boundConnection } -ModuleName XDRInternals
         Mock Get-XdrPortalConnectionSnapshot { $boundConnection } -ModuleName XDRInternals
-        Mock Read-XdrPortalSettingsObject {
+        Mock Get-XdrPortalSettingsObject {
             $response = @{ ExclusionType = 'OAuthApplication'; Exclusions = $replies.Dequeue() }
-            ConvertTo-Json -InputObject $response -Depth 16 | ConvertFrom-Json -AsHashtable -NoEnumerate
+            ConvertTo-Json -InputObject $response -Depth 16 | ConvertFrom-Json -NoEnumerate
         } -ModuleName XDRInternals
         Mock Invoke-XdrPortalWriteRequest {
             $writes.Add([pscustomobject]@{ Method = $Method; Uri = $Uri; Body = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate })
@@ -56,8 +56,8 @@
 
         $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -AppTenantId $appTenant -Confirm:$false
 
-        $created['Id'] | Should -BeExactly $id
-        $created['Identifiers'][0].get_Count() | Should -Be 2
+        $created.Id | Should -BeExactly $id
+        (@($created.Identifiers[0].PSObject.Properties).Count) | Should -Be 2
     }
 
     It 'omits the publisher tenant when the preview supplied none' {
@@ -141,8 +141,8 @@
         $replies.Enqueue(@())
         $replies.Enqueue(@($camel))
         $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -Confirm:$false
-        $created['id'] | Should -BeExactly $id
-        $created['Id'] | Should -BeNullOrEmpty
+        $created.id | Should -BeExactly $id
+        ($created.PSObject.Properties.Name -ccontains 'Id') | Should -BeFalse
     }
 
     It 'deletes a row with native camelCase keys' {
@@ -153,19 +153,12 @@
         $writes[0].Body | Should -BeExactly $id
     }
 
-    It 'rejects case-ambiguous fields before dispatch' {
-        $ambiguous = ConvertFrom-Json -InputObject ('{"Id":"' + $id + '","id":"' + $id + '"}') -AsHashtable
-        $replies.Enqueue(@($ambiguous))
-        { Remove-XdrConfigurationOAuthAppExclusion -Id $id -Confirm:$false } | Should -Throw '*ambiguous OAuth app exclusion property*'
-        $writes.Count | Should -Be 0
-    }
-
     It 'allows an unrelated legacy row containing only an application ID' {
         $old = [ordered]@{ Id = '062a7a5a-f0e8-4c5f-b4e7-d84825111be6'; Identifiers = @(@{ AppId = $extra.AppId }) }
         $replies.Enqueue(@($old))
         $replies.Enqueue(@($old, $rule))
         $created = New-XdrConfigurationOAuthAppExclusion -AppId $appId -ObjectId $objectId -DisplayName Fixture -Notes 'Disposable fixture' -Confirm:$false
-        $created['Id'] | Should -BeExactly $id
+        $created.Id | Should -BeExactly $id
     }
 
     It 'does not connect or write in WhatIf' {
@@ -173,5 +166,20 @@
         Remove-XdrConfigurationOAuthAppExclusion -Id $id -ObjectId $objectId -WhatIf
         Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Times 0 -Exactly
         $writes.Count | Should -Be 0
+    }
+
+    It 'binds both piped rule IDs and honors WhatIf per item' {
+        $ids = @([guid]::NewGuid(), [guid]::NewGuid())
+        $rules = foreach ($ruleId in $ids) { [pscustomobject]@{ Id = $ruleId.ToString() } }
+        Mock Invoke-XdrOAuthAppExclusionChange {} -ModuleName XDRInternals
+
+        $rules | Remove-XdrConfigurationOAuthAppExclusion -WhatIf
+        Should -Invoke Invoke-XdrOAuthAppExclusionChange -ModuleName XDRInternals -Exactly -Times 0
+
+        $rules | Remove-XdrConfigurationOAuthAppExclusion -Confirm:$false
+        Should -Invoke Invoke-XdrOAuthAppExclusionChange -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($ruleId in $ids) {
+            Should -Invoke Invoke-XdrOAuthAppExclusionChange -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Id -eq $ruleId }
+        }
     }
 }

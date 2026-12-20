@@ -1,12 +1,12 @@
 ﻿Describe 'Get-XdrConfigurationAdvancedFeatures' -Tag 'Functions' {
     BeforeAll {
         $expectedUri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
-        $json = '{"RedirectAlertsToAttackStory":false,"IsEnhancedTelemetryEnabled":true,"ExcludeSentinelAlertsFromXDRCorrelation":false,"SurfaceAlertDesc":true,"UseCasesOverIncidents":false,"Future":{"Flag":true,"flag":false,"Date":"2026-01-01T00:00:00Z"}}'
+        $json = '{"RedirectAlertsToAttackStory":false,"IsEnhancedTelemetryEnabled":true,"ExcludeSentinelAlertsFromXDRCorrelation":false,"SurfaceAlertDesc":true,"UseCasesOverIncidents":false,"Future":{"Flag":true,"Date":"2026-01-01T00:00:00Z"}}'
         $nativeTransport = & (Get-Module XDRInternals) { (Get-Command Invoke-XdrPortalRequest).ScriptBlock }
     }
 
     It 'accepts a single recognized false value and preserves unknown keys and omissions' {
-        $partial = '{"Count":0,"SurfaceAlertDesc":false,"surfaceAlertDesc":"future","Keys":null}'
+        $partial = '{"Count":0,"SurfaceAlertDesc":false,"FutureSetting":"future","Keys":null}'
         Mock Invoke-XdrPortalRequest { @{ StatusCode = 200; Content = $partial } } -ModuleName XDRInternals
         ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
         ConvertTo-Json -InputObject (Get-XdrConfigurationAdvancedFeatures) -Compress | Should -BeExactly $partial
@@ -22,8 +22,8 @@
 
         foreach ($read in 'cold', 'warm', 'forced') {
             $settings = Get-XdrConfigurationAdvancedFeatures -Force:($read -eq 'forced')
-            @($settings.get_Values() | Where-Object { $_ -is [bool] }).Count | Should -Be $BooleanCount
-            @($settings.get_Values() | Where-Object { $null -eq $_ }).Count | Should -Be $NullCount
+            @($settings.PSObject.Properties.Value | Where-Object { $_ -is [bool] }).Count | Should -Be $BooleanCount
+            @($settings.PSObject.Properties.Value | Where-Object { $null -eq $_ }).Count | Should -Be $NullCount
             ConvertTo-Json -InputObject $settings -Compress | Should -BeExactly $Content
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
@@ -57,7 +57,7 @@
         foreach ($read in 1..2) {
             $results = @(Get-XdrConfigurationAdvancedFeatures)
             $results.Count | Should -Be 1
-            $results[0] | Should -BeOfType ([System.Management.Automation.OrderedHashtable])
+            $results[0] | Should -BeOfType ([pscustomobject])
             ConvertTo-Json -InputObject $results[0] -Depth 5 -Compress | Should -BeExactly $json
         }
 

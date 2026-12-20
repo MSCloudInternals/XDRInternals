@@ -16,13 +16,13 @@
         Get-XdrConfigurationAccount
 
     .EXAMPLE
-        (Get-XdrConfigurationAccount -Force)['GeoRegion']
+        (Get-XdrConfigurationAccount -Force).GeoRegion
 
     .OUTPUTS
-        System.Management.Automation.OrderedHashtable
+        PSCustomObject
     #>
     [CmdletBinding()]
-    [OutputType([System.Management.Automation.OrderedHashtable])]
+    [OutputType([PSCustomObject])]
     param (
         [Parameter()]
         [switch]$Force
@@ -47,7 +47,7 @@
     }
 
     $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings'
-    $settings = Read-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
+    $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
     if ($null -eq $settings) {
         throw 'Expected a Defender XDR Account settings object.'
     }
@@ -55,8 +55,8 @@
         'CommunicationsAndMedia', 'FinancialServices', 'ManufacturingAndResources',
         'PublicSector', 'RetailConsumerProductsAndService'
     $hasKnownSetting = $false
-    foreach ($key in $settings.get_Keys()) {
-        $value = $settings[$key]
+    foreach ($key in $settings.PSObject.Properties.Name) {
+        $value = $settings.PSObject.Properties[$key].Value
         if (($key -eq 'error' -and $null -ne $value) -or ($key -eq 'success' -and $value -is [bool] -and -not $value)) {
             throw 'The Defender XDR Account settings response reported a failure.'
         }

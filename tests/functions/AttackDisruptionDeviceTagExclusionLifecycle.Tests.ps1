@@ -16,7 +16,8 @@
         }
         $defaults = '{ "ExclusionType": "DeviceTag", "DefaultIdentifiers": [] }' | ConvertFrom-Json -AsHashtable
         $defaults.DefaultIdentifiers = @(@{ FeaturesExclusions = $features })
-        $catalog = @{ Rules = @(@{ Actions = @(@{ ActionType = 'TaggingAction'; IsDeleted = $false; Value = 'LabTag' }) }) }
+        $catalog = '{"rules":[{"actions":[{"actionType":"TaggingAction","isDeleted":false,"value":"LabTag"}]}]}' |
+            ConvertFrom-Json -AsHashtable
         $rule = @{
             Id = $id
             Name = 'fixture'
@@ -132,7 +133,7 @@
         $features[$firstFeature].IsExcluded = $true
         $rows.Enqueue(@($rule))
         $rowsAfter.Enqueue(@($rule))
-        $catalog.Rules = @()
+        $catalog['rules'] = @()
         $null = Set-XdrConfigurationAttackDisruptionDeviceTagExclusion -Id $id -DeviceTag LabTag -Confirm:$false
         $writes.Count | Should -Be 1
         Should -Invoke Read-XdrPortalSettingsObject -ModuleName XDRInternals -Times 2 -Exactly

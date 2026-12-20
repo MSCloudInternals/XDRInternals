@@ -117,13 +117,50 @@
 
 Describe 'Confirmed Defender portal mutation transport' {
     InModuleScope XDRInternals {
-        It 'handles original HTTP <status> for <verb> and preserves a redirected read on the same session' -ForEach @(
+        It 'preserves <failureType> without labeling it an unconfirmed mutation' -ForEach @(
+            @{ failureType = 'DNS failure'; requestError = 'NameResolutionError' }
+            @{ failureType = 'connection failure'; requestError = 'ConnectionError' }
+            @{ failureType = 'TLS failure'; requestError = 'SecureConnectionError' }
+            @{ failureType = 'proxy failure'; requestError = 'ProxyTunnelError' }
+            @{ failureType = 'known HTTP status on HttpRequestException'; requestError = 'ResponseEnded'; statusCode = 403 }
+            @{ failureType = 'cancellation without a timeout' }
+        ) {
+            $failure = if ($requestError) {
+                [System.Net.Http.HttpRequestException]::new(
+                    [System.Net.Http.HttpRequestError]$requestError,
+                    'synthetic failure',
+                    $null,
+                    $statusCode
+                )
+            } else {
+                [OperationCanceledException]::new('synthetic cancellation')
+            }
+            Mock Invoke-RestMethod { throw $failure }
+            $caught = $null
+            try {
+                Invoke-XdrPortalWriteRequest -Uri 'https://defender.example.invalid/write' -Method Post
+            } catch {
+                $caught = $_
+            }
+
+            [object]::ReferenceEquals($caught.Exception, $failure) | Should -BeTrue
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1
+        }
+
+        It 'handles <status><fault> for <verb> (read-only: <readOnly>) and restores the session' -ForEach @(
             @{ status=302; verb='Post'; originalLimit=-1; originalRetries=0 }
             @{ status=307; verb='Patch'; originalLimit=2; originalRetries=0 }
             @{ status=200; verb='Post'; originalLimit=-1; originalRetries=0 }
             @{ status=409; verb='Post'; originalLimit=2; originalRetries=1 }
             @{ status=307; verb='Delete'; originalLimit=2; originalRetries=1 }
             @{ status=503; verb='Delete'; originalLimit=2; originalRetries=1 }
+            @{ status=401; verb='Post'; originalLimit=2; originalRetries=1 }
+            @{ status=429; verb='Post'; originalLimit=2; originalRetries=1 }
+            @{ status=307; verb='Post'; originalLimit=2; originalRetries=1; readOnly=$true }
+            @{ fault='Timeout'; verb='Post'; originalLimit=2; originalRetries=1 }
+            @{ fault='Disconnect'; verb='Delete'; originalLimit=2; originalRetries=1 }
+            @{ fault='Truncated'; verb='Patch'; originalLimit=2; originalRetries=1 }
+            @{ fault='Disconnect'; verb='Post'; originalLimit=2; originalRetries=1; readOnly=$true }
         ) {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
@@ -132,9 +169,10 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $listener.Start()
                 $origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
                 $serve = {
-                    param($Listener, $Finished, $WriteStatus, $ReadRetries)
+                    param($Listener, $Finished, $WriteStatus, $ReadRetries, $Fault, $ReadOnly)
                     $requests = [System.Collections.Generic.List[object]]::new()
                     $readCount = 0
+                    $applied = 0
                     while (-not $Finished.IsSet) {
                         if (-not $Listener.Pending()) {
                             Start-Sleep -Milliseconds 15
@@ -162,6 +200,15 @@ Describe 'Confirmed Defender portal mutation transport' {
                             $location = ''
                             $body = '{"result":"original"}'
                             if ($path -eq '/write') {
+                                if ($Fault) {
+                                    if (-not $ReadOnly) { $applied++ }
+                                    if ($Fault -eq 'Timeout') { Start-Sleep -Milliseconds 1800 }
+                                    if ($Fault -eq 'Truncated') {
+                                        $partial = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 100`r`nConnection: close`r`n`r`n{"
+                                        $stream.Write([Text.Encoding]::ASCII.GetBytes($partial))
+                                    }
+                                    continue
+                                }
                                 $code = $WriteStatus
                                 if ($code -ge 300 -and $code -lt 400) { $location = "Location: /redirected-write`r`n" }
                                 if ($code -eq 409) { $body = '{"error":{"code":"ActiveRequestAlreadyExists","message":"synthetic conflict"}}' }
@@ -174,7 +221,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                                     $location = "Location: /redirected-read`r`n"
                                 }
                             }
-                            else { $body = '{"result":"redirected"}' }
+                            else { $body = '{"result":"redirected","applied":' + $applied + '}' }
 
                             $reply = "HTTP/1.1 $code Synthetic`r`n${location}Content-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
                             $bytes = [Text.Encoding]::ASCII.GetBytes($reply)
@@ -184,7 +231,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                     }
                     return $requests.ToArray()
                 }
-                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status).AddArgument($originalRetries)
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status).AddArgument($originalRetries).AddArgument($fault).AddArgument($readOnly)
                 $pending = $server.BeginInvoke()
 
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
@@ -198,7 +245,8 @@ Describe 'Confirmed Defender portal mutation transport' {
                 try {
                     $bodyArguments = @{}
                     if ($verb -ne 'Delete') { $bodyArguments.Body = '{"fixture":true}' }
-                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers
+                    if ($fault) { $bodyArguments.TimeoutSeconds = 1 }
+                    $response = Invoke-XdrPortalWriteRequest -Uri "$origin/write" -Method $verb @bodyArguments -WebSession $session -Headers $headers -ReadOnly:([bool]$readOnly)
                 }
                 catch { $failure = $_ }
 
@@ -208,7 +256,20 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $finished.Set()
                 $requests = @($server.EndInvoke($pending))
 
-                if ($status -eq 200) {
+                if ($fault -and -not $readOnly) {
+                    $failure.FullyQualifiedErrorId | Should -Match '^XdrPortalWriteOutcomeUnconfirmed'
+                    $failure.Exception.Message | Should -Match 'unconfirmed.*Verify the current state in the original tenant before retrying'
+                    $failure.Exception.InnerException | Should -Not -BeNullOrEmpty
+                    $response | Should -BeNullOrEmpty
+                    $read.applied | Should -Be 1
+                }
+                elseif ($fault) {
+                    $failure.Exception | Should -BeOfType ([System.Net.Http.HttpRequestException])
+                    $failure.Exception.Message | Should -Not -Match 'write outcome'
+                    $response | Should -BeNullOrEmpty
+                    $read.applied | Should -Be 0
+                }
+                elseif ($status -eq 200) {
                     $failure | Should -BeNullOrEmpty
                     $response.result | Should -Be 'original'
                 }
@@ -218,11 +279,13 @@ Describe 'Confirmed Defender portal mutation transport' {
                     $detail.error.message | Should -Be 'synthetic conflict'
                     $response | Should -BeNullOrEmpty
                 }
-                elseif ($status -eq 503) {
-                    [int]$failure.Exception.Response.StatusCode | Should -Be 503
+                elseif ($status -ge 400 -or $readOnly) {
+                    [int]$failure.Exception.Response.StatusCode | Should -Be $status
+                    $failure.FullyQualifiedErrorId | Should -Not -Match '^XdrPortalWriteOutcomeUnconfirmed'
                     $response | Should -BeNullOrEmpty
                 }
                 else {
+                    $failure.FullyQualifiedErrorId | Should -Match '^XdrPortalWriteOutcomeUnconfirmed'
                     $failure.Exception.Message | Should -Match "HTTP $status.*unconfirmed"
                     $response | Should -BeNullOrEmpty
                 }

@@ -36,6 +36,9 @@
         $writes[1].Uri.Query | Should -Match '\$skip=1'
         $writes[0].Payload.SearchType | Should -BeExactly 'User'
         $writes[0].Payload.Filter | Should -BeExactly 'fixture'
+        Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Times 2 -Exactly -ParameterFilter {
+            $ReadOnly -and $Method -eq 'Post'
+        }
     }
 
     It 'fails the entire picker read on a repeated entity ID' {

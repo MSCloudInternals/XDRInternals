@@ -6,6 +6,8 @@
     .DESCRIPTION
         Disables redirects and retries for the mutation. Restores the connection's
         limits afterward because PowerShell stores them on the web session.
+        Reports a redirect, timeout, or interrupted response for a mutation as
+        unconfirmed and preserves the original exception.
 
     .PARAMETER Uri
         The original Defender portal endpoint.
@@ -24,6 +26,10 @@
 
     .PARAMETER TimeoutSeconds
         Optional timeout for the connection and response operation.
+
+    .PARAMETER ReadOnly
+        Uses the same transport policy for a read-only POST and preserves
+        its original request errors.
 
     .EXAMPLE
         Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $session -Headers $headers
@@ -44,7 +50,9 @@
         [System.Collections.IDictionary]$Headers,
 
         [ValidateRange(1, [int]::MaxValue)]
-        [int]$TimeoutSeconds
+        [int]$TimeoutSeconds,
+
+        [switch]$ReadOnly
     )
 
     $previousRedirectLimit = $WebSession.MaximumRedirection
@@ -66,11 +74,35 @@
         Invoke-RestMethod -Uri $Uri -Method $Method @bodyArguments -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -MaximumRedirection 0 -MaximumRetryCount 0 -ErrorAction Stop
     }
     catch {
-        $status = [int]$_.Exception.Response.StatusCode
-        if ($status -ge 300 -and $status -lt 400) {
-            throw "Defender returned HTTP $status. The write outcome is unconfirmed."
+        $exception = $_.Exception
+        $status = [int]($exception.Response.StatusCode ?? $exception.StatusCode)
+        if ($ReadOnly) {
+            throw
         }
-        throw
+        if ($status -ge 300 -and $status -lt 400) {
+            $reason = "Defender returned HTTP $status."
+        } elseif ($status -ne 0) {
+            throw
+        } elseif ($exception -is [TimeoutException] -or
+            ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
+            $reason = 'The Defender request timed out.'
+        } elseif (($exception -is [System.Net.Http.HttpRequestException] -or
+                $exception -is [System.Net.Http.HttpIOException]) -and
+            ($exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+                ($exception.HttpRequestError -eq 'Unknown' -and $exception.InnerException -is [System.IO.IOException]))) {
+            $reason = 'The Defender response was interrupted or could not be read.'
+        } else {
+            throw
+        }
+
+        $message = "$reason The write outcome is unconfirmed. Verify the current state in the original tenant before retrying."
+        $failure = [System.Management.Automation.ErrorRecord]::new(
+            [InvalidOperationException]::new($message, $exception),
+            'XdrPortalWriteOutcomeUnconfirmed',
+            [System.Management.Automation.ErrorCategory]::InvalidResult,
+            $null
+        )
+        $PSCmdlet.ThrowTerminatingError($failure)
     }
     finally {
         if ($null -ne $WebSession) {

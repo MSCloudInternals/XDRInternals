@@ -91,11 +91,12 @@ foreach ($command in $commands) {
 					$parameterHelp.Description.Text | Should -Not -BeNullOrEmpty
 				}
                 
-				# The parameter summary reports required if any parameter set requires it.
-				$mandatoryValues = ($command.ParameterSets.Parameters | Where-Object Name -EQ $parameterName).IsMandatory
-				$codeMandatory = ($true -in $mandatoryValues).ToString()
-				It "help for $parameterName parameter in $commandName has correct Mandatory value" -TestCases @{ parameterHelp = $parameterHelp; codeMandatory = $codeMandatory } {
-					$parameterHelp.Required | Should -Be $codeMandatory
+				$codeRequired = @($command.ParameterSets.Parameters | Where-Object Name -EQ $parameterName |
+					ForEach-Object { $_.IsMandatory.ToString() } | Sort-Object)
+				$helpRequired = @($Help.Syntax.SyntaxItem.Parameter | Where-Object Name -EQ $parameterName |
+					ForEach-Object { $_.Required } | Sort-Object)
+				It "help syntax for $parameterName in $commandName has correct Mandatory values" -TestCases @{ helpRequired = $helpRequired; codeRequired = $codeRequired } {
+					$helpRequired | Should -Be $codeRequired
 				}
                 
 				if ($HelpTestSkipParameterType[$commandName] -contains $parameterName) { continue }

@@ -27,6 +27,83 @@
     }
 }
 
+Describe 'Transitive portal transport guardrail' {
+    It 'routes native HTTP calls from public Get cmdlets through the approved dispatch sites' {
+        $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
+        $publicPath = (Resolve-Path -LiteralPath (Join-Path $moduleRoot 'functions')).Path
+        $internalPath = Join-Path $moduleRoot 'internal/functions'
+        $functions = @{}
+        $pending = [Collections.Generic.Queue[string]]::new()
+        foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter '*.ps1' -File -Recurse) {
+            $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
+            $parseErrors | Should -BeNullOrEmpty
+            foreach ($definition in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+                $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name }
+                $functions[$definition.Name] = $entry
+                foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
+                    if ($attribute.TypeName.Name -notin 'Alias', 'AliasAttribute', 'System.Management.Automation.AliasAttribute') { continue }
+                    foreach ($argument in $attribute.PositionalArguments) {
+                        $functions[$argument.Value] = $entry
+                    }
+                }
+                if ($file.DirectoryName -eq $publicPath -and
+                    $file.BaseName -eq $definition.Name -and $definition.Name -like 'Get-*' -and
+                    $definition.Name -ne 'Get-XdrEndpointDeviceTimeline') {
+                    $pending.Enqueue($definition.Name)
+                }
+            }
+        }
+        $pending.Count | Should -BeGreaterThan 0
+
+        $dispatch = @{
+            'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
+            'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
+            # Reports consumes the native status and response headers in the dispatch scope.
+            'Invoke-XdrReportRequest' = @('Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders')
+            # Action-result downloads use external SAS URLs and omit portal credentials.
+            'Get-XdrEndpointDeviceActionResult' = @('Invoke-WebRequest -Uri $downloadUri -OutFile $outFile')
+        }
+        $dispatchFiles = @{
+            'Invoke-XdrPortalRequest' = 'PortalTransport.ps1'
+            'Invoke-XdrRedirectCapturingWebRequest' = 'PortalTransport.ps1'
+            'Invoke-XdrReportRequest' = 'Reports.ps1'
+            'Get-XdrEndpointDeviceActionResult' = 'Get-XdrEndpointDeviceActionResult.ps1'
+        }
+        $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $findings = while ($pending.Count -gt 0) {
+            $entry = $functions[$pending.Dequeue()]
+            if (-not $visited.Add($entry.Name)) { continue }
+
+            foreach ($command in $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $name = $command.GetCommandName() -replace '^.*\\', ''
+                if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -ne 'Get-XdrEndpointDeviceTimeline') {
+                    $pending.Enqueue($name)
+                }
+                if ($name -notin 'Invoke-RestMethod', 'Invoke-WebRequest', 'irm', 'iwr') { continue }
+                if ($entry.File -eq $dispatchFiles[$entry.Name] -and $command.Extent.Text -cin $dispatch[$entry.Name]) { continue }
+                "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
+            }
+            $strings = $entry.Body.FindAll({
+                $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                    $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
+            }, $true)
+            foreach ($literal in $strings) {
+                # Runspace worker manifests resolve literal function names at runtime.
+                if ($literal.Value -and $functions.ContainsKey($literal.Value) -and
+                    $functions[$literal.Value].Name -ne 'Get-XdrEndpointDeviceTimeline') {
+                    $pending.Enqueue($literal.Value)
+                }
+                if ($literal.Extent.Text -notlike '*https://security.microsoft.com*') { continue }
+                if ($entry.File -eq 'PortalTransport.ps1' -and $entry.Name -eq 'Get-XdrPortalBaseUrl' -and
+                    $literal.Extent.Text -ceq "'https://security.microsoft.com'") { continue }
+                "$($entry.File) line $($literal.Extent.StartLineNumber) hardcodes the public-cloud portal in $($entry.Name)"
+            }
+        }
+        $findings | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Migrated Get cmdlets on a configured portal' {
     InModuleScope XDRInternals {
         BeforeEach {
@@ -295,6 +372,64 @@ Describe 'Migrated Get cmdlets on a configured portal' {
             $session.Cookies.GetCookies([uri]'https://security.microsoft.us/')['sccauth'].Value | Should -BeExactly 'sovereign-fixture'
         }
 
+        It 'routes <Name> through the shared transport and preserves the active connection' -ForEach @(
+            @{ Name = 'Get-XdrEndpointConfigurationAdvancedFeatures'; Arguments = @{ Force = $true }; Path = '*/settings/GetAdvancedFeaturesSetting'; Verb = 'Get' }
+            @{ Name = 'Get-XdrEndpointConfigurationLiveResponse'; Arguments = @{ Force = $true }; Path = '*/liveResponseApi/get_properties'; Verb = 'Get' }
+            @{ Name = 'Get-XdrIdentityGlobalExclusion'; Arguments = @{ ExclusionType = 'User' }; Path = '*/ExclusionEntityDatas/Global'; Verb = 'Get' }
+            @{ Name = 'Get-XdrIdentityDetectionExclusion'; Arguments = @{ DetectionName = 'FixtureDetection'; ExclusionType = 'User' }; Path = '*/ExclusionEntityDatas/FixtureDetection'; Verb = 'Get'; IncludesCatalog = $true }
+            @{ Name = 'Get-XdrXspmAttackPath'; Arguments = @{ Force = $true }; Path = '*/attacksurface/query'; Verb = 'Post'; Scenario = 'AttackPathOverview_get_has_attack_paths' }
+            @{ Name = 'Get-XdrXspmChokePoint'; Arguments = @{ Force = $true }; Path = '*/attacksurface/query'; Verb = 'Post'; Scenario = 'ChokePoints_get_choke_point_types_filter' }
+            @{ Name = 'Get-XdrXspmTopEntryPoint'; Arguments = @{ Force = $true }; Path = '*/attacksurface/query'; Verb = 'Post'; Scenario = 'AttackPathOverview_get_attack_paths_top_entry_points' }
+            @{ Name = 'Get-XdrXspmTopTarget'; Arguments = @{ Force = $true }; Path = '*/attacksurface/query'; Verb = 'Post'; Scenario = 'AttackPathOverview_get_attack_paths_top_targets' }
+        ) {
+            $session = $script:session
+            $headers = $script:headers
+            $session.Cookies.Add([Net.Cookie]::new('sccauth', 'sovereign-fixture', '/', 'security.microsoft.us'))
+            Mock Set-XdrConnectionSettings { throw 'Unexpected connection reset.' }
+            Mock Invoke-RestMethod {
+                foreach ($key in $Headers.Keys) { $WebSession.Headers[$key] = $Headers[$key] }
+                switch -Wildcard ($Uri.AbsolutePath) {
+                    '*/SecurityAlertExclusionDatas/' {
+                        [pscustomobject]@{ '@odata.count' = 1; value = @([pscustomobject]@{ SecurityAlertTypeName = 'FixtureDetection'; ExclusionTypes = 'User' }) }
+                    }
+                    '*/ExclusionEntityDatas/*' {
+                        [pscustomobject]@{ '@odata.count' = 1; value = @([pscustomobject]@{ Id = 'fixture'; ExclusionType = 'User' }) }
+                    }
+                    '*/attacksurface/query' {
+                        [pscustomobject]@{ totalRecords = 1; data = @([pscustomobject]@{ Id = 'fixture' }) }
+                    }
+                    default { [pscustomobject]@{ Id = 'fixture' } }
+                }
+            }
+            $result = @(& $Name @Arguments -ErrorAction Stop)
+            $result | Should -HaveCount 1
+            $result[0].Id | Should -Be 'fixture'
+            $count = if ($IncludesCatalog) { 2 } else { 1 }
+            Should -Invoke Invoke-RestMethod -Exactly -Times $count
+            Should -Invoke Invoke-RestMethod -Exactly -Times $count -ParameterFilter {
+                $Uri.Host -eq 'security.microsoft.us' -and $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0 -and
+                    $Method -eq $Verb -and $Headers['X-Fixture'] -eq 'request'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri.AbsolutePath -like $Path -and $Headers['x-ms-scenario-name'] -eq $Scenario -and
+                    ($Verb -ne 'Post' -or ($Body | ConvertFrom-Json).apiVersion -eq 'v2')
+            }
+            if ($IncludesCatalog) {
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                    $Uri.AbsolutePath -like '*/SecurityAlertExclusionDatas/'
+                }
+            }
+            Should -Invoke Set-XdrConnectionSettings -Exactly -Times 0
+            [object]::ReferenceEquals($script:session, $session) | Should -BeTrue
+            [object]::ReferenceEquals($script:headers, $headers) | Should -BeTrue
+            [object]::ReferenceEquals($session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            $session.Headers.Count | Should -Be 1
+            $session.Headers['X-Fixture'] | Should -BeExactly 'original'
+            $headers['X-Fixture'] | Should -BeExactly 'request'
+            $headers.ContainsKey('x-ms-scenario-name') | Should -BeFalse
+            $session.Cookies.GetCookies([uri]'https://security.microsoft.us/')['sccauth'].Value | Should -BeExactly 'sovereign-fixture'
+        }
+
         It 'rejects an actual HTTP 302 on a forced tenant read without requesting the login path' {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
@@ -348,6 +483,61 @@ Describe 'Migrated Get cmdlets on a configured portal' {
 
 Describe 'Tenant context refresh on a configured portal' {
     InModuleScope XDRInternals {
+        It 'blocks tenant reads and clears stale XSRF when portal refresh returns <Outcome>' -ForEach @(
+            @{ Outcome = 'HTTP 302'; Status = 302 }
+            @{ Outcome = 'HTTP 403'; Status = 403 }
+            @{ Outcome = 'HTTP 500'; Status = 500 }
+            @{ Outcome = 'no cookie'; Status = 200 }
+            @{ Outcome = 'a transport error'; Status = 0 }
+        ) {
+            $priorState = @{
+                Session = $script:session
+                Headers = $script:headers
+                BaseUrl = $script:XdrBaseUrl
+                HasBaseUrl = Test-Path -LiteralPath Variable:script:XdrBaseUrl
+            }
+            try {
+                $script:XdrBaseUrl = 'https://security.microsoft.us/'
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:session.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'public-fixture', '/', 'security.microsoft.com'))
+                $script:session.Headers['X-XSRF-TOKEN'] = 'public-fixture'
+                $script:session.Headers['X-Session-Fixture'] = 'preserved'
+                $script:headers = @{ 'X-XSRF-TOKEN' = 'public-fixture'; 'x-tid' = 'fixture'; 'tenant-id' = 'fixture'; 'X-Custom' = 'preserved' }
+                Mock Get-XdrCache {}
+                Mock Clear-XdrCache {}
+                Mock Set-XdrCache {}
+                Mock Invoke-RestMethod { throw 'Tenant API must not be called.' }
+                $staleTokens = [Collections.Generic.List[bool]]::new()
+                Mock Invoke-WebRequest {
+                    $staleTokens.Add($WebSession.Headers.ContainsKey('X-XSRF-TOKEN') -or
+                        $script:headers.ContainsKey('X-XSRF-TOKEN') -or ($Headers -and $Headers['X-XSRF-TOKEN']))
+                    if ($Status -eq 0) { throw 'Synthetic transport failure' }
+                    [pscustomobject]@{ StatusCode = $Status; Headers = @{ Location = 'https://login.example.invalid/' } }
+                }
+
+                { Get-XdrTenantContext -Force -ErrorAction SilentlyContinue } | Should -Throw '*XDR portal session refresh*'
+                Should -Invoke Invoke-WebRequest -Exactly -Times 1 -ParameterFilter {
+                    $Uri.AbsoluteUri -eq 'https://security.microsoft.us/?tid=fixture' -and
+                        $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+                }
+                Should -Invoke Invoke-RestMethod -Exactly -Times 0
+                Should -Invoke Set-XdrCache -Exactly -Times 0
+                Should -Invoke Clear-XdrCache -Exactly -Times 0
+                $staleTokens | Should -HaveCount 1
+                $staleTokens[0] | Should -BeFalse
+                $script:headers.ContainsKey('X-XSRF-TOKEN') | Should -BeFalse
+                $script:session.Headers.ContainsKey('X-XSRF-TOKEN') | Should -BeFalse
+                $script:headers['X-Custom'] | Should -BeExactly 'preserved'
+                $script:session.Headers['X-Session-Fixture'] | Should -BeExactly 'preserved'
+                $script:session.Cookies.GetCookies([uri]'https://security.microsoft.com/')['XSRF-TOKEN'].Value | Should -BeExactly 'public-fixture'
+            } finally {
+                $script:session = $priorState.Session
+                $script:headers = $priorState.Headers
+                if ($priorState.HasBaseUrl) { $script:XdrBaseUrl = $priorState.BaseUrl }
+                else { Remove-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue }
+            }
+        }
+
         It 'refreshes the <Freshness> public-cloud cache entry on the sovereign host' -ForEach @(
             @{ Freshness = 'expired'; Lifetime = -1 }
             @{ Freshness = 'fresh'; Lifetime = 5 }
@@ -368,6 +558,7 @@ Describe 'Tenant context refresh on a configured portal' {
                 $script:session.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'public-fixture', '/', 'security.microsoft.com'))
                 Mock Invoke-WebRequest {
                     $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'sovereign%2Bfixture', '/', $Uri.Host))
+                    [pscustomobject]@{ StatusCode = 200 }
                 }
                 Mock Invoke-RestMethod { [pscustomobject]@{ AuthInfo = @{ TenantId = 'fixture' } } }
 

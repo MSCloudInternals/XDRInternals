@@ -466,7 +466,7 @@ function Invoke-XdrRetryingAzureRestMethod {
             if ($remaining) {
                 return Invoke-XdrAzureDataExplorerTimedRequest -RequestParams $RequestParams -Remaining $remaining
             }
-            return Invoke-RestMethod @RequestParams
+            return Invoke-XdrPortalRequest @RequestParams
         }
         catch {
             $statusCode = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $_.Exception.StatusCode }
@@ -532,7 +532,7 @@ function Invoke-XdrAzureDataExplorerRestRequest {
     }
 
     if ($TimeoutSec -gt 0) {
-        $requestParams['TimeoutSec'] = $TimeoutSec
+        $requestParams['TimeoutSeconds'] = $TimeoutSec
     }
 
     if ($Method -eq 'POST') {
@@ -600,7 +600,7 @@ function Invoke-XdrAzureResourceManagerRequest {
     }
 
     if ($TimeoutSec -gt 0) {
-        $requestParams['TimeoutSec'] = $TimeoutSec
+        $requestParams['TimeoutSeconds'] = $TimeoutSec
     }
 
     Invoke-XdrRetryingAzureRestMethod -RequestParams $requestParams -RequestUri $requestUri -RequestDescription 'Azure Resource Manager request' -RetryCount $RetryCount

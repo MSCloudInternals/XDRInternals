@@ -1,12 +1,12 @@
 ﻿Describe 'XDR portal connection recovery' {
     BeforeAll {
         Import-Module "$PSScriptRoot/../../XDRInternals/XDRInternals.psm1" -Force
-        $module = Get-Module XDRInternals
-        $portal = [uri]'https://security.microsoft.com/'
+        $script:recoveryTestModule = Get-Module XDRInternals
+        $script:recoveryTestPortal = [uri]'https://security.microsoft.com/'
     }
 
     BeforeEach {
-        & $module { $script:XdrCacheStore = @{} }
+        & $script:recoveryTestModule { $script:XdrCacheStore = @{} }
         Mock Invoke-WebRequest -ModuleName XDRInternals {}
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             if ($Uri -notlike '*/huntingService/schema') {
@@ -17,30 +17,30 @@
             @{ Tables = @($account) }
         }
         $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-a
-        $original = & $module { $script:session }
-        $originalHeaders = & $module { $script:headers }
+        $original = & $script:recoveryTestModule { $script:session }
+        $script:recoveryTestOriginalHeaders = & $script:recoveryTestModule { $script:headers }
         $original.Headers['X-Fixture'] = 'original'
         Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
-        $originalCache = & $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }
-        $originalTenant = & $module { Get-XdrCache -CacheKey XdrTenantId }
-        $originalXsrf = & $module { Get-XdrCache -CacheKey XsrfToken }
+        $script:recoveryTestOriginalCache = & $script:recoveryTestModule { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }
+        $script:recoveryTestOriginalTenant = & $script:recoveryTestModule { Get-XdrCache -CacheKey XdrTenantId }
+        $script:recoveryTestOriginalXsrf = & $script:recoveryTestModule { Get-XdrCache -CacheKey XsrfToken }
     }
 
     Context 'When replacement is rejected' {
         AfterEach {
-            [object]::ReferenceEquals((& $module { $script:session }), $original) | Should -BeTrue
-            [object]::ReferenceEquals((& $module { $script:headers }), $originalHeaders) | Should -BeTrue
-            $original.Cookies.GetCookies($portal)['sccauth'].Value | Should -Be 'account-a'
-            $original.Cookies.GetCookies($portal)['xsrf-token'].Value | Should -Be 'token-a'
+            [object]::ReferenceEquals((& $script:recoveryTestModule { $script:session }), $original) | Should -BeTrue
+            [object]::ReferenceEquals((& $script:recoveryTestModule { $script:headers }), $script:recoveryTestOriginalHeaders) | Should -BeTrue
+            $original.Cookies.GetCookies($script:recoveryTestPortal)['sccauth'].Value | Should -Be 'account-a'
+            $original.Cookies.GetCookies($script:recoveryTestPortal)['xsrf-token'].Value | Should -Be 'token-a'
             $original.Headers['X-Fixture'] | Should -Be 'original'
-            $originalHeaders['x-tid'] | Should -Be 'fixture-a'
-            $originalHeaders['tenant-id'] | Should -Be 'fixture-a'
-            $originalHeaders['X-XSRF-TOKEN'] | Should -Be 'token-a'
-            [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $originalCache) |
+            $script:recoveryTestOriginalHeaders['x-tid'] | Should -Be 'fixture-a'
+            $script:recoveryTestOriginalHeaders['tenant-id'] | Should -Be 'fixture-a'
+            $script:recoveryTestOriginalHeaders['X-XSRF-TOKEN'] | Should -Be 'token-a'
+            [object]::ReferenceEquals((& $script:recoveryTestModule { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $script:recoveryTestOriginalCache) |
                 Should -BeTrue
-            [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrTenantId }), $originalTenant) |
+            [object]::ReferenceEquals((& $script:recoveryTestModule { Get-XdrCache -CacheKey XdrTenantId }), $script:recoveryTestOriginalTenant) |
                 Should -BeTrue
-            [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XsrfToken }), $originalXsrf) |
+            [object]::ReferenceEquals((& $script:recoveryTestModule { Get-XdrCache -CacheKey XsrfToken }), $script:recoveryTestOriginalXsrf) |
                 Should -BeTrue
             Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
             Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
@@ -110,15 +110,15 @@
         Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
             $Uri -like '*/TenantContext?*'
         } -MockWith {
-            [object]::ReferenceEquals((& $module { $script:session }), $original) | Should -BeTrue
-            [object]::ReferenceEquals((& $module { $script:headers }), $originalHeaders) | Should -BeTrue
+            [object]::ReferenceEquals((& $script:recoveryTestModule { $script:session }), $original) | Should -BeTrue
+            [object]::ReferenceEquals((& $script:recoveryTestModule { $script:headers }), $script:recoveryTestOriginalHeaders) | Should -BeTrue
             [object]::ReferenceEquals($WebSession, $candidate) | Should -BeTrue
             $Headers['X-XSRF-TOKEN'] | Should -Be 'token-b'
             @{ AuthInfo = @{ TenantId = 'fixture-b' } }
         }
         $null = Set-XdrConnectionSettings -WebSession $candidate -ErrorAction Stop
-        [object]::ReferenceEquals((& $module { $script:session }), $candidate) | Should -BeTrue
-        (& $module { $script:headers['tenant-id'] }) | Should -Be 'fixture-b'
+        [object]::ReferenceEquals((& $script:recoveryTestModule { $script:session }), $candidate) | Should -BeTrue
+        (& $script:recoveryTestModule { $script:headers['tenant-id'] }) | Should -Be 'fixture-b'
         Get-XdrAdvancedHuntingTableSchema -Force -ErrorAction Stop | Should -Be 'account-b'
     }
 
@@ -149,17 +149,17 @@
             Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
                 $Uri -like '*/TenantContext?*'
             } -MockWith {
-                [object]::ReferenceEquals((& $module { $script:session }), $original) | Should -BeTrue
-                [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrTenantId }), $originalTenant) |
+                [object]::ReferenceEquals((& $script:recoveryTestModule { $script:session }), $original) | Should -BeTrue
+                [object]::ReferenceEquals((& $script:recoveryTestModule { Get-XdrCache -CacheKey XdrTenantId }), $script:recoveryTestOriginalTenant) |
                     Should -BeTrue
-                [object]::ReferenceEquals((& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $originalCache) |
+                [object]::ReferenceEquals((& $script:recoveryTestModule { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }), $script:recoveryTestOriginalCache) |
                     Should -BeTrue
                 $Headers['X-XSRF-TOKEN'] | Should -Be 'token-b'
                 @{ AuthInfo = @{ TenantId = 'fixture-a' } }
             }
 
             $null = Connect-XdrByEstsCookie -EstsAuthCookieValue fixture-ests -TenantId fixture-a -ErrorAction Stop
-            (& $module { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }) | Should -BeNullOrEmpty
+            (& $script:recoveryTestModule { Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema }) | Should -BeNullOrEmpty
             Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
             Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-b'
             Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
@@ -170,10 +170,11 @@
         It 'reuses the schema cache across same-account XSRF refresh and web session reset' {
             Mock Invoke-WebRequest -ModuleName XDRInternals {
                 $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'refreshed', '/', 'security.microsoft.com'))
+                [pscustomobject]@{ StatusCode = 200 }
             }
-            & $module { Clear-XdrCache -CacheKey XsrfToken }
+            & $script:recoveryTestModule { Clear-XdrCache -CacheKey XsrfToken }
             Update-XdrConnectionSettings
-            (& $module { (Get-XdrCache -CacheKey XsrfToken).Value }) | Should -Be 'refreshed'
+            (& $script:recoveryTestModule { (Get-XdrCache -CacheKey XsrfToken).Value }) | Should -Be 'refreshed'
             Get-XdrAdvancedHuntingTableSchema | Should -Be 'account-a'
 
             # Complete the reset before testing the cache again. Tenant discovery is

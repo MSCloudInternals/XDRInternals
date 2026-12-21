@@ -34,7 +34,7 @@
     $cachedXsrfToken = Get-XdrCache -CacheKey "XsrfToken" -TenantId $TenantId -ErrorAction SilentlyContinue
     if ($cachedXsrfToken.NotValidAfter -gt (Get-Date) -and $script:session -and $script:headers) {
         $portalToken = [System.Net.WebUtility]::UrlDecode($script:session.Cookies.GetCookies($portalUri)['xsrf-token'].Value)
-        if ($portalToken -and $portalToken -ceq $script:headers['X-XSRF-TOKEN']) {
+        if (-not [string]::IsNullOrWhiteSpace($portalToken) -and $portalToken -notmatch '[\r\n]' -and $portalToken -ceq $script:headers['X-XSRF-TOKEN']) {
             Write-Verbose "Cached XSRF token is still valid. Skipping session update."
             return
         }
@@ -42,30 +42,29 @@
 
     Write-Verbose "Cached XSRF token expired or not found. Updating session cookies for XDR webpage requests"
 
-    # Check if script variables exist
-    if (Test-Path variable:script:session) {
-        # Update session and headers in script scope
-        $PreviousSccAuthValue = $script:session.Cookies.GetCookies($portalUri)['sccauth'].Value
-        if ($TenantId) {
-            $SecurityPortalUri = "$portalBaseUrl/?tid=$TenantId"
-        } else {
-            $SecurityPortalUri = $portalUri
-        }
-        try {
-            $null = Invoke-XdrPortalRequest -Uri $SecurityPortalUri -Method Get -WebSession $script:session -RawResponse
-        } catch {
-            Write-Verbose "XDR portal session refresh failed."
-            return
-        }
-    } else {
-        throw "Not connected to XDR. Please run Connect-XdrByEstsCookie or Set-XdrConnectionSettings first."
+    # Clear stale request headers before refreshing so even callers that handle a failure
+    # cannot reuse an unvalidated token. Preserve all other session headers.
+    if ($script:headers) { $script:headers.Remove('X-XSRF-TOKEN') | Out-Null }
+    if (-not $script:session) {
+        throw 'Not connected to XDR. Please run Connect-XdrByEstsCookie or Set-XdrConnectionSettings first.'
+    }
+    $script:session.Headers.Remove('X-XSRF-TOKEN') | Out-Null
+
+    $previousSccAuthValue = $script:session.Cookies.GetCookies($portalUri)['sccauth'].Value
+    $refreshUri = if ($TenantId) { "$portalBaseUrl/?tid=$TenantId" } else { $portalUri }
+    try {
+        $response = Invoke-XdrPortalRequest -Uri $refreshUri -Method Get -WebSession $script:session -RawResponse
+    } catch {
+        throw 'XDR portal session refresh failed.'
+    }
+    if ($null -eq $response -or $response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
+        throw 'XDR portal session refresh did not return a successful HTTP response.'
     }
 
     $xsrfCookie = $script:session.Cookies.GetCookies($portalUri)['xsrf-token']
     $xsrfToken = [System.Net.WebUtility]::UrlDecode($xsrfCookie.Value)
     if ([string]::IsNullOrWhiteSpace($xsrfToken) -or $xsrfToken -match '[\r\n]') {
-        Write-Verbose "XDR portal session refresh returned an invalid XSRF cookie."
-        return
+        throw 'XDR portal session refresh returned an invalid XSRF cookie.'
     }
 
     if ($null -eq $script:headers) {

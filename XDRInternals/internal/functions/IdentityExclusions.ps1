@@ -365,7 +365,7 @@ function Get-XdrIdentityExclusionPageSet {
 
     if ($null -eq $Connection) { $Connection = Get-XdrPortalConnectionSnapshot }
 
-    $base = 'https://security.microsoft.com/apiproxy/aatp/odata'
+    $base = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata"
     $pageSize = 20
     if ($Catalog) {
         $path = "$base/SecurityAlertExclusionDatas/"
@@ -384,7 +384,7 @@ function Get-XdrIdentityExclusionPageSet {
         }
         $requestUri = '{0}?{1}' -f $path, $query
         Assert-XdrPortalConnection -Connection $Connection
-        $page = Invoke-RestMethod -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $Connection.Headers -ErrorAction Stop
+        $page = Invoke-XdrPortalRequest -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $Connection.Headers -ErrorAction Stop
         Assert-XdrPortalConnection -Connection $Connection
 
         Assert-XdrIdentityExclusionPage -Page $page

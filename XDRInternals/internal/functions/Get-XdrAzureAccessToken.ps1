@@ -188,7 +188,7 @@ function Invoke-XdrEstsAuthTokenRequest {
     }
 
     try {
-        $tokenResponse = Invoke-RestMethod -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/v2.0/token" `
+        $tokenResponse = Invoke-XdrPortalRequest -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/v2.0/token" `
             -Method Post `
             -Body @{
             client_id    = $clientId
@@ -258,7 +258,7 @@ function Invoke-XdrEstsCliBridgeTokenRequest {
     }
 
     try {
-        $bridgeTokenResponse = Invoke-RestMethod -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/token" `
+        $bridgeTokenResponse = Invoke-XdrPortalRequest -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/token" `
             -Method Post `
             -Body @{
             client_id    = $clientId
@@ -277,7 +277,7 @@ function Invoke-XdrEstsCliBridgeTokenRequest {
                 return $null
             }
 
-            $resourceTokenResponse = Invoke-RestMethod -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/token" `
+            $resourceTokenResponse = Invoke-XdrPortalRequest -Uri "https://login.microsoftonline.com/$authorityTenant/oauth2/token" `
                 -Method Post `
                 -Body @{
                 client_id     = $clientId
@@ -554,7 +554,7 @@ function Get-XdrAzureAccessToken {
             $imdsUrl += "&client_id=$([uri]::EscapeDataString($ManagedIdentityClientId))"
         }
 
-        $imdsResponse = Invoke-RestMethod -Uri $imdsUrl -Headers @{ Metadata = "true" } -TimeoutSec 3 -ErrorAction Stop
+        $imdsResponse = Invoke-XdrPortalRequest -Uri $imdsUrl -Method Get -Headers @{ Metadata = "true" } -TimeoutSeconds 3 -ErrorAction Stop
         Write-Verbose "Successfully obtained $ResourceDisplayName token via IMDS ($modeDescription)"
         return $imdsResponse.access_token
     }

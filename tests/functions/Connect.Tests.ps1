@@ -12,6 +12,7 @@
         Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-WebRequest {
             $WebSession.Cookies.SetCookies([uri]'https://security.microsoft.com', 'xsrf-token=new-token; Path=/')
+            [pscustomobject]@{ StatusCode = 200 }
         } -ModuleName XDRInternals
     }
 
@@ -38,7 +39,7 @@
 
 Describe 'Connect-XdrByTemporaryAccessPass' {
     BeforeAll {
-        function New-TestSecureString {
+        function ConvertTo-TestSecureString {
             [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingConvertToSecureStringWithPlainText', '', Justification = 'Uses fixed placeholder values in unit tests only.')]
             param(
                 [Parameter(Mandatory)]
@@ -57,7 +58,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
     }
 
     It 'uses the TAP helper and connects with the returned ESTS cookie' {
-        $tap = New-TestSecureString -Value 'abc12345'
+        $tap = ConvertTo-TestSecureString -Value 'abc12345'
 
         $result = Connect-XdrByTemporaryAccessPass -Username 'user@contoso.com' -TemporaryAccessPass $tap -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
 
@@ -74,7 +75,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
 
     It 'throws when TAP authentication returns no cookie' {
         Mock Invoke-XdrTemporaryAccessPassAuthentication { $null } -ModuleName XDRInternals
-        $tap = New-TestSecureString -Value 'abc12345'
+        $tap = ConvertTo-TestSecureString -Value 'abc12345'
 
         {
             Connect-XdrByTemporaryAccessPass -Username 'user@contoso.com' -TemporaryAccessPass $tap -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
@@ -82,7 +83,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
     }
 
     It 'resolves the tenant ID from the username when TenantId is omitted' {
-        $tap = New-TestSecureString -Value 'abc12345'
+        $tap = ConvertTo-TestSecureString -Value 'abc12345'
 
         $result = Connect-XdrByTemporaryAccessPass -Username 'user@contoso.com' -TemporaryAccessPass $tap
 
@@ -596,7 +597,7 @@ InModuleScope XDRInternals {
 
             Mock Invoke-XdrBrowserCdpCommand { } -ModuleName XDRInternals
             Mock Wait-XdrBrowserProcessExit {
-                param($Process, $TimeoutMilliseconds)
+                param($Process)
 
                 $Process.HasExited = $true
                 return $true

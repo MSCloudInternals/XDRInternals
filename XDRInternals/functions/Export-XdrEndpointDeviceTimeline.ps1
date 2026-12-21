@@ -669,6 +669,7 @@
         }
 
         $sharedHttpClient = $null
+        $exportCts = $null
         $runspacePool = $null
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $completedDuringRunCount = 0
@@ -679,6 +680,7 @@
         $lastProgressUpdate = [datetime]::MinValue
 
         try {
+            $exportCts = [System.Threading.CancellationTokenSource]::new()
             try {
                 $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
             } catch {
@@ -697,6 +699,7 @@
                 CookieData            = $cookieData
                 HeadersData           = $headersData
                 HttpClient            = $sharedHttpClient
+                CancellationToken     = $exportCts.Token
             }
 
             $pendingChunks = @(
@@ -876,6 +879,8 @@
                         $stopScheduling = $true
                         if ([string]$result.FailureClass -eq 'Authentication') {
                             $abortWorkers = $true
+                            $exportCts.Cancel()
+                            if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
                         }
                     }
 
@@ -921,6 +926,12 @@
             }
         } finally {
             Write-Progress -Activity 'Exporting Endpoint Device Timeline' -Completed -Id 1
+            if ($exportCts) {
+                try { $exportCts.Cancel() } catch { $null = $_ }
+            }
+            if ($sharedHttpClient) {
+                try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ }
+            }
             foreach ($remainingJob in @($activeJobs)) {
                 try { $remainingJob.PowerShell.Stop() } catch { $null = $_ }
                 try { $remainingJob.PowerShell.Dispose() } catch { $null = $_ }
@@ -931,6 +942,9 @@
             }
             if ($sharedHttpClient) {
                 try { $sharedHttpClient.Dispose() } catch { $null = $_ }
+            }
+            if ($exportCts) {
+                try { $exportCts.Dispose() } catch { $null = $_ }
             }
         }
 

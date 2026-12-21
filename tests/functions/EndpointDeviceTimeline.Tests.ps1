@@ -435,7 +435,7 @@
                 if ($req.Headers['x-empty-mode'] -eq 'true') {
                     return @{ StatusCode = 200; Body = '{"Items":[],"Prev":null}' }
                 }
-                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:40:00.0000000Z","Id":"ci","actionType":"ProcessCreated","Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","Id":"num","ActionType":1,"Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:20:00.0000000Z","Id":"zero","ActionType":0,"Type":"Network"}],"Prev":null}' }
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:50:00.0000000Z","Id":"ci","actionType":"ProcessCreated","Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:45:00.0000000Z","Id":"arrFalse","ActionType":[false],"Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:40:00.0000000Z","Id":"arrProc","ActionType":["ProcessCreated"]},{"ActionTimeIsoString":"2026-01-01T00:35:00.0000000Z","Id":"decOne","ActionType":1.0},{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","Id":"sciHundred","ActionType":1e2},{"ActionTimeIsoString":"2026-01-01T00:25:00.0000000Z","Id":"num","ActionType":1,"Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:20:00.0000000Z","Id":"zero","ActionType":0,"Type":"Network"}],"Prev":null}' }
             }
             try {
                 & $script:module {
@@ -455,9 +455,17 @@
                 $emptyPatternRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType '' 6>$null)
                 $emptyPatternRows.Count | Should -Be 0
 
-                # Case-insensitive actionType='ProcessCreated' and truthy ActionType=1 both shadow Type='Network'; falsy ActionType=0 falls through
+                # Case-insensitive actionType='ProcessCreated' and truthy ActionType=1 shadow Type='Network'; falsy ActionType=[false] and ActionType=0 fall through
                 $netRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType 'Network*' 6>$null)
-                @($netRows.Id) | Should -Be @('zero')
+                @($netRows.Id) | Should -Be @('arrFalse', 'zero')
+
+                # Single-element array ["ProcessCreated"] matches Process*, 1.0 matches 1, 1e2 matches 100
+                $procRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType 'Process*' 6>$null)
+                @($procRows.Id) | Should -Be @('ci', 'arrProc')
+                $oneRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType '1' 6>$null)
+                @($oneRows.Id) | Should -Be @('decOne', 'num')
+                $hundredRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType '100' 6>$null)
+                @($hundredRows.Id) | Should -Be @('sciHundred')
 
                 # Empty chunks suppress "Filtered from *" summary
                 & $script:module { $script:headers['x-empty-mode'] = 'true' }
@@ -494,6 +502,35 @@
                         $client.Dispose()
                     }
                 }
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'aborts Export-XdrEndpointDeviceTimeline promptly on HTTP 401 while a sibling worker is in Retry-After sleep' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                param($req)
+                if ($req.Url.Query -match 'fromDate=2026-01-01T00%3A00%3A00\.000Z') {
+                    Start-Sleep -Milliseconds 400
+                    return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
+                }
+                return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '10' }; Body = '{"error":"throttled"}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $outPath = Join-Path $script:testDir 'abort401.ndjson'
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                {
+                    Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T02:00:00Z') -ChunkHours 1 -ThrottleLimit 2 -Path $outPath 6>$null
+                } | Should -Throw '*authentication failed*'
+                $sw.Stop()
+                $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
             } finally {
                 Close-GetTimelineLoopbackServer -Server $server
             }

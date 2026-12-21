@@ -201,48 +201,21 @@ function Test-XdrEndpointTimelineEventTypeMatch {
             continue
         }
         $prop = $matchedValues[$field]
-        $isTruthy = $false
-        $stringValue = ''
-
         switch ($prop.ValueKind) {
+            ([System.Text.Json.JsonValueKind]::Null) { continue }
+            ([System.Text.Json.JsonValueKind]::False) { continue }
             ([System.Text.Json.JsonValueKind]::String) {
                 $s = $prop.GetString()
                 if (-not [string]::IsNullOrEmpty($s)) {
-                    $isTruthy = $true
-                    $stringValue = $s
+                    return ($s -like $Pattern)
                 }
             }
-            ([System.Text.Json.JsonValueKind]::Number) {
-                $dVal = [double]0
-                $raw = $prop.GetRawText()
-                if ([double]::TryParse($raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dVal)) {
-                    if ($dVal -ne 0) {
-                        $isTruthy = $true
-                        $stringValue = $raw
-                    }
-                } elseif (-not [string]::IsNullOrEmpty($raw)) {
-                    $isTruthy = $true
-                    $stringValue = $raw
+            default {
+                $convertedProp = $prop.GetRawText() | ConvertFrom-Json -Depth 100
+                if ($convertedProp) {
+                    return ($convertedProp -like $Pattern)
                 }
             }
-            ([System.Text.Json.JsonValueKind]::True) {
-                $isTruthy = $true
-                $stringValue = 'True'
-            }
-            ([System.Text.Json.JsonValueKind]::Array) {
-                if ($prop.GetArrayLength() -gt 0) {
-                    $isTruthy = $true
-                    $stringValue = $prop.GetRawText()
-                }
-            }
-            ([System.Text.Json.JsonValueKind]::Object) {
-                $isTruthy = $true
-                $stringValue = $prop.GetRawText()
-            }
-        }
-
-        if ($isTruthy) {
-            return ($stringValue -like $Pattern)
         }
     }
 
@@ -969,8 +942,14 @@ function Invoke-XdrEndpointTimelinePageFetch {
                     if ($null -eq $delaySeconds) {
                         $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
                     }
-                    if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                        throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                    if ($delaySeconds -gt 0) {
+                        if ($CancellationToken.CanBeCanceled) {
+                            if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                            }
+                        } else {
+                            Start-Sleep -Seconds $delaySeconds
+                        }
                     }
                     continue
                 }
@@ -1037,8 +1016,14 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 } else {
                     [math]::Min([math]::Min(15, $MaxBackoffSeconds), [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
                 }
-                if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                    throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                if ($delaySeconds -gt 0) {
+                    if ($CancellationToken.CanBeCanceled) {
+                        if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                            throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                        }
+                    } else {
+                        Start-Sleep -Seconds $delaySeconds
+                    }
                 }
                 continue
             }
@@ -1099,8 +1084,14 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
             $retryCount++
             $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
-            if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+            if ($delaySeconds -gt 0) {
+                if ($CancellationToken.CanBeCanceled) {
+                    if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                        throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                    }
+                } else {
+                    Start-Sleep -Seconds $delaySeconds
+                }
             }
         } finally {
             if ($responseStream) { try { $responseStream.Dispose() } catch { $null = $_ } }

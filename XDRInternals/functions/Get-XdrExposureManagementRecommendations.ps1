@@ -129,72 +129,6 @@
 
     begin {
         Update-XdrConnectionSettings
-
-        # Helper function for paginated requests
-        function Invoke-PaginatedRequest {
-            param (
-                [hashtable]$Headers,
-                [scriptblock]$BuildUri,
-                [string]$CountProperty = 'numOfResults',
-                [string]$DisplayName,
-                [int]$MaxResults = 0
-            )
-
-            $maxPages = 1000
-            $pageNum = 1
-
-            try {
-                # Get first page
-                $uri = & $BuildUri $pageNum
-                Write-Verbose "Fetching $DisplayName page 1"
-                $response = Invoke-RestMethod -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $Headers
-
-                $totalResults = $response.$CountProperty
-                $targetResults = if ($MaxResults -gt 0 -and $MaxResults -lt $totalResults) { $MaxResults } else { $totalResults }
-                Write-Information "Total $DisplayName`: $totalResults$(if ($MaxResults -gt 0) { " (fetching $targetResults)" })" -InformationAction Continue
-
-                # Collect results with pagination
-                $allResults = [System.Collections.Generic.List[object]]::new()
-                if ($response.results) { $allResults.AddRange($response.results) }
-                $pageNum = 2
-
-                # Show progress for larger result sets (more than one page)
-                $showProgress = $targetResults -gt 25
-
-                while ($allResults.Count -lt $targetResults -and $pageNum -le $maxPages) {
-                    if ($showProgress) {
-                        $percentComplete = [math]::Min(100, [math]::Round(($allResults.Count / $targetResults) * 100))
-                        Write-Progress -Activity "Retrieving $DisplayName" -Status "$($allResults.Count) of $targetResults" -PercentComplete $percentComplete
-                    }
-
-                    $uri = & $BuildUri $pageNum
-                    Write-Verbose "Fetching $DisplayName page $pageNum"
-                    $response = Invoke-RestMethod -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $Headers
-                    if ($response.results) { $allResults.AddRange($response.results) }
-                    Write-Verbose "Retrieved $($allResults.Count) of $targetResults $DisplayName"
-                    $pageNum++
-                }
-
-                if ($showProgress) {
-                    Write-Progress -Activity "Retrieving $DisplayName" -Completed
-                }
-
-                # Trim to MaxResults if specified
-                $finalResults = if ($MaxResults -gt 0 -and $allResults.Count -gt $MaxResults) {
-                    $allResults.GetRange(0, $MaxResults).ToArray()
-                } else {
-                    $allResults.ToArray()
-                }
-
-                return [PSCustomObject]@{
-                    Count   = $totalResults
-                    Results = $finalResults
-                }
-            } catch {
-                Write-Progress -Activity "Retrieving $DisplayName" -Completed
-                throw "Failed to retrieve $DisplayName`: $_"
-            }
-        }
     }
 
     process {
@@ -220,7 +154,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations_Assets_$RecommendationId"
                     UseTvmHeaders = $true
                     DisplayName   = "assets for recommendation"
-                    BuildUri      = { param($p) "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations/recommendation/assets?recommendationId=$RecommendationId&pageIndex=$p" }
+                    PageSize      = 0
+                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/recommendation/assets?recommendationId=$RecommendationId&pageIndex=$p" }.GetNewClosure()
                 }
             }
             'ActiveVulnerabilities' {
@@ -229,7 +164,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations_ActiveVulnerabilities"
                     UseTvmHeaders = $true
                     DisplayName   = "ActiveVulnerabilities recommendations"
-                    BuildUri      = { param($p) "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25&$filter" }.GetNewClosure()
+                    PageSize      = 25
+                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25&$filter" }.GetNewClosure()
                 }
             }
             'AllVulnerabilities' {
@@ -237,7 +173,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations_AllVulnerabilities"
                     UseTvmHeaders = $true
                     DisplayName   = "AllVulnerabilities recommendations"
-                    BuildUri      = { param($p) "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25" }
+                    PageSize      = 25
+                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25" }
                 }
             }
             'Misconfigurations' {
@@ -247,7 +184,8 @@
                     UseTvmHeaders = $false
                     DisplayName   = "Misconfigurations recommendations"
                     CountProperty = 'recordsCount'
-                    BuildUri      = { param($p) "https://security.microsoft.com/apiproxy/mtp/posture/oversight/recommendations?calculationId=undefined&sort.sortDirection=desc&sort.sortByField=domainScoreImpact&pagination.pageNumber=$p&pagination.numberOfPageRecords=25&$miscFilter&highlights=false" }.GetNewClosure()
+                    PageSize      = 25
+                    BuildUri      = { param($p) "/apiproxy/mtp/posture/oversight/recommendations?calculationId=undefined&sort.sortDirection=desc&sort.sortByField=domainScoreImpact&pagination.pageNumber=$p&pagination.numberOfPageRecords=25&$miscFilter&highlights=false" }.GetNewClosure()
                 }
             }
             { $_ -in 'Default', 'CountOnly' } {
@@ -255,7 +193,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations"
                     UseTvmHeaders = $true
                     DisplayName   = "recommendations"
-                    BuildUri      = { param($p) "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations?pageIndex=$p" }
+                    PageSize      = 0
+                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations?pageIndex=$p" }
                 }
             }
         }
@@ -300,9 +239,9 @@
         try {
             # Handle simple (non-paginated) endpoints
             if ($config.Simple) {
-                $uri = "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations" + $config.Endpoint
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/tvm/analytics/recommendations" + $config.Endpoint
                 Write-Verbose "Retrieving from: $uri"
-                $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $requestHeaders
+                $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $requestHeaders
 
                 $valueToCache = if ($config.Extract) { $result.$($config.Extract) } else { $result }
                 # Handle null/empty results gracefully
@@ -318,12 +257,12 @@
 
             # Handle paginated endpoints
             $countProp = if ($config.CountProperty) { $config.CountProperty } else { 'numOfResults' }
-            $paginatedResult = Invoke-PaginatedRequest -Headers $requestHeaders -DisplayName $config.DisplayName -BuildUri $config.BuildUri -CountProperty $countProp -MaxResults $Top
+            $paginatedResult = Invoke-XdrPaginatedPortalRequest -WebSession $script:session -Headers $requestHeaders -DisplayName $config.DisplayName -BuildUri $config.BuildUri -CountProperty $countProp -MaxResults $Top -PageSize $config.PageSize -AlwaysShowTop
 
             # Cache the full response only if we fetched everything
             if (-not $Top -or $Top -eq 0) {
                 $cacheValue = [PSCustomObject]@{
-                    $countProp = $paginatedResult.Count
+                    $countProp = $paginatedResult.TotalCount
                     results    = $paginatedResult.Results
                 }
                 Set-XdrCache -CacheKey $config.CacheKey -Value $cacheValue -TTLMinutes 30
@@ -331,7 +270,7 @@
 
             # Return based on parameters
             if ($PSCmdlet.ParameterSetName -eq 'CountOnly') {
-                return $paginatedResult.Count
+                return $paginatedResult.TotalCount
             }
             return $paginatedResult.Results
 

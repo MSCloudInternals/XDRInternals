@@ -193,3 +193,21 @@ Regular queries raise an error before returning rows when Kusto reports a partia
 ### Local deployment boundaries
 
 A local HTTPS proxy can protect the transport. The proxy needs its own access controls. Ingestion from a server-mounted file is a separate Kusto operation and requires a mount configured by the operator. [Install and configure the Kusto emulator](https://learn.microsoft.com/en-us/azure/data-explorer/kusto-emulator-install)
+
+
+## Endpoint device timeline NDJSON export
+
+`Export-XdrEndpointDeviceTimeline` exports large Defender for Endpoint device timelines (up to 180 days) to newline-delimited JSON (`.ndjson`) with bounded memory, resumable chunk manifests, and atomic publication:
+
+```powershell
+Export-XdrEndpointDeviceTimeline `
+    -DeviceId $deviceId `
+    -FromDate (Get-Date).AddDays(-30) `
+    -ToDate (Get-Date) `
+    -Path '.\device-timeline-30d.ndjson'
+```
+
+- **Resumable & atomic:** Completed time windows are written as SHA-256 verified `.ndjson` parts under `<Path>.parts` and tracked in `<Path>.manifest.json`. Re-running the identical command resumes completed windows; `-Force` keeps any existing destination intact until the validated replacement is published.
+- **Exact-tick tied-timestamp recovery:** Whenever the Defender `Prev` cursor steps strictly past a page's oldest timestamp (`T_tail - 1 tick`), the worker performs a single O(1)-memory `[T_tail, T_tail]` 100-nanosecond point-query to recover cut-off events with exact payload multiplicity, failing closed if more than 1,000 events occur at a single 100-nanosecond tick.
+- **Server-side filters & tuning:** Supports `-MachineDnsName`, `-LastNDays`, `-IncludeSentinelEvents`, `-SkipIdentityEvents`, `-SkipMdiOnlyEvents`, `-MarkedEventsOnly`, `-EventsGroups`, `-DataTypes`, `-SourceProviders`, `-DoNotUseCache`, `-ForceUseCache`, `-PageSize`, `-ChunkHours`, and `-ThrottleLimit`.
+- **PowerShell version:** Requires PowerShell 7 or later at runtime; `Import-Module` remains compatible with Windows PowerShell 5.1.

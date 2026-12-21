@@ -190,6 +190,11 @@
             throw "Path '$outputPath' already exists without resumable state. Use -Force to replace it."
         }
 
+        foreach ($item in $manifest.Chunks) {
+            if ($item -is [System.Collections.IDictionary] -and
+                $item.OwnershipCollision -is [bool] -and $item.OwnershipCollision) { throw $unsafeParts }
+        }
+
         # Resuming can split pending windows and append new indices. Validate
         # contiguous coverage in publication order, not by regenerating today's plan.
         if ($hasManifest) {
@@ -226,7 +231,8 @@
                 if ($item -isnot [System.Collections.IDictionary] -or $item.Status -isnot [string] -or
                     $item.Status -notin @('Completed', 'Pending', 'Failed') -or
                     $item.FromDateUtc -isnot [datetime] -or $item.ToDateUtc -isnot [datetime] -or
-                    $item.DurationTicks -isnot [long] -or ($terminal -and $item.Status -ne 'Completed')) {
+                    $item.DurationTicks -isnot [long] -or
+                    ($item.Contains('OwnershipCollision') -and $item.OwnershipCollision -isnot [bool]) -or ($terminal -and $item.Status -ne 'Completed')) {
                     throw $invalidPlan
                 }
                 if ($item.Status -eq 'Completed') {
@@ -640,6 +646,7 @@
                     }
                     else {
                         $manifestChunk.Status = 'Failed'; $manifestChunk.Error = $result.Error
+                        if ($result.FailureClass -eq 'OwnershipCollision') { $manifestChunk.OwnershipCollision = $true }
                         $failureResults.Add($result); $stopScheduling = $true
                         if ($result.FailureClass -eq 'Authentication') { $cancellation.Cancel() }
                     }

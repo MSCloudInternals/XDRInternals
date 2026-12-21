@@ -143,9 +143,50 @@
         $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
         $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
         $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'OwnershipCollision'
         [IO.File]::ReadAllText($path) | Should -BeExactly 'foreign'
         if ($fixture.AtCount) { [IO.File]::Exists($finalPath) | Should -BeFalse }
         else { [IO.File]::Exists("$finalPath.partial") | Should -BeFalse }
+    }
+
+    It 'preserves a same-length swapped partial on <_>' -Skip:$IsWindows -ForEach @('null-activity failure', 'valid completion') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $name = "swap-$_.ndjson"
+        $partial = Join-Path $TestDrive "$name.partial"
+        $fixture = @{
+            Page = 0; FromMilliseconds = $t; FailOnNull = $_ -eq 'null-activity failure'
+            Partial = $partial; Detached = "$partial.detached"
+        }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                $total = if ($State.FailOnNull) { 2 } else { 1 }
+                return @{ total = $total; moreThanTotal = $false }
+            }
+            $State.Page++
+            $older = '{"timestamp":' + $State.FromMilliseconds + '}'
+            $newer = '{"timestamp":' + ($State.FromMilliseconds + 1) + '}'
+            if ($State.FailOnNull -and $State.Page -eq 1) {
+                return ('{"data":[' + $newer + ',' + $older + '],"hasNext":true}')
+            }
+            [IO.File]::Move($State.Partial, $State.Detached)
+            $length = if ($State.FailOnNull) { $newer.Length + 1 } else { $older.Length + 1 }
+            [IO.File]::WriteAllText($State.Partial, ('X' * $length))
+            if ($State.FailOnNull) { return '{"data":[null],"hasNext":false}' }
+            return ('{"data":[' + $older + '],"hasNext":false}')
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = $name }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'OwnershipCollision'
+        [IO.File]::Exists((Join-Path $TestDrive $name)) | Should -BeFalse
+        $detached = [IO.File]::ReadAllText($fixture.Detached)
+        $detached | Should -Match '^\{"timestamp":\d+\}\s$'
+        [IO.File]::ReadAllText($partial) | Should -BeExactly ('X' * $detached.Length)
     }
 
     It 'rejects a dense row outside <_> bounds' -ForEach @('refined lte', 'caller gte', 'caller gt', 'caller lt') {
@@ -1139,6 +1180,20 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
 
         { Export-XdrCloudAppsActivityTimeline -FromDate $from -ToDate $to -Path (Join-Path $TestDrive 'archived-created.ndjson') -Filters @{ created = @{ gte = 1 } } } |
             Should -Throw -ExpectedMessage '*archived API does not support that filter*'
+    }
+
+    It 'loads a manifest with an optional false collision marker' {
+        $path = Join-Path $TestDrive 'no-collision.ndjson'
+        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T01:00:00Z'; Path = $path }
+        $null = Export-XdrCloudAppsActivityTimeline @request
+        $manifest = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText("$path.manifest.json"))
+        $manifest.Chunks[0].OwnershipCollision = $false
+        [IO.File]::WriteAllText("$path.manifest.json", (ConvertTo-Json -InputObject $manifest -Depth 20))
+        (Export-XdrCloudAppsActivityTimeline @request).ResumedChunks | Should -Be 1
+
+        $manifest.Chunks[0].OwnershipCollision = 'false'
+        [IO.File]::WriteAllText("$path.manifest.json", (ConvertTo-Json -InputObject $manifest -Depth 20))
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw '*Invalid Cloud Apps chunk plan*'
     }
 
     It 'rejects incompatible filter state on resume' {

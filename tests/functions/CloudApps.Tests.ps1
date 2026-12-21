@@ -431,6 +431,14 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                     data = @(@{ _id = 'fixture-249'; timestamp = $State.Boundary; created = $created }); hasNext = $false
                 } -Compress) }
             }
+            if (($State.Mode -eq 'inject partial' -and $Request.Path -like '*/count/') -or
+                ($State.Mode -eq 'inject final' -and $Request.Path -notlike '*/count/')) {
+                $manifestPath = "$($State.Destination).manifest.json"
+                $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath))
+                $State.ForeignPath = Join-Path "$($State.Destination).parts" $manifest.Chunks[0].FileName
+                if ($State.Mode -eq 'inject partial') { $State.ForeignPath += '.partial' }
+                [IO.File]::WriteAllText($State.ForeignPath, 'unrelated content')
+            }
             if ($Request.Path -like '*/count/') {
                 if ($State.Mode -eq 'duplicate count') { return @{ Body = '{"total":1,"total":2,"moreThanTotal":false}' } }
                 return @{ Body = '{"total":1,"moreThanTotal":false}' }
@@ -549,6 +557,35 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
             $published[$i].foo | Should -Be $events[$i].foo
             $published[$i].timestamp | Should -Be $events[$i].timestamp
         }
+    }
+
+    It 'preserves <_> collisions across resume and Force' -ForEach @('inject final', 'inject partial') {
+        $mode = [string]$_
+        $destination = Join-Path $TestDrive "$mode.ndjson"
+        $script:cloudAppsServer.State.Mode = $mode
+        $script:cloudAppsServer.State.Destination = $destination
+        $request = @{
+            FromDate = $script:activityWindow.ToDate.AddMinutes(-20)
+            ToDate = $script:activityWindow.ToDate
+            Path = $destination
+        }
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw '*part ownership collision*'
+        $manifestPath = "$destination.manifest.json"
+        $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath))
+        $manifest.Chunks[0].OwnershipCollision | Should -BeTrue
+        $manifest.Chunks[0].AttemptCount | Should -Be 0
+        $foreign = $script:cloudAppsServer.State.ForeignPath
+        [IO.File]::ReadAllText($foreign) | Should -BeExactly 'unrelated content'
+        $originalManifestHash = (Get-FileHash -LiteralPath $manifestPath).Hash
+        $calls = $script:cloudAppsServer.Requests.Count
+        foreach ($force in @($false, $true)) {
+            { Export-XdrCloudAppsActivityTimeline @request -Force:$force } |
+                Should -Throw '*Cannot verify ownership of parts directory*'
+            [IO.File]::ReadAllText($foreign) | Should -BeExactly 'unrelated content'
+            (Get-FileHash -LiteralPath $manifestPath).Hash | Should -Be $originalManifestHash
+            [IO.File]::Exists($destination) | Should -BeFalse
+        }
+        $script:cloudAppsServer.Requests.Count | Should -Be $calls
     }
 
     It 'handles <Mode> for the <Command> coordinator' -ForEach @(

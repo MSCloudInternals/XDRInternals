@@ -117,6 +117,22 @@ function Test-XdrCloudAppsTimelineReplayLoss {
         $Result.Error -like '*lost previously observed activities during pagination replay*'
 }
 
+function Test-XdrCloudAppsTimelinePartialOwnership {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$FilePath,
+
+        [Parameter(Mandatory)]
+        [PSCustomObject]$Finalized
+    )
+
+    if (-not (Test-XdrTimelineRegularSidecar -FilePath $FilePath)) { return $false }
+    if ([IO.FileInfo]::new($FilePath).Length -ne $Finalized.FileBytes) { return $false }
+    return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash -eq $Finalized.FileSha256
+}
+
 function Get-XdrCloudAppsTimelineWorkerFunctionName {
     [CmdletBinding()]
     [OutputType([string])]
@@ -130,6 +146,8 @@ function Get-XdrCloudAppsTimelineWorkerFunctionName {
     'Test-XdrCloudAppsTimelineReplayLoss'
     'Open-XdrTimelinePrivatePartialFile'
     'Close-XdrTimelinePrivatePartialFile'
+    'Test-XdrTimelineRegularSidecar'
+    'Test-XdrCloudAppsTimelinePartialOwnership'
     'Get-XdrCloudAppsActivityStableKey'
     'Invoke-XdrCloudAppsTimelineChunk'
 }
@@ -169,6 +187,12 @@ function Invoke-XdrCloudAppsTimelineChunk {
     $documents = @{}
     $writerContext = $null
     $createdPartial = $false
+    $partialOwnershipLost = $false
+    $entryAtRisk = $null
+    $finalized = $null
+    $published = $false
+    $errorText = $null
+    $ownershipError = "Chunk $chunkIndex encountered a part ownership collision. Preserve the parts directory and choose another Path."
     $buffer = $null
     $cancellationToken = $sharedParameters.CancellationTokenSource.Token
 
@@ -368,8 +392,10 @@ function Invoke-XdrCloudAppsTimelineChunk {
         $expectedEventCount = $countResponse.Item1
         $countIsLowerBound = $countResponse.Item2
 
+        $entryAtRisk = $partialPath
         $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath -RequireExclusive
         $createdPartial = $true
+        $entryAtRisk = $null
         $partStream = $writerContext.FileStream
         $seenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
@@ -743,37 +769,27 @@ function Invoke-XdrCloudAppsTimelineChunk {
             throw "Chunk $chunkIndex retrieved $eventCount activities but the count snapshot reported $expectedEventCount."
         }
 
-        $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
+        $finalized = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
+        $partialOwnershipLost = $true
+        if (-not (Test-XdrCloudAppsTimelinePartialOwnership -FilePath $partialPath -Finalized $finalized)) {
+            throw $ownershipError
+        }
+        $partialOwnershipLost = $false
+        $entryAtRisk = $filePath
         [System.IO.File]::Move($partialPath, $filePath, $false)
         $createdPartial = $false
-        $stopwatch.Stop()
-
-        return [PSCustomObject]@{
-            Success                = $true
-            ChunkIndex             = $chunkIndex
-            FromDate               = $chunkFromDate
-            ToDate                 = $chunkToDate
-            Archived               = [bool]$chunk.Archived
-            FilePath               = $filePath
-            FileSha256             = $fileInfo.FileSha256
-            FileBytes              = $fileInfo.FileBytes
-            EventCount             = $eventCount
-            ExpectedEventCount     = $expectedEventCount
-            CountIsLowerBound      = $countIsLowerBound
-            CountDelta             = $countDelta
-            PageCount              = $pageCount
-            RetryCount             = [int]$state.RetryCount
-            RewindCount            = $rewindCount
-            MissingTimestampCount  = $missingTimestampCount
-            BoundaryTimestampCount = $boundaryTimestampCount
-            DuplicateRepresentationCount = $duplicateRepresentationCount
-            ElapsedSeconds         = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
-            Error                  = $null
-            FailureClass           = $null
-        }
+        $published = $true
     }
     catch {
-        $stopwatch.Stop()
+        if ($entryAtRisk) {
+            $cause = $_.Exception.GetBaseException()
+            # A conflicting entry can disappear before it can be inspected.
+            # Preserve the collision reported by POSIX or Win32 in that case.
+            $alreadyExists = $cause -is [System.IO.IOException] -and ($cause.HResult -band 0xffff) -in @(17, 80, 183)
+            try { $occupied = Test-XdrTimelineRegularSidecar -FilePath $entryAtRisk }
+            catch { $occupied = $true }
+            if ($alreadyExists -or $occupied) { $state.FailureClass = 'OwnershipCollision' }
+        }
         $errorText = $_.Exception.Message
         if ($errorText -match '^(?:Authentication|TransientHttp|PermanentHttp|Protocol|PartialResponse|Transport|Cancelled)\|\d+\|(.*)$') {
             $errorText = $Matches[1]
@@ -781,38 +797,54 @@ function Invoke-XdrCloudAppsTimelineChunk {
         if ([string]::IsNullOrWhiteSpace($errorText)) { $errorText = $_.Exception.GetType().FullName }
         elseif ($errorText -match '<html|<!doctype|var __ADALLOM_CONSTS') { $errorText = 'The service returned an HTML portal error page.' }
         elseif ($errorText.Length -gt 1000) { $errorText = $errorText.Substring(0, 1000) + '...' }
-        return [PSCustomObject]@{
-            Success                = $false
-            ChunkIndex             = $chunkIndex
-            FromDate               = $chunkFromDate
-            ToDate                 = $chunkToDate
-            Archived               = [bool]$chunk.Archived
-            FilePath               = $filePath
-            FileSha256             = $null
-            FileBytes              = 0L
-            EventCount             = $eventCount
-            ExpectedEventCount     = $expectedEventCount
-            CountIsLowerBound      = $countIsLowerBound
-            CountDelta             = $eventCount - $expectedEventCount
-            PageCount              = $pageCount
-            RetryCount             = [int]$state.RetryCount
-            RewindCount            = $rewindCount
-            MissingTimestampCount  = $missingTimestampCount
-            BoundaryTimestampCount = $boundaryTimestampCount
-            DuplicateRepresentationCount = $duplicateRepresentationCount
-            ElapsedSeconds         = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
-            Error                  = $errorText
-            FailureClass           = [string]$state.FailureClass
-        }
     }
     finally {
-        foreach ($document in $documents.Values) { $document.Dispose() }
-        if ($buffer) { $buffer.Dispose() }
-        if ($writerContext) { Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext }
-        if ($createdPartial -and (Test-Path -LiteralPath $partialPath)) {
-            Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+        try {
+            if ($createdPartial -and -not $partialOwnershipLost) {
+                try {
+                    if (-not $finalized) {
+                        $finalized = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
+                    }
+                    if (Test-XdrCloudAppsTimelinePartialOwnership -FilePath $partialPath -Finalized $finalized) {
+                        [System.IO.File]::Delete($partialPath)
+                    }
+                    else { $partialOwnershipLost = $true }
+                }
+                catch { $partialOwnershipLost = $true }
+            }
         }
-        [void]$statusMap.TryRemove($chunkIndex, [ref]$null)
+        finally {
+            foreach ($document in $documents.Values) { $document.Dispose() }
+            if ($buffer) { $buffer.Dispose() }
+            [void]$statusMap.TryRemove($chunkIndex, [ref]$null)
+            $stopwatch.Stop()
+        }
+    }
+
+    if ($partialOwnershipLost) { $state.FailureClass = 'OwnershipCollision' }
+    if ($state.FailureClass -eq 'OwnershipCollision') { $errorText = $ownershipError }
+    return [PSCustomObject]@{
+        Success                = $published
+        ChunkIndex             = $chunkIndex
+        FromDate               = $chunkFromDate
+        ToDate                 = $chunkToDate
+        Archived               = [bool]$chunk.Archived
+        FilePath               = $filePath
+        FileSha256             = if ($published) { $finalized.FileSha256 } else { $null }
+        FileBytes              = if ($published) { $finalized.FileBytes } else { 0L }
+        EventCount             = $eventCount
+        ExpectedEventCount     = $expectedEventCount
+        CountIsLowerBound      = $countIsLowerBound
+        CountDelta             = $eventCount - $expectedEventCount
+        PageCount              = $pageCount
+        RetryCount             = [int]$state.RetryCount
+        RewindCount            = $rewindCount
+        MissingTimestampCount  = $missingTimestampCount
+        BoundaryTimestampCount = $boundaryTimestampCount
+        DuplicateRepresentationCount = $duplicateRepresentationCount
+        ElapsedSeconds         = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+        Error                  = $errorText
+        FailureClass           = if ($published) { $null } else { [string]$state.FailureClass }
     }
 }
 

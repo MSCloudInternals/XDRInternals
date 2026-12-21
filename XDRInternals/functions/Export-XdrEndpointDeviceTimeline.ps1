@@ -13,7 +13,7 @@
         To prevent silent event loss when a page ends partway through a tied 100-nanosecond
         timestamp, the worker performs a bounded exact-tick boundary check whenever the
         service continuation steps past the page tail timestamp, recovering cut-off events
-        in O(1) memory with exact payload multiplicity.
+        with exact payload multiplicity and bounded O(tied events + pages) memory per worker.
 
         The final file is assembled without parsing or reserializing completed parts. A
         failed run preserves validated parts for the next identical invocation and never
@@ -24,8 +24,8 @@
         and aliases MachineId and SenseMachineId.
 
     .PARAMETER MachineDnsName
-        The DNS name of the machine. Resolves the device identifier automatically and passes
-        machineDnsName to the timeline API.
+        The exact DNS name of the machine. Resolves the device identifier via exact match
+        and passes machineDnsName to the timeline API.
 
     .PARAMETER FromDate
         Inclusive beginning of the export range. Converted to UTC. Defaults to 1 hour ago
@@ -41,7 +41,7 @@
         and ToDate values.
 
     .PARAMETER Path
-        Destination NDJSON file. The path must end in .ndjson.
+        Destination NDJSON file on the FileSystem provider. The path must end in .ndjson.
 
     .PARAMETER IncludeSentinelEvents
         Includes Microsoft Sentinel events in the exported timeline.
@@ -80,13 +80,15 @@
         Maximum number of concurrent interval workers (1-16). Defaults to 4.
 
     .PARAMETER Force
-        Replaces an existing export and discards incompatible resumable state at Path. The
-        existing destination remains intact until the validated replacement is published.
+        Replaces an existing export and discards incompatible owned resumable state at Path.
+        The existing destination remains intact until the validated replacement is published.
         To resume an interrupted replacement, omit Force and repeat the same request.
 
     .EXAMPLE
-        Export-XdrEndpointDeviceTimeline -DeviceId $deviceId -FromDate (Get-Date).AddDays(-7) -ToDate (Get-Date) -Path '.\timeline-7d.ndjson'
-        Exports a 7-day device timeline to NDJSON and returns a summary object.
+        $from = [datetime]::Parse('2026-12-01T00:00:00Z')
+        $to   = [datetime]::Parse('2026-12-08T00:00:00Z')
+        Export-XdrEndpointDeviceTimeline -DeviceId $deviceId -FromDate $from -ToDate $to -Path '.\timeline-7d.ndjson'
+        Exports a deterministic 7-day device timeline to NDJSON and returns a summary object.
 
     .EXAMPLE
         Export-XdrEndpointDeviceTimeline -DeviceId $deviceId -LastNDays 30 -Path '.\timeline-30d.ndjson' -IncludeSentinelEvents
@@ -94,7 +96,7 @@
 
     .EXAMPLE
         Export-XdrEndpointDeviceTimeline -MachineDnsName 'workstation01.contoso.com' -FromDate $from -ToDate $to -Path '.\ws01.ndjson' -EventsGroups Processes,Network
-        Resolves the device by DNS name and exports only Process and Network event groups.
+        Resolves the device by exact DNS name and exports only Process and Network event groups.
 
     .OUTPUTS
         PSCustomObject
@@ -174,8 +176,8 @@
     )
 
     begin {
-        if ($PSVersionTable.PSVersion.Major -lt 7) {
-            throw 'Export-XdrEndpointDeviceTimeline requires PowerShell 7 or later.'
+        if ($PSVersionTable.PSVersion -lt [version]'7.1') {
+            throw 'Export-XdrEndpointDeviceTimeline requires PowerShell 7.1 or later.'
         }
         if ($DoNotUseCache -and $ForceUseCache) {
             throw 'DoNotUseCache and ForceUseCache cannot both be specified.'
@@ -203,15 +205,50 @@
 
         $resolvedDeviceId = $DeviceId
         if ($PSCmdlet.ParameterSetName -eq 'ByMachineDnsName') {
-            Write-Verbose "Looking up device by DNS name: $MachineDnsName"
-            $deviceLookup = Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName | Select-Object -First 1
-            if (-not $deviceLookup -or [string]::IsNullOrWhiteSpace([string]$deviceLookup.MachineId)) {
-                throw "Could not resolve device with DNS name '$MachineDnsName'."
+            Write-Verbose "Looking up device by exact DNS name: $MachineDnsName"
+            $exactMatches = [System.Collections.Generic.List[object]]::new()
+            $pageIdx = 1
+            $lookupPageSize = 100
+            while ($pageIdx -le 50) {
+                $pageDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageSize $lookupPageSize -PageIndex $pageIdx)
+                foreach ($dev in $pageDevices) {
+                    $dnsVal = if ($null -ne $dev.PSObject.Properties['ComputerDnsName'] -and $dev.ComputerDnsName) { [string]$dev.ComputerDnsName } elseif ($null -ne $dev.PSObject.Properties['MachineName'] -and $dev.MachineName) { [string]$dev.MachineName } else { '' }
+                    if ($dnsVal.Equals($MachineDnsName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $exactMatches.Add($dev)
+                    }
+                }
+                if ($pageDevices.Count -lt $lookupPageSize) {
+                    break
+                }
+                $pageIdx++
             }
-            $resolvedDeviceId = [string]$deviceLookup.MachineId
+
+            if ($exactMatches.Count -eq 0) {
+                throw "Could not find a device with exact DNS name '$MachineDnsName'."
+            }
+            if ($exactMatches.Count -gt 1) {
+                throw "Multiple devices matched exact DNS name '$MachineDnsName' ($($exactMatches.Count) matches). Specify -DeviceId explicitly."
+            }
+
+            $candidateId = if ($null -ne $exactMatches[0].PSObject.Properties['MachineId'] -and $exactMatches[0].MachineId) {
+                [string]$exactMatches[0].MachineId
+            } elseif ($null -ne $exactMatches[0].PSObject.Properties['SenseMachineId'] -and $exactMatches[0].SenseMachineId) {
+                [string]$exactMatches[0].SenseMachineId
+            } else {
+                ''
+            }
+            if ($candidateId -notmatch '^[0-9a-fA-F]{40}$') {
+                throw "Resolved device identifier for '$MachineDnsName' is not a valid 40-character hexadecimal DeviceId."
+            }
+            $resolvedDeviceId = $candidateId
         }
 
-        $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $pathProvider = $null
+        $pathDrive = $null
+        $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$pathProvider, [ref]$pathDrive)
+        if ($null -eq $pathProvider -or $pathProvider.Name -ne 'FileSystem') {
+            throw "Path '$Path' must resolve to the FileSystem provider."
+        }
         if ([System.IO.Path]::GetExtension($outputPath) -ine '.ndjson') {
             throw "Path '$Path' must use the .ndjson extension."
         }
@@ -228,15 +265,43 @@
         $manifestPartialPath = "$manifestPath.partial"
         $partsPath = "$outputPath.parts"
         $outputPartialPath = "$outputPath.partial"
-        $replaceExistingOutput = $Force.IsPresent -and (Test-Path -LiteralPath $outputPath -PathType Leaf)
+
+        $testSidecar = {
+            param([string]$FilePath)
+
+            try { $attributes = [System.IO.File]::GetAttributes($FilePath) }
+            catch [System.IO.FileNotFoundException] { return $false }
+            catch [System.IO.DirectoryNotFoundException] { return $false }
+            if ($attributes -band ([System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
+            }
+            return $true
+        }
 
         $writeManifest = {
-            param($ManifestObj, $TargetPath, $TempPath)
+            param($ManifestObj)
 
             $ManifestObj.UpdatedUtc = [datetime]::UtcNow.ToString('o')
-            $manifestJson = $ManifestObj | ConvertTo-Json -Depth 16
-            [System.IO.File]::WriteAllText($TempPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
-            [System.IO.File]::Move($TempPath, $TargetPath, $true)
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes(($ManifestObj | ConvertTo-Json -Depth 20 -ErrorAction Stop))
+            $temporary = Join-Path $outputDirectory ([System.IO.Path]::GetRandomFileName())
+            $stream = [System.IO.File]::Open($temporary, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                try { $stream.Write($bytes, 0, $bytes.Length) }
+                finally { $stream.Dispose() }
+                [System.IO.File]::Move($temporary, $manifestPath, $true)
+            } catch {
+                if (Test-Path -LiteralPath $temporary) { [System.IO.File]::Delete($temporary) }
+                throw
+            }
+        }
+
+        $baseUrl = Get-XdrPortalBaseUrl
+        $tenantId = if ($script:headers -and $script:headers['x-tid']) {
+            [string]$script:headers['x-tid']
+        } elseif ($script:headers -and $script:headers['tenant-id']) {
+            [string]$script:headers['tenant-id']
+        } else {
+            ''
         }
 
         $normalizedEventsGroups = if ($EventsGroups) { @($EventsGroups | Sort-Object -Unique) } else { @() }
@@ -257,10 +322,16 @@
             SourceProviders        = $normalizedSourceProviders
         }
 
-        $filterFingerprintBytes = [System.Text.Encoding]::UTF8.GetBytes(($requestOptions | ConvertTo-Json -Depth 10 -Compress))
+        $contextPayload = [ordered]@{
+            BaseUrl  = $baseUrl.ToLowerInvariant()
+            TenantId = $tenantId.ToLowerInvariant()
+        }
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try {
-            $filterFingerprint = [System.BitConverter]::ToString($sha.ComputeHash($filterFingerprintBytes)).Replace('-', '').ToLowerInvariant()
+            $filterBytes = [System.Text.Encoding]::UTF8.GetBytes(($requestOptions | ConvertTo-Json -Depth 10 -Compress))
+            $filterFingerprint = [System.BitConverter]::ToString($sha.ComputeHash($filterBytes)).Replace('-', '').ToLowerInvariant()
+            $contextBytes = [System.Text.Encoding]::UTF8.GetBytes(($contextPayload | ConvertTo-Json -Depth 4 -Compress))
+            $contextFingerprint = [System.BitConverter]::ToString($sha.ComputeHash($contextBytes)).Replace('-', '').ToLowerInvariant()
         } finally {
             $sha.Dispose()
         }
@@ -269,91 +340,205 @@
         $maxRetries = 5
         $maxChunkRestarts = 2
         $maxPagesPerChunk = 10000
-        $baseUrl = Get-XdrPortalBaseUrl
         $manifest = $null
         $resumedChunkCount = 0
+        $existingOutputAtStart = Test-Path -LiteralPath $outputPath -PathType Leaf
 
-        if ($Force) {
-            foreach ($staleFile in @($manifestPath, $manifestPartialPath, $outputPartialPath)) {
-                if (Test-Path -LiteralPath $staleFile) {
-                    Remove-Item -LiteralPath $staleFile -Force -ErrorAction Stop
-                }
-            }
-            if (Test-Path -LiteralPath $partsPath) {
-                Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop
-            }
-        } elseif (Test-Path -LiteralPath $manifestPath) {
+        # Ownership checks matching Export-XdrIdentityUserTimeline: never delete unowned sidecars or parts directories.
+        $partsExist = Test-Path -LiteralPath $partsPath -ErrorAction Stop
+        $unsafeParts = "Cannot verify ownership of parts directory '$partsPath'. Preserve it and choose another Path."
+        $hasManifest = & $testSidecar $manifestPath
+        if ($partsExist -and -not $hasManifest) { throw $unsafeParts }
+        if (& $testSidecar $manifestPartialPath) {
+            throw "Cannot verify ownership of sidecar '$manifestPartialPath'. Preserve it and choose another Path."
+        }
+        $hasPartial = & $testSidecar $outputPartialPath
+
+        if ((-not $Force -or $partsExist -or $hasPartial) -and $hasManifest) {
             try {
-                $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -Depth 16 -ErrorAction Stop
+                $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
+                    ConvertFrom-Json -AsHashtable -Depth 20 -NoEnumerate -ErrorAction Stop
+                if ($manifest -isnot [System.Collections.IDictionary]) {
+                    throw 'The manifest must contain a JSON object.'
+                }
             } catch {
+                if ($partsExist) { throw $unsafeParts }
                 throw "Manifest '$manifestPath' could not be read. Use -Force to start a new export. $($_.Exception.Message)"
             }
+        } elseif (-not $Force -and $existingOutputAtStart) {
+            throw "Path '$outputPath' already exists without resumable state. Use -Force to replace it."
+        }
 
-            $compatible =
-                [int]$manifest.SchemaVersion -eq 2 -and
-                [string]$manifest.DeviceId -eq $resolvedDeviceId -and
-                ([datetime]$manifest.FromDateUtc).ToUniversalTime().Ticks -eq $rangeStart.Ticks -and
-                ([datetime]$manifest.ToDateUtc).ToUniversalTime().Ticks -eq $rangeEnd.Ticks -and
-                [string]$manifest.FilterFingerprint -eq $filterFingerprint -and
-                [int]$manifest.ChunkHours -eq $ChunkHours -and
-                [int]$manifest.PageSize -eq $PageSize
+        $plannedChunks = @(New-XdrEndpointTimelineChunkPlan -FromDateUtc $rangeStart -ToDateUtc $rangeEnd -ChunkHours $ChunkHours)
 
-            if (-not $compatible) {
-                throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
+        # Regenerate and validate the complete deterministic chunk plan before touching any part file.
+        if ($manifest) {
+            $planToValidate = $plannedChunks
+            if ($Force) {
+                try {
+                    $oldStart = ([datetime]$manifest.FromDateUtc).ToUniversalTime()
+                    $oldEnd = ([datetime]$manifest.ToDateUtc).ToUniversalTime()
+                    $oldChunkHours = [int]$manifest.ChunkHours
+                    if ([int]$manifest.SchemaVersion -ne 2 -or $oldChunkHours -lt 1 -or $oldChunkHours -gt 24 -or
+                        [string]$manifest.DeviceId -notmatch '^[0-9a-fA-F]{40}$' -or
+                        $oldStart -ge $oldEnd -or ($oldEnd - $oldStart).TotalDays -gt 180) {
+                        throw $unsafeParts
+                    }
+                    $planToValidate = @(New-XdrEndpointTimelineChunkPlan -FromDateUtc $oldStart -ToDateUtc $oldEnd -ChunkHours $oldChunkHours)
+                } catch {
+                    throw $unsafeParts
+                }
+            } else {
+                $compatible =
+                    [int]$manifest.SchemaVersion -eq 2 -and
+                    [string]$manifest.DeviceId -eq $resolvedDeviceId -and
+                    ([datetime]$manifest.FromDateUtc).ToUniversalTime().Ticks -eq $rangeStart.Ticks -and
+                    ([datetime]$manifest.ToDateUtc).ToUniversalTime().Ticks -eq $rangeEnd.Ticks -and
+                    [string]$manifest.FilterFingerprint -eq $filterFingerprint -and
+                    [string]$manifest.ContextFingerprint -eq $contextFingerprint -and
+                    [int]$manifest.ChunkHours -eq $ChunkHours -and
+                    [int]$manifest.PageSize -eq $PageSize
+
+                if (-not $compatible) {
+                    throw "Manifest '$manifestPath' does not match this request. Use -Force to discard it or choose another Path."
+                }
+            }
+
+            $invalidPlan = "Manifest '$manifestPath' does not match the deterministic chunk plan. Preserve existing files and choose another Path."
+            if ($manifest.Chunks -isnot [array] -or $manifest.Chunks.Count -ne $planToValidate.Count) {
+                throw $invalidPlan
+            }
+            foreach ($expectedChunk in $planToValidate) {
+                $mChunk = $manifest.Chunks[$expectedChunk.Index]
+                try {
+                    $matchesPlan = $mChunk -is [System.Collections.IDictionary] -and
+                        [int]$mChunk.Index -eq $expectedChunk.Index -and
+                        ([datetime]$mChunk.FromDateUtc).ToUniversalTime().Ticks -eq $expectedChunk.FromDate.Ticks -and
+                        ([datetime]$mChunk.ToDateUtc).ToUniversalTime().Ticks -eq $expectedChunk.ToDate.Ticks -and
+                        [long]$mChunk.DurationTicks -eq $expectedChunk.DurationTicks -and
+                        $mChunk.FileName -is [string] -and
+                        [string]::Equals($mChunk.FileName, $expectedChunk.FileName, [System.StringComparison]::Ordinal)
+                } catch {
+                    throw $invalidPlan
+                }
+                if (-not $matchesPlan) { throw $invalidPlan }
             }
         }
 
-        if (-not $Force -and (Test-Path -LiteralPath $outputPath -PathType Leaf)) {
+        if ($hasPartial) {
             if (-not $manifest) {
-                throw "Path '$outputPath' already exists. Use -Force to replace it."
+                throw "No manifest owns sidecar '$outputPartialPath'. Choose another Path."
             }
-
             $summary = $manifest.Summary
-            $hasPublishMetadata =
-                [string]$manifest.State -eq 'Finalizing' -and
-                $summary -and
-                $null -ne $summary.FileBytes -and
-                -not [string]::IsNullOrWhiteSpace([string]$summary.FileSha256)
+            if ($manifest.State -isnot [string] -or $manifest.State -ne 'Publishing' -or
+                $summary -isnot [System.Collections.IDictionary] -or $null -eq $summary.FileBytes -or
+                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$' -or
+                (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne [long]$summary.FileBytes -or
+                (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -ne $summary.FileSha256) {
+                throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
+            }
+        }
 
-            $publishedFile = Get-Item -LiteralPath $outputPath -ErrorAction Stop
-            $publishedFileIsValid = $hasPublishMetadata -and $publishedFile.Length -eq [long]$summary.FileBytes
-            if ($publishedFileIsValid) {
-                $publishedHash = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                $publishedFileIsValid = $publishedHash -eq [string]$summary.FileSha256
+        $checkParts = {
+            param($Plan)
+
+            $directory = Get-Item -LiteralPath $partsPath -Force -ErrorAction Stop
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                throw $unsafeParts
+            }
+            $allowed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($c in $Plan) {
+                [void]$allowed.Add([string]$c.FileName)
+                [void]$allowed.Add("$($c.FileName).partial")
+            }
+            foreach ($entry in $directory.GetFileSystemInfos()) {
+                if (-not $allowed.Contains($entry.Name) -or
+                    ($entry.Attributes -band ([System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReparsePoint))) {
+                    throw $unsafeParts
+                }
+                $entry.FullName
+            }
+        }
+
+        $removeParts = {
+            param($Plan)
+
+            $files = @(& $checkParts $Plan)
+            foreach ($file in $files) {
+                [System.IO.File]::Delete($file)
+            }
+            [System.IO.Directory]::Delete($partsPath, $false)
+        }
+
+        if ($partsExist) {
+            if ($manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete') -or
+                ($manifest.State -eq 'Complete' -and $manifest.Summary.PartsRetained -ne $true)) {
+                throw $unsafeParts
+            }
+            if ($Force) {
+                & $removeParts $planToValidate
+                $partsExist = $false
+            } else {
+                $null = & $checkParts $planToValidate
+            }
+        }
+
+        if ($Force) {
+            if ($hasPartial) { [System.IO.File]::Delete($outputPartialPath) }
+            $manifest = $null
+        }
+
+        # Recheck destination authorization and replacement fingerprint immediately before any move.
+        $assertPublicationDestination = {
+            if (-not (Test-Path -LiteralPath $outputPath -PathType Leaf)) { return $false }
+            $replacement = $manifest.Replacement
+            $authorized = [bool]$manifest.ReplaceExisting -and $replacement -and
+                $null -ne $replacement.FileBytes -and
+                -not [string]::IsNullOrWhiteSpace([string]$replacement.FileSha256)
+            if ($authorized) {
+                $authorized = (Get-Item -LiteralPath $outputPath -ErrorAction Stop).Length -eq [long]$replacement.FileBytes -and
+                    (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -eq [string]$replacement.FileSha256
+            }
+            if (-not $authorized) {
+                throw 'The destination does not match an authorized replacement. It was not overwritten. Use -Force to start a new replacement or choose another Path.'
+            }
+            return $true
+        }
+
+        # Recover from Publishing or return idempotently for an already Complete matching export.
+        if ($manifest -and [string]$manifest.State -in @('Publishing', 'Complete')) {
+            $summary = $manifest.Summary
+            $expectedBytes = [long]$summary.FileBytes
+            $expectedHash = [string]$summary.FileSha256
+            $validOutput = $false
+            if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
+                $validOutput = (Get-Item -LiteralPath $outputPath).Length -eq $expectedBytes
+                if ($validOutput) {
+                    $validOutput = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
+                }
             }
 
-            if (-not $publishedFileIsValid) {
-                $replacement = $manifest.Replacement
-                $priorOutputIsValid =
-                    [string]$manifest.State -in @('InProgress', 'Failed', 'Finalizing') -and
-                    $replacement -and
-                    $null -ne $replacement.FileBytes -and
-                    -not [string]::IsNullOrWhiteSpace([string]$replacement.FileSha256) -and
-                    $publishedFile.Length -eq [long]$replacement.FileBytes
-                if ($priorOutputIsValid) {
-                    $priorOutputIsValid = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq [string]$replacement.FileSha256
+            if ($hasPartial) {
+                if ($validOutput) {
+                    [System.IO.File]::Delete($outputPartialPath)
+                } else {
+                    $replaceDestination = & $assertPublicationDestination
+                    $null = & $testSidecar $outputPartialPath
+                    [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+                    $validOutput = $true
                 }
-                if (-not $priorOutputIsValid) {
-                    throw "Path '$outputPath' already exists and does not match an authorized replacement or a published Finalizing export. Use -Force to replace it."
-                }
-                $replaceExistingOutput = $true
-            } else {
+            }
+
+            if ($validOutput) {
                 $partsRetained = $false
-                if (Test-Path -LiteralPath $partsPath) {
-                    try {
-                        Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop
-                    } catch {
-                        $partsRetained = $true
-                        Write-Warning "The published export was recovered, but temporary part files could not be removed from '$partsPath': $($_.Exception.Message)"
-                    }
+                if ($partsExist) {
+                    try { & $removeParts $plannedChunks }
+                    catch { $partsRetained = $true }
                 }
-                $operationStopwatch.Stop()
                 $manifest.State = 'Complete'
                 $manifest.Summary.PartsRetained = $partsRetained
-                $manifest.Summary.CompletedUtc = [datetime]::UtcNow.ToString('o')
-                & $writeManifest $manifest $manifestPath $manifestPartialPath
+                & $writeManifest $manifest
 
-                Write-Information "Recovered the completed endpoint timeline export at '$outputPath'." -InformationAction Continue
                 return [PSCustomObject]@{
                     OutputPath              = $outputPath
                     ManifestPath            = $manifestPath
@@ -364,9 +549,9 @@
                     TotalRetries            = [long]$summary.RetryCount
                     TotalChunkRestarts      = [long]$summary.ChunkRestartCount
                     TotalChunks             = @($manifest.Chunks).Count
-                    ResumedChunks           = [long]$summary.ResumedChunkCount
-                    FileBytes               = [long]$summary.FileBytes
-                    FileSha256              = [string]$summary.FileSha256
+                    ResumedChunks           = @($manifest.Chunks).Count
+                    FileBytes               = $expectedBytes
+                    FileSha256              = $expectedHash
                     MissingTimestampCount   = [long]$summary.MissingTimestampCount
                     BoundaryTimestampCount  = [long]$summary.BoundaryTimestampCount
                     MergeSeconds            = [double]$summary.MergeSeconds
@@ -376,15 +561,11 @@
             }
         }
 
-        if (Test-Path -LiteralPath $manifestPartialPath) {
-            Remove-Item -LiteralPath $manifestPartialPath -Force -ErrorAction SilentlyContinue
-        }
-        if (Test-Path -LiteralPath $outputPartialPath) {
-            Remove-Item -LiteralPath $outputPartialPath -Force -ErrorAction SilentlyContinue
+        if (-not $Force -and $existingOutputAtStart -and $manifest) {
+            $null = & $assertPublicationDestination
         }
 
         if (-not $manifest) {
-            $plannedChunks = @(New-XdrEndpointTimelineChunks -FromDateUtc $rangeStart -ToDateUtc $rangeEnd -ChunkHours $ChunkHours)
             $manifestChunks = @(
                 foreach ($plannedChunk in $plannedChunks) {
                     [ordered]@{
@@ -410,6 +591,7 @@
                 }
             )
 
+            $replaceExistingOutput = $Force.IsPresent -and $existingOutputAtStart
             $replacementMetadata = if ($replaceExistingOutput) {
                 [ordered]@{
                     FileBytes  = (Get-Item -LiteralPath $outputPath -ErrorAction Stop).Length
@@ -427,9 +609,11 @@
                 ToDateUtc             = $rangeEnd.ToString('o')
                 IncludeSentinelEvents = $IncludeSentinelEvents.IsPresent
                 FilterFingerprint     = $filterFingerprint
+                ContextFingerprint    = $contextFingerprint
                 RequestOptions        = $requestOptions
                 ChunkHours            = $ChunkHours
                 PageSize              = $PageSize
+                ReplaceExisting       = $replaceExistingOutput
                 Replacement           = $replacementMetadata
                 Ordering              = 'NewestTimeWindowFirst;ApiEventOrderPreserved'
                 CreatedUtc            = [datetime]::UtcNow.ToString('o')
@@ -439,12 +623,17 @@
             }
         }
 
-        New-Item -Path $partsPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        if (-not $partsExist) {
+            $null = [System.IO.Directory]::CreateDirectory($partsPath)
+        }
 
-        foreach ($manifestChunk in @($manifest.Chunks)) {
+        # Validate completed parts using ONLY trusted planner filenames.
+        foreach ($plannedChunk in $plannedChunks) {
+            $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
+            $partPath = Join-Path $partsPath $plannedChunk.FileName
+
             if ([string]$manifestChunk.Status -eq 'Completed') {
-                $partPath = Join-Path $partsPath ([string]$manifestChunk.FileName)
-                $partIsValid = Test-Path -LiteralPath $partPath -PathType Leaf
+                $partIsValid = & $testSidecar $partPath
                 if ($partIsValid) {
                     $partItem = Get-Item -LiteralPath $partPath
                     $partIsValid = $partItem.Length -eq [long]$manifestChunk.FileBytes
@@ -457,8 +646,8 @@
                 if ($partIsValid) {
                     $resumedChunkCount++
                 } else {
-                    if (Test-Path -LiteralPath $partPath) {
-                        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $partPath -PathType Leaf) {
+                        [System.IO.File]::Delete($partPath)
                     }
                     $manifestChunk.Status = 'Pending'
                     $manifestChunk.EventCount = 0L
@@ -492,7 +681,7 @@
         }
 
         $manifest.State = 'InProgress'
-        & $writeManifest $manifest $manifestPath $manifestPartialPath
+        & $writeManifest $manifest
 
         $cookieData = @(
             foreach ($cookie in $script:session.Cookies.GetCookies([uri]$baseUrl)) {
@@ -523,19 +712,22 @@
         }
 
         $pendingChunks = @(
-            foreach ($manifestChunk in @($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Pending' } | Sort-Object { [int]$_['Index'] })) {
-                [PSCustomObject]@{
-                    Index         = [int]$manifestChunk.Index
-                    FromDate      = [datetime]$manifestChunk.FromDateUtc
-                    ToDate        = [datetime]$manifestChunk.ToDateUtc
-                    DurationTicks = [long]$manifestChunk.DurationTicks
-                    FileName      = [string]$manifestChunk.FileName
-                    Attempt       = [int]$manifestChunk.AttemptCount
+            foreach ($plannedChunk in $plannedChunks) {
+                $mChunk = $manifest.Chunks[$plannedChunk.Index]
+                if ([string]$mChunk.Status -eq 'Pending') {
+                    [PSCustomObject]@{
+                        Index         = $plannedChunk.Index
+                        FromDate      = $plannedChunk.FromDate
+                        ToDate        = $plannedChunk.ToDate
+                        DurationTicks = $plannedChunk.DurationTicks
+                        FileName      = $plannedChunk.FileName
+                        Attempt       = [int]$mChunk.AttemptCount
+                    }
                 }
             }
         )
 
-        $totalChunkCount = @($manifest.Chunks).Count
+        $totalChunkCount = $plannedChunks.Count
         $initialCompletedCount = @($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' }).Count
         $initialCompletedEvents = [long](($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' } | ForEach-Object { [long]$_.EventCount } | Measure-Object -Sum).Sum)
 
@@ -547,6 +739,7 @@
             'Get-XdrEndpointTimelineEventTimestampUtc',
             'ConvertTo-XdrEndpointTimelineCanonicalObject',
             'Get-XdrEndpointTimelineCanonicalJson',
+            'Test-XdrEndpointTimelineMergeOverlap',
             'New-XdrEndpointTimelineRequestUri',
             'Resolve-XdrEndpointTimelinePrevUri',
             'Invoke-XdrEndpointTimelinePageFetch',
@@ -570,6 +763,7 @@
         $completedDuringRunEvents = 0L
         $failureResults = [System.Collections.Generic.List[object]]::new()
         $stopScheduling = $false
+        $abortWorkers = $false
         $lastProgressUpdate = [datetime]::MinValue
 
         $startChunkJob = {
@@ -625,7 +819,8 @@
                         [void]$activeJobs.Remove($job)
                     }
 
-                    $manifestChunk = @($manifest.Chunks | Where-Object { [int]$_['Index'] -eq [int]$result.ChunkIndex })[0]
+                    $manifestChunk = $manifest.Chunks[[int]$result.ChunkIndex]
+                    $plannedForChunk = $plannedChunks[[int]$result.ChunkIndex]
                     $manifestChunk.RetryCount = [int]$manifestChunk.RetryCount + [int]$result.RetryCount
                     $manifestChunk.AttemptCount = [int]$job.Chunk.Attempt
                     $manifestChunk.ElapsedSeconds = [double]$manifestChunk.ElapsedSeconds + [double]$result.ElapsedSeconds
@@ -643,7 +838,7 @@
                         $manifestChunk.Error = $null
                         $completedDuringRunCount++
                         $completedDuringRunEvents += [long]$result.EventCount
-                    } elseif ([string]$result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport') -and [int]$job.Chunk.Attempt -lt $maxChunkRestarts) {
+                    } elseif ([string]$result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport') -and [int]$job.Chunk.Attempt -lt $maxChunkRestarts -and -not $stopScheduling) {
                         $nextAttempt = [int]$job.Chunk.Attempt + 1
                         $manifestChunk.Status = 'Pending'
                         $manifestChunk.AttemptCount = $nextAttempt
@@ -657,14 +852,14 @@
                         $manifestChunk.BoundaryTimestampCount = 0L
                         $manifestChunk.Error = $result.Error
                         $chunkQueue.Enqueue([PSCustomObject]@{
-                            Index         = [int]$manifestChunk.Index
-                            FromDate      = [datetime]$manifestChunk.FromDateUtc
-                            ToDate        = [datetime]$manifestChunk.ToDateUtc
-                            DurationTicks = [long]$manifestChunk.DurationTicks
-                            FileName      = [string]$manifestChunk.FileName
+                            Index         = $plannedForChunk.Index
+                            FromDate      = $plannedForChunk.FromDate
+                            ToDate        = $plannedForChunk.ToDate
+                            DurationTicks = $plannedForChunk.DurationTicks
+                            FileName      = $plannedForChunk.FileName
                             Attempt       = $nextAttempt
                         })
-                        Write-Information "Restarting endpoint timeline window $($manifestChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
+                        Write-Information "Restarting endpoint timeline window $($plannedForChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
                     } else {
                         $manifestChunk.Status = 'Failed'
                         $manifestChunk.EventCount = [long]$result.EventCount
@@ -678,13 +873,23 @@
                         $manifestChunk.Error = $result.Error
                         $failureResults.Add($result)
                         $stopScheduling = $true
+                        if ([string]$result.FailureClass -eq 'Authentication') {
+                            $abortWorkers = $true
+                        }
                     }
 
-                    & $writeManifest $manifest $manifestPath $manifestPartialPath
+                    & $writeManifest $manifest
 
+                    if ($abortWorkers) {
+                        break
+                    }
                     if (-not $stopScheduling -and $chunkQueue.Count -gt 0) {
                         $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
                     }
+                }
+
+                if ($abortWorkers) {
+                    break
                 }
 
                 $nowUtc = [datetime]::UtcNow
@@ -718,23 +923,25 @@
 
         if ($failureResults.Count -gt 0) {
             $manifest.State = 'Failed'
-            & $writeManifest $manifest $manifestPath $manifestPartialPath
+            & $writeManifest $manifest
             $firstFailure = $failureResults[0]
             throw "Endpoint timeline export failed ($($failureResults.Count) window(s) failed). First error: $($firstFailure.Error) Re-run the same command to resume completed windows."
         }
 
-        # Assemble validated NDJSON parts in newest-first window order using shared Merge-XdrTimelineNdjsonPart.
-        $mergeStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        # Assemble validated NDJSON parts using trusted planner filenames and shared Merge-XdrTimelineNdjsonPart.
+        $null = & $checkParts $plannedChunks
         $orderedParts = @(
-            foreach ($manifestChunk in @($manifest.Chunks | Sort-Object { [int]$_['Index'] })) {
+            foreach ($plannedChunk in $plannedChunks) {
+                $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
                 [PSCustomObject]@{
-                    FilePath   = Join-Path $partsPath ([string]$manifestChunk.FileName)
+                    FilePath   = Join-Path $partsPath $plannedChunk.FileName
                     FileSha256 = [string]$manifestChunk.FileSha256
                     EventCount = [long]$manifestChunk.EventCount
                 }
             }
         )
 
+        $mergeStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         $merged = Merge-XdrTimelineNdjsonPart -Part $orderedParts -DestinationPath $outputPartialPath
         $mergeStopwatch.Stop()
         $operationStopwatch.Stop()
@@ -747,7 +954,7 @@
         $totalMissingTimestamps = [long](($manifest.Chunks | ForEach-Object { [long]$_.MissingTimestampCount } | Measure-Object -Sum).Sum)
         $totalBoundaryTimestamps = [long](($manifest.Chunks | ForEach-Object { [long]$_.BoundaryTimestampCount } | Measure-Object -Sum).Sum)
 
-        $manifest.State = 'Finalizing'
+        $manifest.State = 'Publishing'
         $manifest.Summary = [ordered]@{
             EventCount              = [long]$merged.EventCount
             PageCount               = $totalPages
@@ -763,27 +970,26 @@
             MergeSeconds            = [math]::Round($mergeStopwatch.Elapsed.TotalSeconds, 3)
             ElapsedSeconds          = [math]::Round($operationStopwatch.Elapsed.TotalSeconds, 3)
             PartsRetained           = $true
-            CompletedUtc            = $null
+            CompletedUtc            = [datetime]::UtcNow.ToString('o')
         }
-        & $writeManifest $manifest $manifestPath $manifestPartialPath
+        & $writeManifest $manifest
 
-        # Atomic publish (preserves existing output until verified merge succeeds).
-        [System.IO.File]::Move($outputPartialPath, $outputPath, $true)
+        # Recheck destination authorization immediately prior to publication.
+        $replaceDestination = & $assertPublicationDestination
+        $null = & $testSidecar $outputPartialPath
+        [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
 
         $partsRetained = $false
-        if (Test-Path -LiteralPath $partsPath) {
-            try {
-                Remove-Item -LiteralPath $partsPath -Recurse -Force -ErrorAction Stop
-            } catch {
-                $partsRetained = $true
-                Write-Warning "Export published at '$outputPath', but temporary part files could not be removed from '$partsPath': $($_.Exception.Message)"
-            }
+        try {
+            & $removeParts $plannedChunks
+        } catch {
+            $partsRetained = $true
+            Write-Warning "Export published at '$outputPath', but temporary part files could not be removed from '$partsPath': $($_.Exception.Message)"
         }
 
         $manifest.State = 'Complete'
         $manifest.Summary.PartsRetained = $partsRetained
-        $manifest.Summary.CompletedUtc = [datetime]::UtcNow.ToString('o')
-        & $writeManifest $manifest $manifestPath $manifestPartialPath
+        & $writeManifest $manifest
 
         return [PSCustomObject]@{
             OutputPath              = $outputPath

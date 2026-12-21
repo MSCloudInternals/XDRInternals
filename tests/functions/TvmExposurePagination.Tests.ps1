@@ -76,11 +76,15 @@
         }
     }
 
-    It 'accepts a missing total on an empty default response' {
-        Mock Invoke-XdrPortalRequest { [pscustomobject]@{ results = @() } } -ModuleName XDRInternals
+    It 'accepts an empty default response with <Name>' -ForEach @(
+        @{ Name = 'an empty results field'; Response = [pscustomobject]@{ rows = @() } }
+        @{ Name = 'a null dictionary results field'; Response = @{ rows = $null } }
+        @{ Name = 'an explicit zero count'; Response = @{ numOfResults = 0 } }
+    ) {
+        Mock Invoke-XdrPortalRequest { $Response } -ModuleName XDRInternals
 
         InModuleScope XDRInternals {
-            $result = Invoke-XdrPaginatedPortalRequest -BuildUri { '/inventory' } -DisplayName 'fixtures' -WarningVariable warnings
+            $result = Invoke-XdrPaginatedPortalRequest -BuildUri { '/inventory' } -DisplayName 'fixtures' -ResultsProperty rows -WarningVariable warnings
             $result.Results | Should -HaveCount 0
             $result.TotalCount | Should -Be 0
             $result.Complete | Should -BeTrue
@@ -221,6 +225,44 @@ Describe 'Migrated TVM and Exposure requests' {
 
         $command = if ($Strict) { 'Get-XdrVulnerabilityManagementVulnerabilities' } else { 'Get-XdrExposureManagementRecommendations' }
         { & $command -ErrorAction Stop } | Should -Throw -ExpectedMessage '*page 1*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects pipeline-wrapped <Name> results on page one without writing cache' -ForEach @(
+        @{ Name = 'singleton'; WrapArray = $false }
+        @{ Name = 'array'; WrapArray = $true }
+    ) {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            $wrapped = @('bad', 7, $false | ForEach-Object { $_ })
+            $response = @{ numOfResults = 1002; results = $wrapped }
+            if (-not $WrapArray) { $response.results = $wrapped[0] }
+            [pscustomobject]$response
+        }
+
+        { Get-XdrExposureManagementRecommendations -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage '*Invalid results*page 1*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'rejects <Name> on page one without writing cache (strict = <Strict>)' -ForEach @(
+        @{ Name = 'an HTML response'; Payload = '<html>Unavailable</html>'; Strict = $false; Message = '*Invalid inventory response*' }
+        @{ Name = 'an error envelope'; Payload = '{"message":"fixture error"}'; Strict = $false; Message = '*Invalid inventory response*' }
+        @{ Name = 'rows exceeding the total'; Payload = '{"results":[{"id":"a"}],"numOfResults":0}'; Strict = $false; Message = '*exceeded the reported total*' }
+        @{ Name = 'an HTML response'; Payload = '<html>Unavailable</html>'; Strict = $true; Message = '*Invalid inventory response*' }
+        @{ Name = 'an error envelope'; Payload = '{"message":"fixture error"}'; Strict = $true; Message = '*Invalid total count*' }
+        @{ Name = 'rows exceeding the total'; Payload = '{"results":[{"id":"a"}],"numOfResults":0}'; Strict = $true; Message = '*exceeded the reported total*' }
+    ) {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            if ($Payload.StartsWith('<')) { return ($Payload | ForEach-Object { $_ }) }
+            ConvertFrom-Json -InputObject $Payload
+        }
+
+        $command = if ($Strict) { 'Get-XdrVulnerabilityManagementVulnerabilities' } else { 'Get-XdrExposureManagementRecommendations' }
+        { & $command -ErrorAction Stop } | Should -Throw -ExpectedMessage "${Message}page 1*"
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }

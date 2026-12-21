@@ -136,7 +136,9 @@ function Get-XdrPortalPageCount {
     .PARAMETER PageIndex
         The page number used in diagnostics.
     .PARAMETER AllowMissing
-        Treats an omitted total as zero for endpoints that omit it when empty.
+        Treats an omitted total as zero when the response has an empty results field.
+    .PARAMETER ResultsProperty
+        Name of the results field required when accepting an omitted total.
     .EXAMPLE
         Get-XdrPortalPageCount -Response $response -CountProperty numOfResults -DisplayName 'vulnerabilities' -PageIndex 1
     #>
@@ -146,11 +148,15 @@ function Get-XdrPortalPageCount {
         [string]$CountProperty,
         [string]$DisplayName,
         [long]$PageIndex,
-        [switch]$AllowMissing
+        [switch]$AllowMissing,
+        [string]$ResultsProperty = 'results'
     )
 
+    $baseResponse = $Response
+    if ($Response -is [psobject]) { $baseResponse = $Response.PSObject.BaseObject }
+    $isDictionary = $baseResponse -is [System.Collections.IDictionary]
     $success = $Response.success
-    if ($null -eq $Response -or $Response -is [array] -or
+    if ((-not $isDictionary -and $baseResponse -isnot [System.Management.Automation.PSCustomObject]) -or
         ($success -is [bool] -and -not $success) -or
         ($success -is [string] -and $success -eq 'false')) {
         throw "Invalid inventory response for $DisplayName (page $PageIndex)."
@@ -161,7 +167,13 @@ function Get-XdrPortalPageCount {
         return [long]$count
     }
     if ($null -eq $count -and $AllowMissing) {
-        return 0L
+        $hasResults = if ($isDictionary) {
+            $baseResponse.get_Keys() -contains $ResultsProperty
+        } else {
+            $null -ne $Response.PSObject.Properties[$ResultsProperty]
+        }
+        if ($hasResults) { return 0L }
+        throw "Invalid inventory response for $DisplayName (page $PageIndex)."
     }
 
     [long]$total = 0
@@ -289,7 +301,9 @@ function Invoke-XdrPaginatedPortalRequest {
             }
 
             $pageRows = $response.$ResultsProperty
-            $validSingleton = $pageRows -is [PSCustomObject] -or $pageRows -is [System.Collections.IDictionary]
+            $baseResults = $pageRows
+            if ($pageRows -is [psobject]) { $baseResults = $pageRows.PSObject.BaseObject }
+            $validSingleton = $baseResults -is [System.Management.Automation.PSCustomObject] -or $baseResults -is [System.Collections.IDictionary]
             if (-not $StrictValidation -and $null -ne $pageRows -and -not $validSingleton -and
                 ($pageRows -is [string] -or $pageRows -isnot [System.Collections.IEnumerable])) {
                 throw "Invalid results for $DisplayName (page $pageIndex). Expected inventory records."
@@ -297,7 +311,7 @@ function Invoke-XdrPaginatedPortalRequest {
 
             $rows = [object[]]$pageRows
             $pageCount = $rows.Length
-            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation -and $pageCount -eq 0)
+            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -ResultsProperty $ResultsProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation -and $pageCount -eq 0)
             if ($StrictValidation -and $pageRows -isnot [array]) {
                 throw "Missing results array for $DisplayName (page $pageIndex)."
             }
@@ -316,18 +330,18 @@ function Invoke-XdrPaginatedPortalRequest {
                 throw "The total for $DisplayName changed from $totalResults to $reportedCount on page $pageIndex."
             }
 
-            if ($StrictValidation) {
-                if ($pageCount -gt ($totalResults - $allResults.Count)) {
-                    throw "The response for $DisplayName exceeded the reported total on page $pageIndex."
-                }
-                if ($pageCount -eq 0 -and $allResults.Count -lt $targetCount) {
-                    throw "Incomplete inventory for $DisplayName. Page $pageIndex was empty after receiving $($allResults.Count) of $targetCount requested rows."
-                }
+            if ($pageCount -gt ($totalResults - $allResults.Count)) {
+                throw "The response for $DisplayName exceeded the reported total on page $pageIndex."
+            }
+            if ($StrictValidation -and $pageCount -eq 0 -and $allResults.Count -lt $targetCount) {
+                throw "Incomplete inventory for $DisplayName. Page $pageIndex was empty after receiving $($allResults.Count) of $targetCount requested rows."
             }
 
             $rowLimit = if ($StrictValidation) { $targetCount } elseif ($MaxResults -gt 0) { $MaxResults } else { [long]::MaxValue }
             foreach ($item in $rows) {
-                $validRecord = $item -is [PSCustomObject] -or $item -is [System.Collections.IDictionary]
+                $baseItem = $item
+                if ($item -is [psobject]) { $baseItem = $item.PSObject.BaseObject }
+                $validRecord = $baseItem -is [System.Management.Automation.PSCustomObject] -or $baseItem -is [System.Collections.IDictionary]
                 if ($StrictValidation) {
                     $id = $item.id
                     if (-not $validRecord -or $id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {

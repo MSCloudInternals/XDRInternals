@@ -186,9 +186,10 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             }
         }
 
-        It 'reconciles order-independent merge sets, exact-first reassignment, OneCyber dynamic summary fields, and gzip-compressed pages' {
+        It 'reconciles order-independent merge sets, exact-first reassignment, OneCyber ephemeral ReportIds, and gzip-compressed pages' {
             # Verify both probe orders for M4 bipartite matching: seen [1],[2] vs probe [1,2],[1,3] (and reversed)
             # AND exact-first reassignment: seen [10,20],[10] vs probe [10,20],[20]
+            # AND live Defender OneCyber ephemeral ReportId/MergedItemsReportIds behavior (1 seen + 1 cut-off at same tick)
             foreach ($reverseOrder in @($false, $true)) {
                 $server = Open-TimelineLoopbackServer -Handler {
                     param($req)
@@ -199,9 +200,12 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                         $p2 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1, 3) }
                         $p2a = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10, 20) }
                         $p2b = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(20) }
-                        $p3 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Probe summary'; HiddenDetails = @{ Scope = '1-tick' } }
+                        # Same OneCyber payload as page 1, fresh ephemeral ReportId & MergedItemsReportIds
+                        $p3 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 900000001; MergedItemsReportIds = @(900000001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Exact cyber summary' }
+                        # Second distinct OneCyber event cut off at the exact same tick
+                        $p3b = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 900000002; MergedItemsReportIds = @(900000002); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cut-off cyber event' }
                         $p4 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; ReportId = 400; Payload = 'RecoveredCutOff' }
-                        $items = if ($rev) { @($p2, $p1, $p2b, $p2a, $p3, $p4) } else { @($p1, $p2, $p2a, $p2b, $p3, $p4) }
+                        $items = if ($rev) { @($p2, $p1, $p2b, $p2a, $p3b, $p3, $p4) } else { @($p1, $p2, $p2a, $p2b, $p3, $p3b, $p4) }
                         return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                     }
                     if ($q -match 'ReportIdForScrolling=') {
@@ -212,7 +216,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(2) }
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10, 20) }
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10) }
-                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = '4-hour summary'; HiddenDetails = @{ Scope = '4-hour' } }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 800000001; MergedItemsReportIds = @(800000001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Exact cyber summary' }
                     )
                     $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=5&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
                     return @{ StatusCode = 200; Gzip = $true; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
@@ -231,10 +235,11 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     $to = [datetime]::Parse('2026-12-20T13:00:00.000Z').ToUniversalTime()
 
                     $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 5 -ChunkHours 4 -ThrottleLimit 1 -Path $outPath
-                    $summary.TotalEvents | Should -Be 6
-                    $summary.RecoveredBoundaryEvents | Should -Be 1
+                    $summary.TotalEvents | Should -Be 7
+                    $summary.RecoveredBoundaryEvents | Should -Be 2
                     $rows = @(Get-Content -LiteralPath $outPath | ForEach-Object { $_ | ConvertFrom-Json })
                     @($rows | Where-Object { $_.ReportId -eq 400 }).Count | Should -Be 1
+                    @($rows | Where-Object { $_.ActionType -eq 'OneCyber' -and $_.Description -eq 'Cut-off cyber event' }).Count | Should -Be 1
                 } finally {
                     Close-TimelineLoopbackServer -Server $server
                 }
@@ -384,6 +389,22 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                         $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
                         return @{ StatusCode = 200; Body = (@{ Items = @(
                             @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = 'true'; Description = 'Original' }
+                        ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'OneCyber with differing Description fails closed even when ReportId matches'
+                    Pattern = '*could not reconcile*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Changed' }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(
+                            @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Original' }
                         ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
                     }
                 }
@@ -606,6 +627,62 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $second.FileSha256 | Should -Be $summary.FileSha256
             } finally {
                 Close-TimelineLoopbackServer -Server $server2
+            }
+        }
+
+        It 'preserves deferred serial retry scheduling across resume when ThrottleLimit > 1' {
+            $from = [datetime]::Parse('2026-12-20T08:00:00.000Z').ToUniversalTime()
+            $to = [datetime]::Parse('2026-12-20T16:00:00.000Z').ToUniversalTime()
+            $outPath = Join-Path $script:testDir 'deferred-resume.ndjson'
+
+            $server = Open-TimelineLoopbackServer -Handler {
+                param($req)
+                if ($req.Headers['x-fail-init'] -eq 'true') {
+                    return @{ StatusCode = 403; Body = '{"error":"init"}' }
+                }
+                $nowMs = [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+                $stampFile = $req.Headers['x-concurrency-stamp']
+                if ($stampFile) {
+                    $line = "$nowMs|$($req.Url.Query)`n"
+                    [System.IO.File]::AppendAllText($stampFile, $line)
+                }
+                Start-Sleep -Milliseconds 350
+                if ($req.Url.Query -match 'fromDate=2026-12-20T08%3A00%3A00\.000Z') {
+                    return @{ StatusCode = 200; Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T10:00:00.0000000Z'; ActionType = 'FileCreated'; ReportId = 2 }); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                }
+                return @{ StatusCode = 200; Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T14:00:00.0000000Z'; ActionType = 'ProcessCreated'; ReportId = 1 }); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+            }
+
+            try {
+                $stampPath = Join-Path $script:testDir 'stamps.txt'
+                & $script:module {
+                    param($u, $sPath)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1'; 'x-concurrency-stamp' = $sPath; 'x-fail-init' = 'true' }
+                } $server.BaseUrl $stampPath
+
+                # Initialize genuine manifest, then mark both chunks as interrupted DeferredSerialRetry = $true
+                { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -ChunkHours 4 -ThrottleLimit 2 -Path $outPath } | Should -Throw '*authentication failed*'
+                $mObj = Get-Content -LiteralPath "$outPath.manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+                foreach ($c in $mObj.Chunks) {
+                    $c.Status = 'Pending'
+                    $c.AttemptCount = 1
+                    $c.DeferredSerialRetry = $true
+                }
+                Set-Content -LiteralPath "$outPath.manifest.json" -Value ($mObj | ConvertTo-Json -Depth 20)
+
+                & $script:module { $script:headers.Remove('x-fail-init') }
+
+                $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -ChunkHours 4 -ThrottleLimit 2 -Path $outPath
+                $summary.TotalEvents | Should -Be 2
+
+                # Because both resumed chunks were DeferredSerialRetry = $true, request 2 must start strictly after request 1 + cooldown (>= 3000ms apart)
+                $stamps = @(Get-Content -LiteralPath $stampPath | ForEach-Object { [long](($_ -split '\|')[0]) })
+                $stamps.Count | Should -Be 2
+                ($stamps[1] - $stamps[0]) | Should -BeGreaterOrEqual 3000
+            } finally {
+                Close-TimelineLoopbackServer -Server $server
             }
         }
 

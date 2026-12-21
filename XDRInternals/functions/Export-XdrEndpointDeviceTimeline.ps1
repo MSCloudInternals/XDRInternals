@@ -592,6 +592,7 @@
                         RecoveredBoundaryEvents = 0L
                         RetryCount              = 0
                         AttemptCount            = 0
+                        DeferredSerialRetry     = $false
                         FileBytes               = 0L
                         FileSha256              = $null
                         MissingTimestampCount   = 0L
@@ -667,6 +668,7 @@
                     $manifestChunk.RecoveredBoundaryEvents = 0L
                     $manifestChunk.RetryCount = 0
                     $manifestChunk.AttemptCount = 0
+                    $manifestChunk.DeferredSerialRetry = $false
                     $manifestChunk.FileBytes = 0L
                     $manifestChunk.FileSha256 = $null
                     $manifestChunk.MissingTimestampCount = 0L
@@ -682,6 +684,7 @@
                 $manifestChunk.RecoveredBoundaryEvents = 0L
                 $manifestChunk.RetryCount = 0
                 $manifestChunk.AttemptCount = 0
+                $manifestChunk.DeferredSerialRetry = $false
                 $manifestChunk.FileBytes = 0L
                 $manifestChunk.FileSha256 = $null
                 $manifestChunk.MissingTimestampCount = 0L
@@ -726,13 +729,15 @@
             foreach ($plannedChunk in $plannedChunks) {
                 $mChunk = $manifest.Chunks[$plannedChunk.Index]
                 if ([string]$mChunk.Status -eq 'Pending') {
+                    $isDeferred = ($mChunk -is [System.Collections.IDictionary] -and $mChunk.Contains('DeferredSerialRetry') -and ($mChunk['DeferredSerialRetry'] -is [bool]) -and $mChunk['DeferredSerialRetry'])
                     [PSCustomObject]@{
-                        Index         = $plannedChunk.Index
-                        FromDate      = $plannedChunk.FromDate
-                        ToDate        = $plannedChunk.ToDate
-                        DurationTicks = $plannedChunk.DurationTicks
-                        FileName      = $plannedChunk.FileName
-                        Attempt       = [int]$mChunk.AttemptCount
+                        Index               = $plannedChunk.Index
+                        FromDate            = $plannedChunk.FromDate
+                        ToDate              = $plannedChunk.ToDate
+                        DurationTicks       = $plannedChunk.DurationTicks
+                        FileName            = $plannedChunk.FileName
+                        Attempt             = [int]$mChunk.AttemptCount
+                        DeferredSerialRetry = $isDeferred
                     }
                 }
             }
@@ -750,6 +755,7 @@
             'Get-XdrEndpointTimelineJsonTimestampUtc',
             'Write-XdrCanonicalJsonElement',
             'Get-XdrEndpointTimelineCanonicalJson',
+            'Test-XdrEndpointTimelineIsOneCyberEvent',
             'Get-XdrJsonStringProperty',
             'Test-XdrEndpointTimelineCompatibleReconciliation',
             'Find-XdrEndpointTimelineBipartiteMatch',
@@ -768,7 +774,11 @@
         $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
         $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
         foreach ($pendingChunk in $pendingChunks) {
-            $chunkQueue.Enqueue($pendingChunk)
+            if ($pendingChunk.DeferredSerialRetry) {
+                $deferredPartialQueue.Enqueue($pendingChunk)
+            } else {
+                $chunkQueue.Enqueue($pendingChunk)
+            }
         }
 
         $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
@@ -841,6 +851,7 @@
 
                     if ($result.Success) {
                         $manifestChunk.Status = 'Completed'
+                        $manifestChunk.DeferredSerialRetry = $false
                         $manifestChunk.EventCount = [long]$result.EventCount
                         $manifestChunk.PageCount = [int]$result.PageCount
                         $manifestChunk.BoundaryProbeCount = [int]$result.BoundaryProbeCount
@@ -874,14 +885,17 @@
                             Attempt       = $nextAttempt
                         }
                         if ([string]$result.FailureClass -eq 'PartialResponse') {
+                            $manifestChunk.DeferredSerialRetry = $true
                             $deferredPartialQueue.Enqueue($retryItem)
                             Write-Information "Deferring endpoint timeline window $($plannedForChunk.Index) for serial retry (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after PartialResponse." -InformationAction Continue
                         } else {
+                            $manifestChunk.DeferredSerialRetry = $false
                             $chunkQueue.Enqueue($retryItem)
                             Write-Information "Restarting endpoint timeline window $($plannedForChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
                         }
                     } else {
                         $manifestChunk.Status = 'Failed'
+                        $manifestChunk.DeferredSerialRetry = $false
                         $manifestChunk.EventCount = [long]$result.EventCount
                         $manifestChunk.PageCount = [int]$result.PageCount
                         $manifestChunk.BoundaryProbeCount = [int]$result.BoundaryProbeCount

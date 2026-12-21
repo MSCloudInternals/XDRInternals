@@ -63,7 +63,7 @@ function Write-XdrCanonicalJsonElement {
 
         [switch]$ExcludeRootPageMergeFields,
 
-        [switch]$ExcludeRootOneCyberDynamicFields
+        [switch]$ExcludeRootEphemeralReportId
     )
 
     switch ($Element.ValueKind) {
@@ -74,11 +74,7 @@ function Write-XdrCanonicalJsonElement {
                 if ($ExcludeRootPageMergeFields -and ($p.Name -ceq 'MergedItemsReportIds' -or $p.Name -ceq 'MergedItemsReportIdsToTimes')) {
                     continue
                 }
-                if ($ExcludeRootOneCyberDynamicFields -and ($p.Name -cin @(
-                    'CyberActionType', 'Description', 'Entities', 'HiddenDetails',
-                    'InitiatingProcessParent', 'MitreInfo', 'RelatedObservationName',
-                    'Tags', 'TypedDetails'
-                ))) {
+                if ($ExcludeRootEphemeralReportId -and $p.Name -ceq 'ReportId') {
                     continue
                 }
                 $props.Add($p)
@@ -119,7 +115,7 @@ function Get-XdrEndpointTimelineCanonicalJson {
 
         [switch]$ExcludePageMergeFields,
 
-        [switch]$ExcludeOneCyberDynamicFields
+        [switch]$ExcludeEphemeralReportId
     )
 
     $ms = [System.IO.MemoryStream]::new()
@@ -133,7 +129,7 @@ function Get-XdrEndpointTimelineCanonicalJson {
                 -Element $Element `
                 -Writer $w `
                 -ExcludeRootPageMergeFields:$ExcludePageMergeFields `
-                -ExcludeRootOneCyberDynamicFields:$ExcludeOneCyberDynamicFields
+                -ExcludeRootEphemeralReportId:$ExcludeEphemeralReportId
             $w.Flush()
         } finally {
             $w.Dispose()
@@ -142,6 +138,32 @@ function Get-XdrEndpointTimelineCanonicalJson {
     } finally {
         $ms.Dispose()
     }
+}
+
+function Test-XdrEndpointTimelineIsOneCyberEvent {
+    <#
+    .SYNOPSIS
+        Returns true only for Defender OneCyber events (ActionType=OneCyber with JSON boolean IsCyberData=true),
+        whose ReportId and MergedItemsReportIds are synthesized ephemerally per HTTP query.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [System.Text.Json.JsonElement]$Element
+    )
+
+    if ($Element.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+        return $false
+    }
+    $cyberProp = [System.Text.Json.JsonElement]::new()
+    if (-not $Element.TryGetProperty('IsCyberData', [ref]$cyberProp) -or $cyberProp.ValueKind -ne [System.Text.Json.JsonValueKind]::True) {
+        return $false
+    }
+    $actionProp = [System.Text.Json.JsonElement]::new()
+    return ($Element.TryGetProperty('ActionType', [ref]$actionProp) -and
+        $actionProp.ValueKind -eq [System.Text.Json.JsonValueKind]::String -and
+        $actionProp.GetString() -ceq 'OneCyber')
 }
 
 function Get-XdrJsonStringProperty {
@@ -233,29 +255,7 @@ function Test-XdrEndpointTimelineCompatibleReconciliation {
     }
 
     # Standard MDE event: require exact stable payload match (excluding page-dependent merge arrays).
-    if ($FirstStableJson.Equals($SecondStableJson, [System.StringComparison]::Ordinal)) {
-        return $true
-    }
-
-    # Live Defender OneCyber (ActionType=OneCyber with JSON boolean IsCyberData=true) events dynamically
-    # regenerate documented summary fields based on query window width; require exact match on all other fields.
-    $firstCyberProp = [System.Text.Json.JsonElement]::new()
-    $secondCyberProp = [System.Text.Json.JsonElement]::new()
-    $firstIsCyberBool = $FirstElement.TryGetProperty('IsCyberData', [ref]$firstCyberProp) -and $firstCyberProp.ValueKind -eq [System.Text.Json.JsonValueKind]::True
-    $secondIsCyberBool = $SecondElement.TryGetProperty('IsCyberData', [ref]$secondCyberProp) -and $secondCyberProp.ValueKind -eq [System.Text.Json.JsonValueKind]::True
-    if ($firstIsCyberBool -and $secondIsCyberBool) {
-        $firstAction = Get-XdrJsonStringProperty -Element $FirstElement -Name 'ActionType'
-        $secondAction = Get-XdrJsonStringProperty -Element $SecondElement -Name 'ActionType'
-        if ($firstAction -ceq 'OneCyber' -and $secondAction -ceq 'OneCyber') {
-            $firstCyberStable = Get-XdrEndpointTimelineCanonicalJson -Element $FirstElement -ExcludePageMergeFields -ExcludeOneCyberDynamicFields
-            $secondCyberStable = Get-XdrEndpointTimelineCanonicalJson -Element $SecondElement -ExcludePageMergeFields -ExcludeOneCyberDynamicFields
-            if ($firstCyberStable.Equals($secondCyberStable, [System.StringComparison]::Ordinal)) {
-                return $true
-            }
-        }
-    }
-
-    return $false
+    return $FirstStableJson.Equals($SecondStableJson, [System.StringComparison]::Ordinal)
 }
 
 function Find-XdrEndpointTimelineBipartiteMatch {
@@ -1192,6 +1192,45 @@ function Invoke-XdrEndpointTimelineChunk {
                         }
                     }
 
+                    # Pass 1B: OneCyber rows (ActionType=OneCyber & JSON bool IsCyberData=true) receive a fresh
+                    # ephemeral ReportId/MergedItemsReportIds per HTTP query while all other payload fields stay identical.
+                    if ($unmatchedSeen.Count -gt 0 -and $unmatchedProbe.Count -gt 0) {
+                        $oneCyberSeen = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[System.Text.Json.JsonElement]]]::new([System.StringComparer]::Ordinal)
+                        $stillUnmatchedSeen = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
+                        foreach ($seenEl in $unmatchedSeen) {
+                            if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $seenEl) {
+                                $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $seenEl -ExcludePageMergeFields -ExcludeEphemeralReportId
+                                if (-not $oneCyberSeen.ContainsKey($cyberKey)) {
+                                    $oneCyberSeen[$cyberKey] = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
+                                }
+                                $oneCyberSeen[$cyberKey].Add($seenEl)
+                            } else {
+                                $stillUnmatchedSeen.Add($seenEl)
+                            }
+                        }
+
+                        if ($oneCyberSeen.Count -gt 0) {
+                            $stillUnmatchedProbe = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
+                            foreach ($probeEl in $unmatchedProbe) {
+                                if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $probeEl) {
+                                    $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $probeEl -ExcludePageMergeFields -ExcludeEphemeralReportId
+                                    if ($oneCyberSeen.ContainsKey($cyberKey) -and $oneCyberSeen[$cyberKey].Count -gt 0) {
+                                        $oneCyberSeen[$cyberKey].RemoveAt($oneCyberSeen[$cyberKey].Count - 1)
+                                        continue
+                                    }
+                                }
+                                $stillUnmatchedProbe.Add($probeEl)
+                            }
+                            foreach ($remList in $oneCyberSeen.Values) {
+                                foreach ($el in $remList) {
+                                    $stillUnmatchedSeen.Add($el)
+                                }
+                            }
+                            $unmatchedSeen = $stillUnmatchedSeen
+                            $unmatchedProbe = $stillUnmatchedProbe
+                        }
+                    }
+
                     # Pass 2: order-independent maximum bipartite matching (residual first, with per-ReportId full-graph fallback)
                     $missingToEmit = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
                     if ($unmatchedSeen.Count -gt 0) {
@@ -1232,8 +1271,15 @@ function Invoke-XdrEndpointTimelineChunk {
                             }
 
                             $seenNoId = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+                            $seenOneCyber = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
                             $seenById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
                             foreach ($el in $trackedTailElements) {
+                                if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $el) {
+                                    $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields -ExcludeEphemeralReportId
+                                    if (-not $seenOneCyber.ContainsKey($cyberKey)) { $seenOneCyber[$cyberKey] = 0 }
+                                    $seenOneCyber[$cyberKey] = $seenOneCyber[$cyberKey] + 1
+                                    continue
+                                }
                                 $rid = Get-XdrJsonStringProperty -Element $el -Name 'ReportId'
                                 $exactKey = Get-XdrEndpointTimelineCanonicalJson -Element $el
                                 if ([string]::IsNullOrWhiteSpace($rid)) {
@@ -1253,6 +1299,15 @@ function Invoke-XdrEndpointTimelineChunk {
 
                             $probeById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
                             foreach ($el in $probeExactElements) {
+                                if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $el) {
+                                    $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields -ExcludeEphemeralReportId
+                                    if ($seenOneCyber.ContainsKey($cyberKey) -and $seenOneCyber[$cyberKey] -gt 0) {
+                                        $seenOneCyber[$cyberKey] = $seenOneCyber[$cyberKey] - 1
+                                    } else {
+                                        $missingToEmit.Add($el)
+                                    }
+                                    continue
+                                }
                                 $rid = Get-XdrJsonStringProperty -Element $el -Name 'ReportId'
                                 $exactKey = Get-XdrEndpointTimelineCanonicalJson -Element $el
                                 if ([string]::IsNullOrWhiteSpace($rid)) {
@@ -1275,6 +1330,7 @@ function Invoke-XdrEndpointTimelineChunk {
 
                             $unmatchedTotal = 0
                             foreach ($remCount in $seenNoId.Values) { $unmatchedTotal += $remCount }
+                            foreach ($remCount in $seenOneCyber.Values) { $unmatchedTotal += $remCount }
                             foreach ($kv in $seenById.GetEnumerator()) {
                                 $rid = $kv.Key
                                 $sList = $kv.Value

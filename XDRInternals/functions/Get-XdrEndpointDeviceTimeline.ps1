@@ -852,159 +852,60 @@
                 }
             }
 
-            # Pipeline streaming output:
-            # Keeps ONE open FileStream handle per chunk across both passes (zero pathname-replacement TOCTOU):
-            # 1) O(1)-memory pre-validation pass verifies in-flight SHA-256/length and ConvertFrom-Json deserialization
-            #    so skipped or failing chunks NEVER leak partial rows or corrupt counts.
-            # 2) Emission pass rewinds that exact same verified FileStream handle and emits converted objects OUTSIDE
-            #    the chunk-read catch block so downstream consumer exceptions always propagate cleanly.
+            # Pipeline streaming output (chunk-at-a-time verified release):
+            # Reads each chunk ONCE through a single FileStream + in-flight SHA-256 CryptoStream,
+            # filters via JsonDocument before ConvertFrom-Json, verifies exact byte length and SHA-256
+            # BEFORE releasing any row from that chunk (eliminating pathname-replacement, in-place
+            # modification, early-termination bypass, and partial-chunk leakage), and emits outside
+            # the chunk-read catch block so downstream consumer exceptions always propagate cleanly.
             $scannedEvents = 0L
             $emittedEvents = 0L
             $chunkPos = 0
 
             foreach ($chunkRes in $orderedCompleted) {
                 $chunkPos++
-                $chunkStream = $null
-                $chunkScanned = 0L
+                $chunkEvents = [System.Collections.Generic.List[object]]::new()
+                $passState = @{ Scanned = 0L }
                 $chunkValidated = $false
                 $chunkReadError = $null
 
                 try {
-                    # Pass 1: open handle once and verify exact length, SHA-256, and deserialization in O(1) memory.
-                    $valSha = $null
-                    $valCrypto = $null
-                    $valReader = $null
-                    try {
-                        $partPath = [string]$chunkRes.FilePath
-                        if (-not (Test-Path -LiteralPath $partPath -PathType Leaf)) {
-                            throw "Chunk file '$partPath' does not exist."
-                        }
-                        $expectedBytes = [long]$chunkRes.FileBytes
-                        $expectedHash = [string]$chunkRes.FileSha256
-
-                        $chunkStream = [System.IO.FileStream]::new(
-                            $partPath,
-                            [System.IO.FileMode]::Open,
-                            [System.IO.FileAccess]::Read,
-                            [System.IO.FileShare]::Read,
-                            65536,
-                            [System.IO.FileOptions]::SequentialScan
-                        )
-                        if ($chunkStream.Length -ne $expectedBytes) {
-                            throw 'The completed chunk file changed length.'
-                        }
-                        $valSha = [System.Security.Cryptography.SHA256]::Create()
-                        $valCrypto = [System.Security.Cryptography.CryptoStream]::new(
-                            $chunkStream,
-                            $valSha,
-                            [System.Security.Cryptography.CryptoStreamMode]::Read,
-                            $true
-                        )
-                        $valReader = [System.IO.StreamReader]::new($valCrypto, $utf8NoBom, $true, 65536, $true)
-
-                        while ($null -ne ($line = $valReader.ReadLine())) {
-                            if ([string]::IsNullOrWhiteSpace($line)) {
-                                continue
-                            }
-                            $chunkScanned++
-                            if ($filterByEventType) {
-                                $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
-                                try {
-                                    if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
-                                        continue
-                                    }
-                                } finally {
-                                    $lineDoc.Dispose()
+                    & $readVerifiedChunkStream $chunkRes {
+                        param($line)
+                        $passState.Scanned++
+                        if ($filterByEventType) {
+                            $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
+                            try {
+                                if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
+                                    return
                                 }
+                            } finally {
+                                $lineDoc.Dispose()
                             }
-                            $null = ($line | ConvertFrom-Json -Depth 100 -ErrorAction Stop)
                         }
-
-                        $drainBuf = [byte[]]::new(4096)
-                        while ($valCrypto.Read($drainBuf, 0, $drainBuf.Length) -gt 0) { }
-                        $actualBytesRead = $chunkStream.Position
-                        $actualFileLength = $chunkStream.Length
-                        $valReader.Dispose(); $valReader = $null
-                        $valCrypto.Dispose(); $valCrypto = $null
-
-                        if ($actualBytesRead -ne $expectedBytes -or $actualFileLength -ne $expectedBytes) {
-                            throw 'The completed chunk file changed length while being read.'
-                        }
-                        $actualHash = [System.BitConverter]::ToString($valSha.Hash).Replace('-', '').ToLowerInvariant()
-                        if (-not $actualHash.Equals($expectedHash, [System.StringComparison]::OrdinalIgnoreCase)) {
-                            throw 'The completed chunk file failed SHA-256 integrity validation.'
-                        }
-                        $chunkValidated = $true
-                    } catch {
-                        $chunkReadError = $_.Exception.Message
-                    } finally {
-                        if ($valReader) { try { $valReader.Dispose() } catch { $null = $_ } }
-                        if ($valCrypto) { try { $valCrypto.Dispose() } catch { $null = $_ } }
-                        if ($valSha) { try { $valSha.Dispose() } catch { $null = $_ } }
+                        $chunkEvents.Add(($line | ConvertFrom-Json -Depth 100 -ErrorAction Stop))
                     }
-
-                    if (-not $chunkValidated) {
-                        if (-not $AllowPartial) {
-                            throw "Device timeline chunk $($chunkRes.ChunkIndex) file could not be read: $chunkReadError. Re-run with -AllowPartial to skip unreadable completed chunks."
-                        }
-                        Write-Warning "Skipping unreadable device timeline chunk $($chunkRes.ChunkIndex) file: $chunkReadError"
-                        continue
-                    }
-
-                    # Pass 2: rewind the EXACT same verified open FileStream handle and emit outside any chunk-read catch block.
-                    $null = $chunkStream.Seek(0, [System.IO.SeekOrigin]::Begin)
-                    $emitSha = $null
-                    $emitCrypto = $null
-                    $emitReader = $null
-                    try {
-                        $emitSha = [System.Security.Cryptography.SHA256]::Create()
-                        $emitCrypto = [System.Security.Cryptography.CryptoStream]::new(
-                            $chunkStream,
-                            $emitSha,
-                            [System.Security.Cryptography.CryptoStreamMode]::Read,
-                            $true
-                        )
-                        $emitReader = [System.IO.StreamReader]::new($emitCrypto, $utf8NoBom, $true, 65536, $true)
-
-                        while ($null -ne ($line = $emitReader.ReadLine())) {
-                            if ([string]::IsNullOrWhiteSpace($line)) {
-                                continue
-                            }
-                            if ($filterByEventType) {
-                                $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
-                                try {
-                                    if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
-                                        continue
-                                    }
-                                } finally {
-                                    $lineDoc.Dispose()
-                                }
-                            }
-                            $converted = $line | ConvertFrom-Json -Depth 100 -ErrorAction Stop
-                            $emittedEvents++
-                            # Emit directly to the pipeline outside any recoverable chunk-read catch block.
-                            $converted
-                        }
-
-                        $drainBuf = [byte[]]::new(4096)
-                        while ($emitCrypto.Read($drainBuf, 0, $drainBuf.Length) -gt 0) { }
-                        $emitLen = $chunkStream.Position
-                        $emitReader.Dispose(); $emitReader = $null
-                        $emitCrypto.Dispose(); $emitCrypto = $null
-                        $emitHash = [System.BitConverter]::ToString($emitSha.Hash).Replace('-', '').ToLowerInvariant()
-                        if ($emitLen -ne [long]$chunkRes.FileBytes -or -not $emitHash.Equals([string]$chunkRes.FileSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
-                            throw "Device timeline chunk $($chunkRes.ChunkIndex) file changed during pipeline streaming."
-                        }
-                    } finally {
-                        if ($emitReader) { try { $emitReader.Dispose() } catch { $null = $_ } }
-                        if ($emitCrypto) { try { $emitCrypto.Dispose() } catch { $null = $_ } }
-                        if ($emitSha) { try { $emitSha.Dispose() } catch { $null = $_ } }
-                    }
-
-                    $scannedEvents += $chunkScanned
-                } finally {
-                    if ($chunkStream) { try { $chunkStream.Dispose() } catch { $null = $_ } }
+                    $chunkValidated = $true
+                } catch {
+                    $chunkReadError = $_.Exception.Message
                 }
+
+                if (-not $chunkValidated) {
+                    $chunkEvents.Clear()
+                    if (-not $AllowPartial) {
+                        throw "Device timeline chunk $($chunkRes.ChunkIndex) file could not be read: $chunkReadError. Re-run with -AllowPartial to skip unreadable completed chunks."
+                    }
+                    Write-Warning "Skipping unreadable device timeline chunk $($chunkRes.ChunkIndex) file: $chunkReadError"
+                    continue
+                }
+
+                # Emit verified chunk objects OUTSIDE any recoverable chunk-read catch block.
+                $scannedEvents += [long]$passState.Scanned
+                foreach ($converted in $chunkEvents) {
+                    $emittedEvents++
+                    $converted
+                }
+                $chunkEvents.Clear()
 
                 $pct = [int][math]::Round(($chunkPos / [math]::Max(1, $orderedCompleted.Count)) * 100)
                 Write-Progress -Activity 'Processing Results' -Status "Streamed chunk $chunkPos of $($orderedCompleted.Count)" -PercentComplete $pct -Id 2

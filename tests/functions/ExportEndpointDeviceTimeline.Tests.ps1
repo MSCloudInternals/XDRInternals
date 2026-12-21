@@ -67,7 +67,14 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                                 $ctx.Response.Headers['Content-Encoding'] = 'gzip'
                             }
                             $ctx.Response.ContentLength64 = $bytes.Length
-                            $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                            if ($result.BodyDelaySeconds) {
+                                $ctx.Response.OutputStream.Write($bytes, 0, 1)
+                                $ctx.Response.OutputStream.Flush()
+                                Start-Sleep -Seconds $result.BodyDelaySeconds
+                                $ctx.Response.OutputStream.Write($bytes, 1, $bytes.Length - 1)
+                            } else {
+                                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                            }
                         } catch {
                             try { $ctx.Response.StatusCode = 500 } catch { $null = $_ }
                         } finally {
@@ -120,6 +127,29 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
 
             if ($script:testDir -and (Test-Path -LiteralPath $script:testDir)) {
                 Remove-Item -LiteralPath $script:testDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'applies the request timeout while streaming a response body' {
+            $server = Open-TimelineLoopbackServer -Handler {
+                @{ Body = '{"Items":[],"Prev":null}'; BodyDelaySeconds = 5 }
+            }
+            try {
+                InModuleScope XDRInternals -Parameters @{ FetchUri = $server.BaseUrl } {
+                    param($FetchUri)
+
+                    $client = New-XdrEndpointTimelineHttpClient
+                    try {
+                        {
+                            Invoke-XdrEndpointTimelinePageFetch -Uri $FetchUri -HttpClient $client -Headers @{} `
+                                -ChunkIndex 0 -MaxRetries 1 -RequestTimeoutSeconds 1
+                        } | Should -Throw '*Transport|0|Chunk 0 endpoint timeline transport failed after 1 attempt(s).*'
+                    } finally {
+                        $client.Dispose()
+                    }
+                }
+            } finally {
+                Close-TimelineLoopbackServer -Server $server
             }
         }
 
@@ -741,10 +771,10 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -ChunkHours 4 -ThrottleLimit 2 -Path $outPath
                 $summary.TotalEvents | Should -Be 2
 
-                # Because both resumed chunks were DeferredSerialRetry = $true, request 2 must start strictly after request 1 + cooldown (>= 3000ms apart)
+                # Both resumed chunks must run serially with the two-second cooldown before the second request.
                 $stamps = @(Get-Content -LiteralPath $stampPath | ForEach-Object { [long](($_ -split '\|')[0]) })
                 $stamps.Count | Should -Be 2
-                ($stamps[1] - $stamps[0]) | Should -BeGreaterOrEqual 3000
+                ($stamps[1] - $stamps[0]) | Should -BeGreaterOrEqual 2000
             } finally {
                 Close-TimelineLoopbackServer -Server $server
             }

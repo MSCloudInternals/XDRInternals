@@ -681,10 +681,46 @@ function Resolve-XdrEndpointTimelinePrevUri {
     }
 }
 
+function New-XdrEndpointTimelineHttpClient {
+    <#
+    .SYNOPSIS
+        Creates a reusable streaming HttpClient configured with session cookies and automatic decompression.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Creates an in-memory HTTP client instance.')]
+    [OutputType([System.Net.Http.HttpClient])]
+    [CmdletBinding()]
+    param (
+        [Parameter()]
+        [object[]]$CookieData
+    )
+
+    $cookieContainer = [System.Net.CookieContainer]::new()
+    foreach ($cookieInfo in @($CookieData)) {
+        if ($null -eq $cookieInfo) { continue }
+        $cookie = [System.Net.Cookie]::new(
+            [string]$cookieInfo.Name,
+            [string]$cookieInfo.Value,
+            [string]$cookieInfo.Path,
+            [string]$cookieInfo.Domain
+        )
+        $cookieContainer.Add($cookie)
+    }
+
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.CookieContainer = $cookieContainer
+    $handler.UseCookies = $true
+    $handler.AllowAutoRedirect = $false
+    $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::All
+
+    $client = [System.Net.Http.HttpClient]::new($handler, $true)
+    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
+    return $client
+}
+
 function Invoke-XdrEndpointTimelinePageFetch {
     <#
     .SYNOPSIS
-        Fetches a single endpoint timeline page directly into a System.Text.Json.JsonDocument with zero PSCustomObject allocation.
+        Streams a single endpoint timeline page directly from HttpClient into System.Text.Json.JsonDocument with zero UTF-16 string or PSCustomObject buffering.
     #>
     [OutputType([PSCustomObject])]
     [CmdletBinding()]
@@ -693,7 +729,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
         [string]$Uri,
 
         [Parameter(Mandatory)]
-        [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
+        [System.Net.Http.HttpClient]$HttpClient,
 
         [Parameter(Mandatory)]
         [hashtable]$Headers,
@@ -711,184 +747,187 @@ function Invoke-XdrEndpointTimelinePageFetch {
     )
 
     $retryCount = 0
-    $prevProgress = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
 
-    try {
-        for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
-            $jsonDoc = $null
-            $rawResponse = $null
-            try {
-                $rawResponse = Invoke-WebRequest -Uri $Uri -UseBasicParsing -ContentType 'application/json' -WebSession $WebSession -Headers $Headers -TimeoutSec $RequestTimeoutSeconds -ErrorAction Stop -Verbose:$false
-                if ($null -eq $rawResponse) {
-                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an empty endpoint timeline response.")
+    for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
+        $jsonDoc = $null
+        $httpRequest = $null
+        $httpResponse = $null
+        $responseStream = $null
+        $cts = $null
+        try {
+            $httpRequest = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
+            $null = $httpRequest.Headers.TryAddWithoutValidation('Accept', 'application/json')
+            foreach ($kv in $Headers.GetEnumerator()) {
+                $key = [string]$kv.Key
+                if ([string]::IsNullOrWhiteSpace($key) -or $key.Equals('Content-Type', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
                 }
-                if ($null -ne $rawResponse.PSObject.Properties['StatusCode'] -and [int]$rawResponse.StatusCode -ne 200) {
-                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received unexpected HTTP status $([int]$rawResponse.StatusCode) from the endpoint timeline API.")
-                }
+                $null = $httpRequest.Headers.TryAddWithoutValidation($key, [string]$kv.Value)
+            }
 
-                if ($null -ne $rawResponse.RawContentStream -and $rawResponse.RawContentStream.Length -gt 0) {
-                    $rawResponse.RawContentStream.Position = 0
-                    $jsonDoc = [System.Text.Json.JsonDocument]::Parse($rawResponse.RawContentStream)
-                } else {
-                    $jsonDoc = [System.Text.Json.JsonDocument]::Parse([string]$rawResponse.Content)
-                }
+            $cts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds($RequestTimeoutSeconds))
+            $httpResponse = $HttpClient.SendAsync(
+                $httpRequest,
+                [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,
+                $cts.Token
+            ).GetAwaiter().GetResult()
 
-                $root = $jsonDoc.RootElement
-                $itemsProp = [System.Text.Json.JsonElement]::new()
-                if ($root.ValueKind -ne [System.Text.Json.JsonValueKind]::Object -or
-                    -not $root.TryGetProperty('Items', [ref]$itemsProp) -or
-                    $itemsProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Array) {
-                    $jsonDoc.Dispose()
-                    $jsonDoc = $null
-                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid endpoint timeline page.")
+            $statusCode = [int]$httpResponse.StatusCode
+            if ($statusCode -ne 200) {
+                if ($statusCode -in @(401, 403)) {
+                    throw [System.InvalidOperationException]::new("Authentication|$retryCount|Chunk $ChunkIndex endpoint timeline authentication failed (HTTP $statusCode).")
                 }
 
-                $prevCheckProp = [System.Text.Json.JsonElement]::new()
-                if ($root.TryGetProperty('Prev', [ref]$prevCheckProp) -and
-                    $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null -and
-                    $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::String) {
-                    $jsonDoc.Dispose()
-                    $jsonDoc = $null
-                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received a non-string Prev continuation value.")
-                }
-
-                $hasPartialReasons = $false
-                $partialProp = [System.Text.Json.JsonElement]::new()
-                if ($root.TryGetProperty('PartialResponseReasons', [ref]$partialProp)) {
-                    if ($partialProp.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
-                        foreach ($reasonEl in $partialProp.EnumerateArray()) {
-                            $reasonText = if ($reasonEl.ValueKind -eq [System.Text.Json.JsonValueKind]::String) { $reasonEl.GetString() } else { $reasonEl.GetRawText() }
-                            if (-not [string]::IsNullOrWhiteSpace($reasonText) -and $reasonText -ne 'null') {
-                                $hasPartialReasons = $true
-                                break
-                            }
-                        }
-                    } elseif ($partialProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null) {
-                        $jsonDoc.Dispose()
-                        $jsonDoc = $null
-                        throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid PartialResponseReasons value.")
-                    }
-                }
-
-                if ($hasPartialReasons) {
-                    $jsonDoc.Dispose()
-                    $jsonDoc = $null
-                    if ($attempt -ge $PartialResponseAttempts -or $attempt -eq $MaxRetries) {
-                        throw [System.InvalidOperationException]::new("PartialResponse|$retryCount|Chunk $ChunkIndex received a partial API response after $attempt attempt(s).")
+                $isTransientHttp = ($statusCode -in @(408, 429)) -or ($statusCode -ge 500 -and $statusCode -le 599)
+                if ($isTransientHttp) {
+                    if ($attempt -eq $MaxRetries) {
+                        throw [System.InvalidOperationException]::new("TransientHttp|$retryCount|Chunk $ChunkIndex endpoint timeline request failed after $attempt attempt(s) (HTTP $statusCode).")
                     }
                     $retryCount++
-                    $delaySeconds = [math]::Min(30, [math]::Pow(2, $attempt) + (Get-Random -Minimum 1 -Maximum 4))
+                    $delaySeconds = $null
+                    if ($statusCode -eq 429 -and $httpResponse.Headers -and $httpResponse.Headers.RetryAfter) {
+                        $retryAfter = $httpResponse.Headers.RetryAfter
+                        if ($null -ne $retryAfter.Delta) {
+                            $delaySeconds = [math]::Ceiling($retryAfter.Delta.TotalSeconds)
+                        } elseif ($null -ne $retryAfter.Date) {
+                            $delaySeconds = [math]::Ceiling(($retryAfter.Date.UtcDateTime - [datetime]::UtcNow).TotalSeconds)
+                        }
+                        if ($null -ne $delaySeconds) {
+                            $delaySeconds = [math]::Max(0, [math]::Min($MaxRetryAfterSeconds, $delaySeconds))
+                        }
+                    }
+                    if ($null -eq $delaySeconds) {
+                        $delaySeconds = [math]::Max(0, [math]::Min(30, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
+                    }
                     Start-Sleep -Seconds $delaySeconds
                     continue
                 }
 
-                $returnedDoc = $jsonDoc
+                if ($statusCode -ge 200 -and $statusCode -le 299) {
+                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received unexpected HTTP status $statusCode from the endpoint timeline API.")
+                }
+                throw [System.InvalidOperationException]::new("PermanentHttp|$retryCount|Chunk $ChunkIndex endpoint timeline request failed permanently (HTTP $statusCode).")
+            }
+
+            $responseStream = $httpResponse.Content.ReadAsStreamAsync($cts.Token).GetAwaiter().GetResult()
+            $jsonDoc = [System.Text.Json.JsonDocument]::ParseAsync(
+                $responseStream,
+                [System.Text.Json.JsonDocumentOptions]::new(),
+                $cts.Token
+            ).GetAwaiter().GetResult()
+
+            $root = $jsonDoc.RootElement
+            $itemsProp = [System.Text.Json.JsonElement]::new()
+            if ($root.ValueKind -ne [System.Text.Json.JsonValueKind]::Object -or
+                -not $root.TryGetProperty('Items', [ref]$itemsProp) -or
+                $itemsProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Array) {
+                $jsonDoc.Dispose()
                 $jsonDoc = $null
-                return [PSCustomObject]@{
-                    Document   = $returnedDoc
-                    RetryCount = $retryCount
-                }
-            } catch {
-                if ($jsonDoc) {
-                    $jsonDoc.Dispose()
-                    $jsonDoc = $null
-                }
-                if ($_.Exception -and $_.Exception.Message -match '^(Authentication|PermanentHttp|TransientHttp|Transport|PartialResponse|Protocol|BoundaryOverflow)\|\d+\|') {
-                    throw
-                }
+                throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid endpoint timeline page.")
+            }
 
-                $statusCode = $null
-                if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-                    $statusCode = [int]$_.Exception.Response.StatusCode
-                } elseif ($_.Exception.PSObject.Properties['StatusCode'] -and $null -ne $_.Exception.StatusCode) {
-                    $statusCode = [int]$_.Exception.StatusCode
-                }
+            $prevCheckProp = [System.Text.Json.JsonElement]::new()
+            if ($root.TryGetProperty('Prev', [ref]$prevCheckProp) -and
+                $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null -and
+                $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::String) {
+                $jsonDoc.Dispose()
+                $jsonDoc = $null
+                throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received a non-string Prev continuation value.")
+            }
 
-                $isMalformedJson = $false
-                $cursor = $_.Exception
-                while ($null -ne $cursor) {
-                    if ($cursor -is [System.Text.Json.JsonException] -or
-                        $cursor.GetType().FullName -in @(
-                            'Newtonsoft.Json.JsonReaderException',
-                            'Newtonsoft.Json.JsonSerializationException'
-                        )) {
-                        $isMalformedJson = $true
-                        break
-                    }
-                    $cursor = $cursor.InnerException
-                }
-                if ($isMalformedJson) {
-                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received malformed JSON from the endpoint timeline API.", $_.Exception)
-                }
-
-                $isTransportFailure = $false
-                if ($null -eq $statusCode) {
-                    $cursor = $_.Exception
-                    while ($null -ne $cursor) {
-                        if ($cursor -is [System.Net.Http.HttpRequestException] -or
-                            $cursor -is [System.Net.WebException] -or
-                            $cursor -is [System.Net.Sockets.SocketException] -or
-                            $cursor -is [System.Threading.Tasks.TaskCanceledException] -or
-                            $cursor -is [System.TimeoutException]) {
-                            $isTransportFailure = $true
+            $hasPartialReasons = $false
+            $partialProp = [System.Text.Json.JsonElement]::new()
+            if ($root.TryGetProperty('PartialResponseReasons', [ref]$partialProp)) {
+                if ($partialProp.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+                    foreach ($reasonEl in $partialProp.EnumerateArray()) {
+                        $reasonText = if ($reasonEl.ValueKind -eq [System.Text.Json.JsonValueKind]::String) { $reasonEl.GetString() } else { $reasonEl.GetRawText() }
+                        if (-not [string]::IsNullOrWhiteSpace($reasonText) -and $reasonText -ne 'null') {
+                            $hasPartialReasons = $true
                             break
                         }
-                        $cursor = $cursor.InnerException
                     }
-                }
-
-                $isTransientHttp = ($statusCode -in @(408, 429)) -or ($null -ne $statusCode -and $statusCode -ge 500 -and $statusCode -le 599)
-                $isTransient = $isTransientHttp -or $isTransportFailure
-
-                if (-not $isTransient -or $attempt -eq $MaxRetries) {
-                    $resolvedClass = if ($statusCode -in @(401, 403)) {
-                        'Authentication'
-                    } elseif ($isTransportFailure) {
-                        'Transport'
-                    } elseif ($isTransient) {
-                        'TransientHttp'
-                    } elseif ($null -eq $statusCode) {
-                        'Protocol'
-                    } else {
-                        'PermanentHttp'
-                    }
-
-                    $msg = switch ($resolvedClass) {
-                        'Authentication' { "Chunk $ChunkIndex endpoint timeline authentication failed (HTTP $statusCode)." }
-                        'PermanentHttp' { "Chunk $ChunkIndex endpoint timeline request failed permanently (HTTP $statusCode)." }
-                        'TransientHttp' { "Chunk $ChunkIndex endpoint timeline request failed after $attempt attempt(s) (HTTP $statusCode)." }
-                        'Transport' { "Chunk $ChunkIndex endpoint timeline transport failed after $attempt attempt(s)." }
-                        default { "Chunk $ChunkIndex endpoint timeline request failed with a protocol error." }
-                    }
-                    throw [System.InvalidOperationException]::new("$resolvedClass|$retryCount|$msg", $_.Exception)
-                }
-
-                $retryCount++
-                $delaySeconds = $null
-                if ($statusCode -eq 429 -and $_.Exception.Response -and $_.Exception.Response.Headers -and $_.Exception.Response.Headers.RetryAfter) {
-                    $retryAfter = $_.Exception.Response.Headers.RetryAfter
-                    if ($null -ne $retryAfter.Delta) {
-                        $delaySeconds = [math]::Ceiling($retryAfter.Delta.TotalSeconds)
-                    } elseif ($null -ne $retryAfter.Date) {
-                        $delaySeconds = [math]::Ceiling(($retryAfter.Date.UtcDateTime - [datetime]::UtcNow).TotalSeconds)
-                    }
-                    if ($null -ne $delaySeconds) {
-                        $delaySeconds = [math]::Max(0, [math]::Min($MaxRetryAfterSeconds, $delaySeconds))
-                    }
-                }
-                if ($null -eq $delaySeconds) {
-                    $delaySeconds = [math]::Max(0, [math]::Min(30, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
-                }
-                Start-Sleep -Seconds $delaySeconds
-            } finally {
-                if ($rawResponse -and $rawResponse.RawContentStream) {
-                    try { $rawResponse.RawContentStream.Dispose() } catch { $null = $_ }
+                } elseif ($partialProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null) {
+                    $jsonDoc.Dispose()
+                    $jsonDoc = $null
+                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid PartialResponseReasons value.")
                 }
             }
+
+            if ($hasPartialReasons) {
+                $jsonDoc.Dispose()
+                $jsonDoc = $null
+                if ($attempt -ge $PartialResponseAttempts -or $attempt -eq $MaxRetries) {
+                    throw [System.InvalidOperationException]::new("PartialResponse|$retryCount|Chunk $ChunkIndex received a partial API response after $attempt attempt(s).")
+                }
+                $retryCount++
+                $delaySeconds = if ($PartialResponseAttempts -le 3) {
+                    $attempt
+                } else {
+                    [math]::Min(15, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
+                }
+                Start-Sleep -Seconds $delaySeconds
+                continue
+            }
+
+            $returnedDoc = $jsonDoc
+            $jsonDoc = $null
+            return [PSCustomObject]@{
+                Document   = $returnedDoc
+                RetryCount = $retryCount
+            }
+        } catch {
+            if ($jsonDoc) {
+                $jsonDoc.Dispose()
+                $jsonDoc = $null
+            }
+            if ($_.Exception -and $_.Exception.Message -match '^(Authentication|PermanentHttp|TransientHttp|Transport|PartialResponse|Protocol|BoundaryOverflow)\|\d+\|') {
+                throw
+            }
+
+            $isMalformedJson = $false
+            $isTransportFailure = $false
+            $cursor = $_.Exception
+            while ($null -ne $cursor) {
+                if ($cursor -is [System.Text.Json.JsonException] -or
+                    $cursor.GetType().FullName -in @(
+                        'Newtonsoft.Json.JsonReaderException',
+                        'Newtonsoft.Json.JsonSerializationException'
+                    )) {
+                    $isMalformedJson = $true
+                    break
+                }
+                if ($cursor -is [System.Net.Http.HttpRequestException] -or
+                    $cursor -is [System.Net.WebException] -or
+                    $cursor -is [System.Net.Sockets.SocketException] -or
+                    $cursor -is [System.IO.IOException] -or
+                    $cursor -is [System.Threading.Tasks.TaskCanceledException] -or
+                    $cursor -is [System.OperationCanceledException] -or
+                    $cursor -is [System.TimeoutException]) {
+                    $isTransportFailure = $true
+                }
+                $cursor = $cursor.InnerException
+            }
+
+            if ($isMalformedJson) {
+                throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received malformed JSON from the endpoint timeline API.", $_.Exception)
+            }
+
+            if (-not $isTransportFailure -or $attempt -eq $MaxRetries) {
+                if ($isTransportFailure) {
+                    throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline transport failed after $attempt attempt(s).", $_.Exception)
+                }
+                throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex endpoint timeline request failed with a protocol error.", $_.Exception)
+            }
+
+            $retryCount++
+            $delaySeconds = [math]::Max(0, [math]::Min(30, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
+            Start-Sleep -Seconds $delaySeconds
+        } finally {
+            if ($responseStream) { try { $responseStream.Dispose() } catch { $null = $_ } }
+            if ($httpResponse) { try { $httpResponse.Dispose() } catch { $null = $_ } }
+            if ($httpRequest) { try { $httpRequest.Dispose() } catch { $null = $_ } }
+            if ($cts) { try { $cts.Dispose() } catch { $null = $_ } }
         }
-    } finally {
-        $ProgressPreference = $prevProgress
     }
 }
 
@@ -920,7 +959,7 @@ function Invoke-XdrEndpointTimelineChunk {
     $fileHasher = $null
     $hashingStream = $null
     $jsonWriter = $null
-    $webSession = $null
+    $ownedHttpClient = $null
 
     $eventCount = 0L
     $pageCount = 0
@@ -937,20 +976,18 @@ function Invoke-XdrEndpointTimelineChunk {
             Remove-Item -LiteralPath $partialPath -Force
         }
 
-        $webSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-        try {
-            foreach ($cookieInfo in @($SharedParameters['CookieData'])) {
-                $cookie = [System.Net.Cookie]::new(
-                    [string]$cookieInfo.Name,
-                    [string]$cookieInfo.Value,
-                    [string]$cookieInfo.Path,
-                    [string]$cookieInfo.Domain
-                )
-                $webSession.Cookies.Add($cookie)
+        $httpClient = if ($SharedParameters.Contains('HttpClient') -and $SharedParameters['HttpClient'] -is [System.Net.Http.HttpClient]) {
+            $SharedParameters['HttpClient']
+        } else {
+            try {
+                $ownedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData @($SharedParameters['CookieData'])
+                $ownedHttpClient
+            } catch {
+                throw [System.InvalidOperationException]::new("Authentication|0|Chunk $chunkIndex failed to construct endpoint timeline authentication session.")
             }
-        } catch {
-            throw [System.InvalidOperationException]::new("Authentication|0|Chunk $chunkIndex failed to construct endpoint timeline authentication session.")
         }
+
+        $partialResponseAttempts = if ($null -ne $Chunk.PSObject.Properties['Attempt'] -and [int]$Chunk.Attempt -gt 0) { 4 } else { 3 }
 
         $headersData = @{}
         foreach ($kv in $SharedParameters['HeadersData'].GetEnumerator()) {
@@ -1025,11 +1062,12 @@ function Invoke-XdrEndpointTimelineChunk {
 
             $fetchResult = Invoke-XdrEndpointTimelinePageFetch `
                 -Uri $requestUri `
-                -WebSession $webSession `
+                -HttpClient $httpClient `
                 -Headers $headersData `
                 -ChunkIndex $chunkIndex `
                 -MaxRetries $maxRetries `
-                -RequestTimeoutSeconds $requestTimeoutSeconds
+                -RequestTimeoutSeconds $requestTimeoutSeconds `
+                -PartialResponseAttempts $partialResponseAttempts
 
             $retryCount += [int]$fetchResult.RetryCount
             $pageDoc = $fetchResult.Document
@@ -1130,11 +1168,12 @@ function Invoke-XdrEndpointTimelineChunk {
 
                 $probeFetch = Invoke-XdrEndpointTimelinePageFetch `
                     -Uri $probeUri `
-                    -WebSession $webSession `
+                    -HttpClient $httpClient `
                     -Headers $headersData `
                     -ChunkIndex $chunkIndex `
                     -MaxRetries $maxRetries `
-                    -RequestTimeoutSeconds $requestTimeoutSeconds
+                    -RequestTimeoutSeconds $requestTimeoutSeconds `
+                    -PartialResponseAttempts $partialResponseAttempts
 
                 $retryCount += [int]$probeFetch.RetryCount
                 $boundaryProbeCount++
@@ -1493,7 +1532,7 @@ function Invoke-XdrEndpointTimelineChunk {
         if ($hashingStream) { $hashingStream.Dispose() }
         if ($fileHasher) { $fileHasher.Dispose() }
         if ($fileStream) { $fileStream.Dispose() }
-        if ($webSession -is [System.IDisposable]) { $webSession.Dispose() }
+        if ($ownedHttpClient) { $ownedHttpClient.Dispose() }
         if (Test-Path -LiteralPath $partialPath) {
             Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
         }

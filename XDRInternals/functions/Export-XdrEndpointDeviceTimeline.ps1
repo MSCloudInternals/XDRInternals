@@ -712,76 +712,8 @@
             $headersData[$headerName] = $script:headers[$headerName]
         }
 
-        $sharedParameters = @{
-            BaseUrl               = $baseUrl
-            DeviceId              = $resolvedDeviceId
-            RequestOptions        = $requestOptions
-            PageSize              = $PageSize
-            MaxRetries            = $maxRetries
-            RequestTimeoutSeconds = $requestTimeoutSeconds
-            MaxPagesPerChunk      = $maxPagesPerChunk
-            PartsPath             = $partsPath
-            CookieData            = $cookieData
-            HeadersData           = $headersData
-        }
-
-        $pendingChunks = @(
-            foreach ($plannedChunk in $plannedChunks) {
-                $mChunk = $manifest.Chunks[$plannedChunk.Index]
-                if ([string]$mChunk.Status -eq 'Pending') {
-                    $isDeferred = ($mChunk -is [System.Collections.IDictionary] -and $mChunk.Contains('DeferredSerialRetry') -and ($mChunk['DeferredSerialRetry'] -is [bool]) -and $mChunk['DeferredSerialRetry'])
-                    [PSCustomObject]@{
-                        Index               = $plannedChunk.Index
-                        FromDate            = $plannedChunk.FromDate
-                        ToDate              = $plannedChunk.ToDate
-                        DurationTicks       = $plannedChunk.DurationTicks
-                        FileName            = $plannedChunk.FileName
-                        Attempt             = [int]$mChunk.AttemptCount
-                        DeferredSerialRetry = $isDeferred
-                    }
-                }
-            }
-        )
-
-        $totalChunkCount = $plannedChunks.Count
-        $initialCompletedCount = @($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' }).Count
-        $initialCompletedEvents = [long](($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' } | ForEach-Object { [long]$_.EventCount } | Measure-Object -Sum).Sum)
-
-        Write-Information "Endpoint timeline export: $totalChunkCount window(s) (${ChunkHours}h each), $resumedChunkCount resumed, throttle=$ThrottleLimit, pageSize=$PageSize, output='$outputPath'." -InformationAction Continue
-
-        # Register EndpointTimeline helpers via InitialSessionState (zero Function-drive stringification).
-        $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-        $workerHelpers = @(
-            'Get-XdrEndpointTimelineJsonTimestampUtc',
-            'Write-XdrCanonicalJsonElement',
-            'Get-XdrEndpointTimelineCanonicalJson',
-            'Test-XdrEndpointTimelineIsOneCyberEvent',
-            'Get-XdrJsonStringProperty',
-            'Test-XdrEndpointTimelineCompatibleReconciliation',
-            'Find-XdrEndpointTimelineBipartiteMatch',
-            'New-XdrEndpointTimelineRequestUri',
-            'Resolve-XdrEndpointTimelinePrevUri',
-            'Invoke-XdrEndpointTimelinePageFetch',
-            'Invoke-XdrEndpointTimelineChunk'
-        )
-        foreach ($helperName in $workerHelpers) {
-            $cmd = Get-Command -Name $helperName -CommandType Function -ErrorAction Stop | Select-Object -First 1
-            $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition)
-            $iss.Commands.Add($entry)
-        }
-
-        $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-        $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
-        $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
-        foreach ($pendingChunk in $pendingChunks) {
-            if ($pendingChunk.DeferredSerialRetry) {
-                $deferredPartialQueue.Enqueue($pendingChunk)
-            } else {
-                $chunkQueue.Enqueue($pendingChunk)
-            }
-        }
-
-        $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
+        $sharedHttpClient = $null
+        $runspacePool = $null
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $completedDuringRunCount = 0
         $completedDuringRunEvents = 0L
@@ -790,23 +722,102 @@
         $abortWorkers = $false
         $lastProgressUpdate = [datetime]::MinValue
 
-        $startChunkJob = {
-            param($ChunkToRun)
-
-            $ps = [powershell]::Create()
-            $ps.RunspacePool = $runspacePool
-            [void]$ps.AddCommand('Invoke-XdrEndpointTimelineChunk')
-            [void]$ps.AddParameter('Chunk', $ChunkToRun)
-            [void]$ps.AddParameter('SharedParameters', $sharedParameters)
-            [void]$ps.AddParameter('StatusMap', $statusMap)
-            return [PSCustomObject]@{
-                PowerShell = $ps
-                Handle     = $ps.BeginInvoke()
-                Chunk      = $ChunkToRun
-            }
-        }
-
         try {
+            try {
+                $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
+            } catch {
+                throw 'Failed to construct endpoint timeline authentication session.'
+            }
+
+            $sharedParameters = @{
+                BaseUrl               = $baseUrl
+                DeviceId              = $resolvedDeviceId
+                RequestOptions        = $requestOptions
+                PageSize              = $PageSize
+                MaxRetries            = $maxRetries
+                RequestTimeoutSeconds = $requestTimeoutSeconds
+                MaxPagesPerChunk      = $maxPagesPerChunk
+                PartsPath             = $partsPath
+                CookieData            = $cookieData
+                HeadersData           = $headersData
+                HttpClient            = $sharedHttpClient
+            }
+
+            $pendingChunks = @(
+                foreach ($plannedChunk in $plannedChunks) {
+                    $mChunk = $manifest.Chunks[$plannedChunk.Index]
+                    if ([string]$mChunk.Status -eq 'Pending') {
+                        $isDeferred = ($mChunk -is [System.Collections.IDictionary] -and $mChunk.Contains('DeferredSerialRetry') -and ($mChunk['DeferredSerialRetry'] -is [bool]) -and $mChunk['DeferredSerialRetry'])
+                        [PSCustomObject]@{
+                            Index               = $plannedChunk.Index
+                            FromDate            = $plannedChunk.FromDate
+                            ToDate              = $plannedChunk.ToDate
+                            DurationTicks       = $plannedChunk.DurationTicks
+                            FileName            = $plannedChunk.FileName
+                            Attempt             = [int]$mChunk.AttemptCount
+                            DeferredSerialRetry = $isDeferred
+                        }
+                    }
+                }
+            )
+
+            $totalChunkCount = $plannedChunks.Count
+            $initialCompletedCount = @($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' }).Count
+            $initialCompletedEvents = [long](($manifest.Chunks | Where-Object { [string]$_['Status'] -eq 'Completed' } | ForEach-Object { [long]$_.EventCount } | Measure-Object -Sum).Sum)
+
+            Write-Information "Endpoint timeline export: $totalChunkCount window(s) (${ChunkHours}h each), $resumedChunkCount resumed, throttle=$ThrottleLimit, pageSize=$PageSize, output='$outputPath'." -InformationAction Continue
+
+            # Register EndpointTimeline helpers via InitialSessionState (zero Function-drive stringification).
+            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+            $workerHelpers = @(
+                'Get-XdrEndpointTimelineJsonTimestampUtc',
+                'Write-XdrCanonicalJsonElement',
+                'Get-XdrEndpointTimelineCanonicalJson',
+                'Test-XdrEndpointTimelineIsOneCyberEvent',
+                'Get-XdrJsonStringProperty',
+                'Test-XdrEndpointTimelineCompatibleReconciliation',
+                'Find-XdrEndpointTimelineBipartiteMatch',
+                'New-XdrEndpointTimelineRequestUri',
+                'Resolve-XdrEndpointTimelinePrevUri',
+                'New-XdrEndpointTimelineHttpClient',
+                'Invoke-XdrEndpointTimelinePageFetch',
+                'Invoke-XdrEndpointTimelineChunk'
+            )
+            foreach ($helperName in $workerHelpers) {
+                $cmd = Get-Command -Name $helperName -CommandType Function -ErrorAction Stop | Select-Object -First 1
+                $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition)
+                $iss.Commands.Add($entry)
+            }
+
+            $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+            $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
+            $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
+            foreach ($pendingChunk in $pendingChunks) {
+                if ($pendingChunk.DeferredSerialRetry) {
+                    $deferredPartialQueue.Enqueue($pendingChunk)
+                } else {
+                    $chunkQueue.Enqueue($pendingChunk)
+                }
+            }
+
+            $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
+
+            $startChunkJob = {
+                param($ChunkToRun)
+
+                $ps = [powershell]::Create()
+                $ps.RunspacePool = $runspacePool
+                [void]$ps.AddCommand('Invoke-XdrEndpointTimelineChunk')
+                [void]$ps.AddParameter('Chunk', $ChunkToRun)
+                [void]$ps.AddParameter('SharedParameters', $sharedParameters)
+                [void]$ps.AddParameter('StatusMap', $statusMap)
+                return [PSCustomObject]@{
+                    PowerShell = $ps
+                    Handle     = $ps.BeginInvoke()
+                    Chunk      = $ChunkToRun
+                }
+            }
+
             $runspacePool.Open()
             while ($chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $ThrottleLimit) {
                 $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
@@ -928,7 +939,7 @@
 
                 if (-not $stopScheduling -and $chunkQueue.Count -eq 0 -and $activeJobs.Count -eq 0 -and $deferredPartialQueue.Count -gt 0) {
                     $deferredChunk = $deferredPartialQueue.Dequeue()
-                    $cooldownSeconds = [math]::Min(15, 4 * [int]$deferredChunk.Attempt)
+                    $cooldownSeconds = [math]::Min(8, 2 * [int]$deferredChunk.Attempt)
                     if ($cooldownSeconds -gt 0) {
                         Start-Sleep -Seconds $cooldownSeconds
                     }
@@ -961,6 +972,9 @@
             if ($runspacePool) {
                 try { $runspacePool.Close() } catch { $null = $_ }
                 try { $runspacePool.Dispose() } catch { $null = $_ }
+            }
+            if ($sharedHttpClient) {
+                try { $sharedHttpClient.Dispose() } catch { $null = $_ }
             }
         }
 

@@ -1,4 +1,8 @@
-﻿Describe 'Export-XdrIdentityUserTimeline' {
+﻿BeforeAll {
+    . (Join-Path $PSScriptRoot '..\helpers\Xdr.TimelineTestHelpers.ps1')
+}
+
+Describe 'Export-XdrIdentityUserTimeline' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
@@ -41,54 +45,63 @@
     }
 
     It 'uses exclusive API bounds to implement a logical half-open interval' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:RequestBody = $null
-            Mock Invoke-RestMethod {
-                param($Body)
-                $script:RequestBody = $Body | ConvertFrom-Json
-                [PSCustomObject]@{
-                    count = 1
-                    data = @([PSCustomObject]@{ EventId = 'lower'; Timestamp = '2026-01-01T00:00:00Z'; Id = 'raw' })
-                    errors = [PSCustomObject]@{}
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":1,"data":[{"EventId":"lower","Timestamp":"2026-01-01T00:00:00Z","Id":"raw"}],"errors":{}}'
+            }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $worker = New-XdrIdentityTimelineExportWorker
+                $chunk = [PSCustomObject]@{
+                    Index = 0; FromDate = [datetime]'2026-01-01T00:00:00Z'
+                    ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'bounds.ndjson'
                 }
+                $shared = @{
+                    PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'user@contoso.com' }
+                    CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30
+                }
+                & $worker $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{
-                Index = 0; FromDate = [datetime]'2026-01-01T00:00:00Z'
-                ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'bounds.ndjson'
-            }
-            $shared = @{
-                PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'user@contoso.com' }
-                CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30
-            }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
+            $requestBody = ($server.Requests.ToArray()[0].Body | ConvertFrom-Json)
 
             $result.Success | Should -BeTrue -Because $result.Error
             $result.EventCount | Should -Be 1
-            $script:RequestBody.filters.Timeframe.between[0] | Should -Be 1767225599
-            $script:RequestBody.filters.Timeframe.between[1] | Should -Be 1767229200
+            $requestBody.filters.Timeframe.between[0] | Should -Be 1767225599
+            $requestBody.filters.Timeframe.between[1] | Should -Be 1767229200
             (Get-Content -LiteralPath $result.FilePath -Raw | ConvertFrom-Json).Id | Should -Be 'raw'
+            if (-not $IsWindows) {
+                $mode = [System.IO.File]::GetUnixFileMode($result.FilePath)
+                ($mode -band [System.IO.UnixFileMode]::GroupRead) | Should -Be ([System.IO.UnixFileMode]::None)
+                ($mode -band [System.IO.UnixFileMode]::OtherRead) | Should -Be ([System.IO.UnixFileMode]::None)
+            }
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
-    It 'fails closed on nonempty service errors' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 0; data = @(); errors = [PSCustomObject]@{ backend = 'partial' } }
+    It 'fails closed on <Scenario>' -ForEach @(
+        @{ Scenario = 'nonempty service errors'; Body = '{"count":0,"data":[],"errors":{"backend":"partial"}}'; Message = '*service errors*' }
+        @{ Scenario = 'duplicate envelope keys'; Body = '{"errors":{"message":"partial"},"count":0,"data":[],"errors":{}}'; Message = '*duplicate envelope property*' }
+    ) {
+        $server = Open-XdrTimelineLoopbackServer -State @{ Body = $Body } -Handler {
+            param($req, $st)
+            [void]$req
+            return @{ StatusCode = 200; Body = $st.Body }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'errors.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'errors.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
-            $result.Error | Should -BeLike '*service errors*'
-            Test-Path -LiteralPath (Join-Path $TestRoot 'errors.ndjson') | Should -BeFalse
+            $result.Error | Should -BeLike $Message
+            Test-Path -LiteralPath (Join-Path $TestDrive 'errors.ndjson') | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
@@ -96,100 +109,103 @@
         @{ Scenario = 'count mismatch'; Reported = 2; Rows = 1; Expected = '*count=2*data contained 1*' }
         @{ Scenario = 'oversized response'; Reported = 1001; Rows = 1001; Expected = '*1001 events*page size of 1000*' }
     ) {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Reported = $Reported; Rows = $Rows; Expected = $Expected } {
-            Mock Invoke-RestMethod {
-                $events = @(1..$Rows | ForEach-Object { [PSCustomObject]@{ EventId = $_; Timestamp = '2026-01-01T12:00:00Z' } })
-                [PSCustomObject]@{ count = $Reported; data = $events; errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -State @{ Reported = $Reported; Rows = $Rows } -Handler {
+            param($req, $st)
+            [void]$req
+            $events = @(1..$st.Rows | ForEach-Object { @{ EventId = $_; Timestamp = '2026-01-01T12:00:00Z' } })
+            return @{ StatusCode = 200; Body = (@{ count = $st.Reported; data = $events; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'count.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'count.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
             $result.Error | Should -BeLike $Expected
             $result.EventCount | Should -Be 0
             Test-Path -LiteralPath $result.FilePath | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'fails closed when a required response field is absent' -ForEach @('count', 'data', 'errors') {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; MissingField = $_ } {
-            Mock Invoke-RestMethod {
-                $response = [ordered]@{ count = 0; data = @(); errors = [PSCustomObject]@{} }
-                $response.Remove($MissingField)
-                [PSCustomObject]$response
+        $server = Open-XdrTimelineLoopbackServer -State @{ MissingField = $_ } -Handler {
+            param($req, $st)
+            [void]$req
+            $resp = [ordered]@{ count = 0; data = @(); errors = @{} }
+            $resp.Remove($st.MissingField)
+            return @{ StatusCode = 200; Body = ($resp | ConvertTo-Json -Depth 10 -Compress) }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'missing-field.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'missing-field.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
-            $result.Error | Should -BeLike "*without '$MissingField'*"
+            $result.Error | Should -BeLike "*without '$_'*"
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'rejects ascending events' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 2; data = @(
-                        [PSCustomObject]@{ EventId = 'a'; Timestamp = '2026-01-01T01:00:00Z' },
-                        [PSCustomObject]@{ EventId = 'b'; Timestamp = '2026-01-01T02:00:00Z' }
-                    ); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":2,"data":[{"EventId":"a","Timestamp":"2026-01-01T01:00:00Z"},{"EventId":"b","Timestamp":"2026-01-01T02:00:00Z"}],"errors":{}}'
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'invalid.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'invalid.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $result.Success | Should -BeFalse
             $result.Error | Should -BeLike '*descending timestamp order*'
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'retains a reused EventId when its timestamp differs' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 2; data = @(
-                        [PSCustomObject]@{ EventId = 'repeat'; Timestamp = '2026-01-01T02:00:00Z' },
-                        [PSCustomObject]@{ EventId = 'repeat'; Timestamp = '2026-01-01T01:00:00Z' }
-                    ); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":2,"data":[{"EventId":"repeat","Timestamp":"2026-01-01T02:00:00Z"},{"EventId":"repeat","Timestamp":"2026-01-01T01:00:00Z"}],"errors":{}}'
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'reused-id.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'reused-id.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $result.Success | Should -BeTrue -Because $result.Error
             $result.EventCount | Should -Be 2
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'suppresses only request-volatile duplicate representations and retains the first raw object' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 2; data = @(
-                        [PSCustomObject]@{ EventId = 'same'; Timestamp = '2026-01-01T00:20:00Z'; Id = 'first'; RowNumber = 1; Description = 'first description'; Title = 'Stable' },
-                        [PSCustomObject]@{ EventId = 'same'; Timestamp = '2026-01-01T00:20:00Z'; Id = 'second'; RowNumber = 9; Description = 'second description'; Title = 'Stable' }
-                    ); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":2,"data":[{"EventId":"same","Timestamp":"2026-01-01T00:20:00Z","Id":"first","RowNumber":1,"Description":"first description","Title":"Stable"},{"EventId":"same","Timestamp":"2026-01-01T00:20:00Z","Id":"second","RowNumber":9,"Description":"second description","Title":"Stable"}],"errors":{}}'
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'duplicate-representation.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'duplicate-representation.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $eventItem = Get-Content -LiteralPath $result.FilePath -Raw | ConvertFrom-Json
 
             $result.Success | Should -BeTrue -Because $result.Error
@@ -197,6 +213,8 @@
             $result.DuplicateRepresentationCount | Should -Be 1
             $eventItem.Id | Should -Be 'first'
             $eventItem.Description | Should -Be 'first description'
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
@@ -205,30 +223,28 @@
         @{ Scenario = 'rotated replay'; Replay = @('40a', '40c', '30'); Complete = $false }
         @{ Scenario = 'empty replay'; Replay = @(); Complete = $false }
     ) {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Replay = $Replay; Complete = $Complete } {
-            $script:BoundaryReplay = $Replay
-            $TestRoot = (New-Item -Path (Join-Path $TestRoot ([guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
-            Mock Invoke-RestMethod {
-                param($Body)
-                $request = $Body | ConvertFrom-Json
-                $to = [long]$request.filters.Timeframe.between[1]
-                $pages = @{
-                    '1767229200' = @('50', '40a', '40b')
-                    '1767228001' = $script:BoundaryReplay
-                    '1767227401' = @('30')
-                }
-                $events = @($pages["$to"] | ForEach-Object {
-                        $minute = ([string]$_ -replace '[abc]$')
-                        [PSCustomObject]@{ EventId = $_; Timestamp = "2026-01-01T00:$minute`:00Z" }
-                    })
-                [PSCustomObject]@{ count = $events.Count; data = $events; errors = [PSCustomObject]@{} }
+        $caseRoot = (New-Item -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
+        $server = Open-XdrTimelineLoopbackServer -State @{ Replay = $Replay } -Handler {
+            param($req, $st)
+            $request = $req.Body | ConvertFrom-Json
+            $to = [long]$request.filters.Timeframe.between[1]
+            $pages = @{
+                '1767229200' = @('50', '40a', '40b')
+                '1767228001' = $st.Replay
+                '1767227401' = @('30')
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'keyset.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 3; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
+            $events = @($pages["$to"] | ForEach-Object {
+                $minute = ([string]$_ -replace '[abc]$')
+                @{ EventId = $_; Timestamp = "2026-01-01T00:$minute`:00Z" }
+            })
+            return @{ StatusCode = 200; Body = (@{ count = $events.Count; data = $events; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $caseRoot; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'keyset.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 3; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             if (-not $Complete) {
                 $result.Success | Should -BeFalse
                 $result.FailureClass | Should -Be 'PartialResponse'
@@ -238,70 +254,70 @@
                 return
             }
             $ids = @(Get-Content -LiteralPath $result.FilePath | ForEach-Object { ($_ | ConvertFrom-Json).EventId })
+            $reqs = @($server.Requests.ToArray() | ForEach-Object { $_.Body | ConvertFrom-Json })
 
             $result.Success | Should -BeTrue -Because $result.Error
             $result.RewindCount | Should -Be 2
             $ids | Should -Be @('50', '40a', '40b', '30')
-            Should -Invoke Invoke-RestMethod -Times 3 -Exactly -Scope It -ParameterFilter {
-                ($Body | ConvertFrom-Json).skip -eq 0
-            }
+            $reqs | Should -HaveCount 3
+            foreach ($r in $reqs) { $r.skip | Should -Be 0 }
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'fails rather than dropping an unpageable timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                param($Body)
-                [PSCustomObject]@{ count = 2; data = @(
-                        [PSCustomObject]@{ EventId = 'first-a'; Timestamp = '2026-01-01T00:20:00Z' },
-                        [PSCustomObject]@{ EventId = 'first-b'; Timestamp = '2026-01-01T00:20:00Z' }
-                    ); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":2,"data":[{"EventId":"first-a","Timestamp":"2026-01-01T00:20:00Z"},{"EventId":"first-b","Timestamp":"2026-01-01T00:20:00Z"}],"errors":{}}'
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'unpageable.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'unpageable.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'UnpageableBoundary'
             $result.Error | Should -BeLike '*cannot prove completeness*one API timestamp second filled*'
-            Test-Path -LiteralPath (Join-Path $TestRoot 'unpageable.ndjson') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $TestDrive 'unpageable.ndjson') | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'withholds the complete oldest API second when fractional timestamps share it' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                param($Body)
-                $request = $Body | ConvertFrom-Json
-                $to = [long]$request.filters.Timeframe.between[1]
-                $events = if ($to -eq 1767229200) {
-                    @(
-                        [PSCustomObject]@{ EventId = 'newer'; Timestamp = '2026-01-01T00:50:00Z' },
-                        [PSCustomObject]@{ EventId = 'fraction-a'; Timestamp = '2026-01-01T00:40:00.900Z' },
-                        [PSCustomObject]@{ EventId = 'fraction-b'; Timestamp = '2026-01-01T00:40:00.100Z' }
-                    )
-                } else {
-                    @(
-                        [PSCustomObject]@{ EventId = 'fraction-a'; Timestamp = '2026-01-01T00:40:00.900Z' },
-                        [PSCustomObject]@{ EventId = 'fraction-b'; Timestamp = '2026-01-01T00:40:00.100Z' }
-                    )
-                }
-                [PSCustomObject]@{ count = $events.Count; data = $events; errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            param($req)
+            $to = [long](($req.Body | ConvertFrom-Json).filters.Timeframe.between[1])
+            $events = if ($to -eq 1767229200) {
+                @(
+                    @{ EventId = 'newer'; Timestamp = '2026-01-01T00:50:00Z' },
+                    @{ EventId = 'fraction-a'; Timestamp = '2026-01-01T00:40:00.900Z' },
+                    @{ EventId = 'fraction-b'; Timestamp = '2026-01-01T00:40:00.100Z' }
+                )
+            } else {
+                @(
+                    @{ EventId = 'fraction-a'; Timestamp = '2026-01-01T00:40:00.900Z' },
+                    @{ EventId = 'fraction-b'; Timestamp = '2026-01-01T00:40:00.100Z' }
+                )
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'fractional-keyset.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 3; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
+            return @{ StatusCode = 200; Body = (@{ count = $events.Count; data = $events; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'fractional-keyset.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 3; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $ids = @(Get-Content -LiteralPath $result.FilePath | ForEach-Object { ($_ | ConvertFrom-Json).EventId })
-
             $result.Success | Should -BeTrue -Because $result.Error
             $result.RewindCount | Should -Be 1
             $ids | Should -Be @('newer', 'fraction-a', 'fraction-b')
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
@@ -309,6 +325,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 $line = [string]::Format('{{"chunk":{0}}}{1}', [int]$chunk.Index, "`n")
                 [System.IO.File]::WriteAllText($filePath, $line, [System.Text.UTF8Encoding]::new($false))
@@ -325,8 +342,7 @@
         Push-Location -LiteralPath $TestDrive
         try {
             $result = Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path './identity.ndjson'
-        }
-        finally {
+        } finally {
             Pop-Location
         }
         $result.OutputPath | Should -BeExactly $outputPath
@@ -347,6 +363,8 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$sharedParameters
+                [void]$statusMap
                 [PSCustomObject]@{
                     Success = $false; ChunkIndex = [int]$chunk.Index; EventCount = 0L; PageCount = 0
                     RetryCount = 0; RewindCount = 0; FileBytes = 0L; FileSha256 = $null
@@ -369,6 +387,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -390,239 +409,221 @@
     }
 
     It 'rounds subsecond logical bounds outward for the exclusive API' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:SubsecondBody = $null
-            Mock Invoke-RestMethod {
-                param($Body)
-                $script:SubsecondBody = $Body | ConvertFrom-Json
-                [PSCustomObject]@{
-                    count = 1
-                    data = @([PSCustomObject]@{ EventId = 'inside'; Timestamp = '2026-01-01T00:00:01Z' })
-                    errors = [PSCustomObject]@{}
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"inside","Timestamp":"2026-01-01T00:00:01Z"}],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{
+                    Index = 0; FromDate = [datetime]'2026-01-01T00:00:00.250Z'
+                    ToDate = [datetime]'2026-01-01T01:00:00.100Z'; FileName = 'subsecond.ndjson'
                 }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{
-                Index = 0; FromDate = [datetime]'2026-01-01T00:00:00.250Z'
-                ToDate = [datetime]'2026-01-01T01:00:00.100Z'; FileName = 'subsecond.ndjson'
-            }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+            $body = $server.Requests.ToArray()[0].Body | ConvertFrom-Json
             $result.Success | Should -BeTrue -Because $result.Error
-            $script:SubsecondBody.filters.Timeframe.between[0] | Should -Be 1767225600
-            $script:SubsecondBody.filters.Timeframe.between[1] | Should -Be 1767229201
+            $body.filters.Timeframe.between[0] | Should -Be 1767225600
+            $body.filters.Timeframe.between[1] | Should -Be 1767229201
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'retries transient transport failures but fails authentication without retrying' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:RetryCall = 0
-            Mock Start-Sleep {}
-            Mock Invoke-RestMethod {
-                $script:RetryCall++
-                if ($script:RetryCall -eq 1) { throw 'temporary transport failure' }
-                [PSCustomObject]@{ count = 0; data = @(); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -State @{ Mode = 'transport'; Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $st.Calls++
+            if ($st.Mode -eq 'transport') {
+                if ($st.Calls -eq 1) { return @{ AbortConnection = $true } }
+                return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{}}' }
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'retry.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $retried = & $worker $chunk $shared $status
-
+            return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
+        }
+        try {
+            $retried = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                Mock Wait-XdrTimelineDelay {}
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'retry.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
+                $r = & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+                Should -Invoke Wait-XdrTimelineDelay -Times 1 -Exactly
+                return $r
+            }
             $retried.Success | Should -BeTrue -Because $retried.Error
             $retried.RetryCount | Should -Be 1
-            Should -Invoke Start-Sleep -Times 1 -Exactly
 
-            Mock Invoke-RestMethod {
-                $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::Unauthorized)
-                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('unauthorized', $response)
+            $server.State.Mode = 'auth'
+            $denied = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'authentication.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $chunk.FileName = 'authentication.ndjson'
-            $denied = & $worker $chunk $shared $status
-
             $denied.Success | Should -BeFalse
             $denied.FailureClass | Should -Be 'Authentication'
             $denied.RetryCount | Should -Be 0
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'honors Retry-After when retrying a throttled request' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:ThrottleCall = 0
-            Mock Start-Sleep {}
-            Mock Invoke-RestMethod {
-                $script:ThrottleCall++
-                if ($script:ThrottleCall -eq 1) {
-                    $response = [System.Net.Http.HttpResponseMessage]::new(
-                        [System.Net.HttpStatusCode]::TooManyRequests
-                    )
-                    $response.Headers.RetryAfter = [System.Net.Http.Headers.RetryConditionHeaderValue]::new(
-                        [timespan]::FromSeconds(7)
-                    )
-                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('throttled', $response)
-                }
-                [PSCustomObject]@{ count = 0; data = @(); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $st.Calls++
+            if ($st.Calls -eq 1) {
+                return @{ StatusCode = 429; Body = '{"error":"throttled"}'; Headers = @{ 'Retry-After' = '7' } }
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'throttle.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+            return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                Mock Wait-XdrTimelineDelay {}
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'throttle.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
+                $r = & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+                Should -Invoke Wait-XdrTimelineDelay -Times 1 -Exactly -ParameterFilter { $Seconds -eq 7 }
+                return $r
+            }
             $result.Success | Should -BeTrue -Because $result.Error
             $result.RetryCount | Should -Be 1
-            Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 7 }
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'retries a server failure but does not retry a permanent HTTP failure' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:ServerCall = 0
-            Mock Get-Random { 0 }
-            Mock Start-Sleep {}
-            Mock Invoke-RestMethod {
-                $script:ServerCall++
-                if ($script:ServerCall -eq 1) {
-                    $response = [System.Net.Http.HttpResponseMessage]::new(
-                        [System.Net.HttpStatusCode]::ServiceUnavailable
-                    )
-                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('unavailable', $response)
-                }
-                [PSCustomObject]@{ count = 0; data = @(); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -State @{ Mode = '503'; Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $st.Calls++
+            if ($st.Mode -eq '503') {
+                if ($st.Calls -eq 1) { return @{ StatusCode = 503; Body = '{"error":"unavailable"}' } }
+                return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{}}' }
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'server.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $retried = & $worker $chunk $shared $status
-
+            return @{ StatusCode = 400; Body = '{"error":"bad request"}' }
+        }
+        try {
+            $retried = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                Mock Get-Random { 0 }
+                Mock Wait-XdrTimelineDelay {}
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'server.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
+                $r = & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+                Should -Invoke Wait-XdrTimelineDelay -Times 1 -Exactly -ParameterFilter { $Seconds -eq 1 }
+                return $r
+            }
             $retried.Success | Should -BeTrue -Because $retried.Error
             $retried.RetryCount | Should -Be 1
-            Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 1 }
 
-            Mock Invoke-RestMethod {
-                $response = [System.Net.Http.HttpResponseMessage]::new(
-                    [System.Net.HttpStatusCode]::BadRequest
-                )
-                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('bad request', $response)
+            $server.State.Mode = '400'
+            $permanent = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'permanent.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 2; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $chunk.FileName = 'permanent.ndjson'
-            $permanent = & $worker $chunk $shared $status
-
             $permanent.Success | Should -BeFalse
             $permanent.FailureClass | Should -Be 'PermanentHttp'
             $permanent.RetryCount | Should -Be 0
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'discards an interval when service errors follow an earlier valid page' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:PartialPageCall = 0
-            Mock Invoke-RestMethod {
-                $script:PartialPageCall++
-                if ($script:PartialPageCall -eq 1) {
-                    return [PSCustomObject]@{
-                        count = 2
-                        data = @(
-                            [PSCustomObject]@{ EventId = 'newer'; Timestamp = '2026-01-01T00:50:00Z' },
-                            [PSCustomObject]@{ EventId = 'boundary'; Timestamp = '2026-01-01T00:40:00Z' }
-                        )
-                        errors = [PSCustomObject]@{}
-                    }
+        $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $st.Calls++
+            if ($st.Calls -eq 1) {
+                return @{
+                    StatusCode = 200
+                    Body       = '{"count":2,"data":[{"EventId":"newer","Timestamp":"2026-01-01T00:50:00Z"},{"EventId":"boundary","Timestamp":"2026-01-01T00:40:00Z"}],"errors":{}}'
                 }
-                [PSCustomObject]@{ count = 0; data = @(); errors = [PSCustomObject]@{ backend = 'partial' } }
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'late-errors.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+            return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{"backend":"partial"}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'late-errors.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
             $result.PageCount | Should -Be 1
-            Test-Path -LiteralPath (Join-Path $TestRoot 'late-errors.ndjson') | Should -BeFalse
-            Test-Path -LiteralPath (Join-Path $TestRoot 'late-errors.ndjson.partial') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $TestDrive 'late-errors.ndjson') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $TestDrive 'late-errors.ndjson.partial') | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'rejects an out-of-range timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{
-                    count = 1
-                    data = @([PSCustomObject]@{ EventId = 'outside'; Timestamp = '2026-01-02T00:00:00Z' })
-                    errors = [PSCustomObject]@{}
-                }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"outside","Timestamp":"2026-01-02T00:00:00Z"}],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'outside.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'outside.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'Protocol'
             $result.Error | Should -BeLike '*outside*interval*'
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'rejects an ordering reversal on a continuation page' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:OrderingPageCall = 0
-            Mock Invoke-RestMethod {
-                $script:OrderingPageCall++
-                $events = if ($script:OrderingPageCall -eq 1) {
-                    @(
-                        [PSCustomObject]@{ EventId = 'newer'; Timestamp = '2026-01-01T00:50:00Z' },
-                        [PSCustomObject]@{ EventId = 'boundary'; Timestamp = '2026-01-01T00:40:00Z' }
-                    )
+        $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $st.Calls++
+            if ($st.Calls -eq 1) {
+                return @{
+                    StatusCode = 200
+                    Body       = '{"count":2,"data":[{"EventId":"newer","Timestamp":"2026-01-01T00:50:00Z"},{"EventId":"boundary","Timestamp":"2026-01-01T00:40:00Z"}],"errors":{}}'
                 }
-                else {
-                    @(
-                        [PSCustomObject]@{ EventId = 'older'; Timestamp = '2026-01-01T00:30:00.100Z' },
-                        [PSCustomObject]@{ EventId = 'reversed'; Timestamp = '2026-01-01T00:30:00.900Z' }
-                    )
-                }
-                [PSCustomObject]@{ count = 2; data = $events; errors = [PSCustomObject]@{} }
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'page-order.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
+            return @{
+                StatusCode = 200
+                Body       = '{"count":2,"data":[{"EventId":"older","Timestamp":"2026-01-01T00:30:00.100Z"},{"EventId":"reversed","Timestamp":"2026-01-01T00:30:00.900Z"}],"errors":{}}'
+            }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'page-order.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'Protocol'
             $result.Error | Should -BeLike '*descending timestamp order*'
-            $script:OrderingPageCall | Should -Be 2
+            $server.State.Calls | Should -Be 2
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
     It 'fails closed on a missing timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                [PSCustomObject]@{ count = 1; data = @([PSCustomObject]@{ EventId = 'missing' }); errors = [PSCustomObject]@{} }
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"missing"}],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'missing.ndjson' }
+                $shared = @{ PartsPath = $TestRoot; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
-            $worker = New-XdrIdentityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-02Z'; FileName = 'missing.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; UserIdentifiers = @{ upn = 'u' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 30 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
             $result.Success | Should -BeFalse
             $result.MissingTimestampCount | Should -Be 1
-            Test-Path -LiteralPath (Join-Path $TestRoot 'missing.ndjson') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $TestDrive 'missing.ndjson') | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 
@@ -630,6 +631,8 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$sharedParameters
+                [void]$statusMap
                 [PSCustomObject]@{
                     Success = $false; ChunkIndex = [int]$chunk.Index; EventCount = 0L; PageCount = 0
                     RetryCount = 0; RewindCount = 0; FileBytes = 0L; FileSha256 = $null
@@ -686,6 +689,7 @@
             if ($script:ResumePhase -eq 1) {
                 return {
                     param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
                     if ([int]$chunk.Index -eq 1) {
                         return [PSCustomObject]@{
                             Success = $false; ChunkIndex = 1; EventCount = 0L; PageCount = 0; RetryCount = 0
@@ -704,6 +708,7 @@
             }
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"chunk`":$([int]$chunk.Index)}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -736,6 +741,7 @@
             if ($script:AuthenticationPhase -eq 1) {
                 return {
                     param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
                     if ([int]$chunk.Index -eq 0) {
                         return [PSCustomObject]@{
                             Success = $false; ChunkIndex = 0; EventCount = 0L; PageCount = 0; RetryCount = 0
@@ -756,6 +762,7 @@
             }
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"chunk`":$([int]$chunk.Index)}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -789,6 +796,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"recovered`":true}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -818,6 +826,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"valid`":true}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -839,6 +848,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -855,5 +865,69 @@
 
         Test-Path -LiteralPath $outputPath | Should -BeFalse
         Test-Path -LiteralPath "$outputPath.parts" | Should -BeTrue
+    }
+
+    It 'cancels sibling in-flight workers promptly when any chunk hits HTTP 401' {
+        $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
+            param($req, $st)
+            [void]$req
+            $call = ++$st.Calls
+            if ($call -eq 1) {
+                return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
+            }
+            return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{}}'; DelayMilliseconds = 15000 }
+        }
+        try {
+            $baseUrl = $server.BaseUrl
+            Mock New-XdrTimelineHttpClient {
+                New-XdrTestLoopbackHttpClient -TargetBaseUrl $baseUrl -CookieData $CookieData
+            } -ModuleName XDRInternals
+
+            $outputPath = Join-Path $TestDrive 'cancel-on-401.ndjson'
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:FromDate.AddDays(2) -Path $outputPath } |
+                Should -Throw -ExpectedMessage '*authentication failed*'
+            $sw.Stop()
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 8
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
+    It 'distinguishes differently cased timestamp properties when hashing timeline events' {
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":2,"data":[{"EventId":"x","Timestamp":"2026-01-01T00:00:01Z","timestamp":"first"},{"EventId":"x","Timestamp":"2026-01-01T00:00:01Z","timestamp":"second"}],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ Root = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [pscustomobject]@{ Index = 0; FromDate = [datetime]'2026-01-01T00:00:00Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'case.ndjson' }
+                $shared = @{ PartsPath = $Root; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'fixture' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 10 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
+            $result.Success | Should -BeTrue -Because $result.Error
+            $result.EventCount | Should -Be 2
+            $result.DuplicateRepresentationCount | Should -Be 0
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
+    It 'rejects a verified chunk whose bytes changed after collection' {
+        InModuleScope XDRInternals -Parameters @{ Root = $TestDrive } {
+            $partFile = Join-Path $Root 'tampered.ndjson'
+            $content = '{"EventId":"a","Timestamp":"2026-01-01T00:00:01Z"}' + "`n"
+            [System.IO.File]::WriteAllText($partFile, $content, [System.Text.UTF8Encoding]::new($false))
+            $goodHash = (Get-FileHash -LiteralPath $partFile -Algorithm SHA256).Hash.ToLowerInvariant()
+
+            $verified = Read-XdrTimelineVerifiedChunk -FilePath $partFile -ExpectedSha256 $goodHash -ExpectedEventCount 1
+            $verified.EventCount | Should -Be 1
+            $verified.Events[0].EventId | Should -Be 'a'
+
+            # Corrupt byte without changing length.
+            $tampered = '{"EventId":"b","Timestamp":"2026-01-01T00:00:01Z"}' + "`n"
+            [System.IO.File]::WriteAllText($partFile, $tampered, [System.Text.UTF8Encoding]::new($false))
+            { Read-XdrTimelineVerifiedChunk -FilePath $partFile -ExpectedSha256 $goodHash -ExpectedEventCount 1 } |
+                Should -Throw -ExpectedMessage '*SHA-256 integrity verification*'
+        }
     }
 }

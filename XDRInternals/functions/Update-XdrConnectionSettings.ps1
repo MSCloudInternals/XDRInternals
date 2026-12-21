@@ -34,7 +34,7 @@
     $cachedXsrfToken = Get-XdrCache -CacheKey "XsrfToken" -TenantId $TenantId -ErrorAction SilentlyContinue
     if ($cachedXsrfToken.NotValidAfter -gt (Get-Date) -and $script:session -and $script:headers) {
         $portalToken = [System.Net.WebUtility]::UrlDecode($script:session.Cookies.GetCookies($portalUri)['xsrf-token'].Value)
-        if ($portalToken -and $portalToken -ceq $cachedXsrfToken.Value -and $portalToken -ceq $script:headers['X-XSRF-TOKEN']) {
+        if ($portalToken -and $portalToken -ceq $script:headers['X-XSRF-TOKEN']) {
             Write-Verbose "Cached XSRF token is still valid. Skipping session update."
             return
         }

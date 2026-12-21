@@ -46,7 +46,7 @@
     .PARAMETER ListEventTypes
         Lists available event types for filtering for the specified user and time range.
         Returns pipeline objects with EventType, Scope, and User properties.
-        If no user identifier is supplied, returns global event types for the selected time range.
+        The Defender FilterOptions endpoint is user-scoped. Omitting a user selector may return an empty result.
 
     .PARAMETER PageSize
         The initial number of events to request per page. Defaults to 1000. A full page in one
@@ -119,10 +119,10 @@
     .EXAMPLE
         Get-XdrIdentityUserTimeline -LastNDays 7 -ListEventTypes
 
-        Lists global event types for the selected time range.
+        Requests event types without a user selector. The endpoint may return an empty result.
 
     .EXAMPLE
-        Get-XdrIdentityUserTimeline -LastNDays 7 -ListEventTypes | Select-Object -ExpandProperty EventType
+        Get-XdrIdentityUserTimeline -Upn "user@domain.com" -LastNDays 7 -ListEventTypes | Select-Object -ExpandProperty EventType
 
         Returns only event type names for automation or downstream filtering.
 
@@ -368,7 +368,7 @@
                     }
                 }
                 hasMultipleFilters = $false
-                userIdentifiers    = if ($isGlobalListEventTypes) { @{} } else { $userIdentifiers }
+                userIdentifiers    = if ($null -ne $userIdentifiers -and $userIdentifiers.Count -gt 0) { $userIdentifiers } else { @{} }
             }
 
             try {
@@ -417,8 +417,8 @@
                 }
                 return
             } catch {
-                Write-Warning "Failed to retrieve filter options: $($_.Exception.Message)"
-                Write-Verbose "Full error: $($_.Exception.ToString())"
+                Write-Error -Message 'Failed to retrieve identity timeline filter options.' `
+                    -ErrorId 'XdrIdentityTimelineFilterOptionsFailed' -Category ConnectionError
                 return
             }
         }

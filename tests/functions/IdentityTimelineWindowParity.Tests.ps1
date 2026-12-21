@@ -10,7 +10,9 @@ Describe 'Identity timeline event type listing' {
             [pscustomobject]@{ displayName = 'fixture'; ids = [pscustomobject]@{ upn = 'fixture@example.invalid' } }
         } -ModuleName XDRInternals
         Mock Invoke-XdrPortalRequest {
-            @{ data = @(@{ Type = 'Logon' }) }
+            $request = $Body | ConvertFrom-Json -AsHashtable
+            if ($request.userIdentifiers.Count -eq 0) { return @{ data = @() } }
+            @{ data = @(@{ Type = 'UserActivity' }, @{ Type = 'Alerts' }) }
         } -ModuleName XDRInternals
     }
 
@@ -31,10 +33,14 @@ Describe 'Identity timeline event type listing' {
         }
         if ($Scope -eq 'User') { $parameters.Upn = 'fixture@example.invalid' }
 
-        $result = Get-XdrIdentityUserTimeline @parameters -ListEventTypes
+        $result = @(Get-XdrIdentityUserTimeline @parameters -ListEventTypes)
 
-        $result.EventType | Should -BeExactly 'Logon'
-        $result.Scope | Should -BeExactly $Scope
+        if ($Scope -eq 'User') {
+            $result.EventType | Should -Be @('Alerts', 'UserActivity')
+            @($result | Where-Object Scope -ne 'User') | Should -HaveCount 0
+        } else {
+            $result | Should -HaveCount 0
+        }
         $expectedIdentifierCount = if ($Scope -eq 'User') { 1 } else { 0 }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $filterRequest = $Body | ConvertFrom-Json -AsHashtable
@@ -42,6 +48,19 @@ Describe 'Identity timeline event type listing' {
                 $filterRequest.userIdentifiers -is [System.Collections.IDictionary] -and
                 $filterRequest.userIdentifiers.Count -eq $expectedIdentifierCount
         }
+    }
+
+    It 'reports a sanitized error when the filter options API rejects the request' {
+        Mock Invoke-XdrPortalRequest { throw 'HTTP 400 with sensitive fixture details' } -ModuleName XDRInternals
+
+        $errors = @()
+        $result = @(Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction SilentlyContinue -ErrorVariable errors)
+        $result | Should -HaveCount 0
+        $reported = @($errors | Where-Object FullyQualifiedErrorId -Like 'XdrIdentityTimelineFilterOptionsFailed,*')
+        $reported | Should -HaveCount 1
+        $reported[0].Exception.Message | Should -BeExactly 'Failed to retrieve identity timeline filter options.'
+        { Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage 'Failed to retrieve identity timeline filter options.'
     }
 }
 
@@ -153,25 +172,32 @@ Describe 'Identity timeline single and disjoint window consistency' {
         Close-XdrTimelineLoopbackServer $script:server
     }
 
-    It 'sends <Case> event types as a JSON array' -ForEach @(
-        @{ Case = 'one'; Filter = @('Logon') }
-        @{ Case = 'multiple'; Filter = @('Logon', 'Logoff') }
+    It 'uses the native Type filter contract with <Case> event types' -ForEach @(
+        @{ Case = 'no'; Filter = @() }
+        @{ Case = 'one'; Filter = @('Alerts') }
+        @{ Case = 'multiple'; Filter = @('Alerts', 'UserActivity') }
     ) {
         @{ Events = @() } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:fixtureFile
         $parameters = @{
             Upn        = 'fixture@example.invalid'
             FromDate   = $script:epoch
             ToDate     = $script:epoch.AddMinutes(1)
-            EventType  = $Filter
             TempPath   = $TestDrive
             MaxRetries = 1
         }
+        if ($Filter.Count -gt 0) { $parameters.EventType = $Filter }
         Get-XdrIdentityUserTimeline @parameters -ErrorAction Stop 6>$null
 
         $script:server.Requests.Count | Should -Be 1
-        $request = $script:server.Requests.ToArray()[0].Body | ConvertFrom-Json
-        $request.filters.Type.values | Should -Be $Filter
-        ($request.filters.Type.values -is [array]) | Should -BeTrue
+        $request = $script:server.Requests.ToArray()[0].Body | ConvertFrom-Json -AsHashtable
+        if ($Filter.Count -eq 0) {
+            $request.filters.Contains('Type') | Should -BeFalse
+        } else {
+            @($request.filters.Type.Keys) | Should -BeExactly 'Eq'
+            ($request.filters.Type.Eq -is [array]) | Should -BeTrue
+            $request.filters.Type.Eq | Should -Be $Filter
+            $request.filters.Type.Contains('values') | Should -BeFalse
+        }
     }
 
     It 'resolves relative export and temporary paths from the PowerShell location' {

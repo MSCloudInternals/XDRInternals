@@ -76,6 +76,7 @@
         "Disconnect-XdrEndpointDeviceLiveResponse",
         "Export-XdrAzureDataExplorer",
         "Export-XdrCloudAppsActivityTimeline",
+        "Export-XdrEndpointDeviceTimeline",
         "Export-XdrIdentityUserTimeline",
         "Export-XdrKustainer",
         "Export-XdrToSentinel",

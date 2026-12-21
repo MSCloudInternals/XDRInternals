@@ -193,3 +193,24 @@ Regular queries raise an error before returning rows when Kusto reports a partia
 ### Local deployment boundaries
 
 A local HTTPS proxy can protect the transport. The proxy needs its own access controls. Ingestion from a server-mounted file is a separate Kusto operation and requires a mount configured by the operator. [Install and configure the Kusto emulator](https://learn.microsoft.com/en-us/azure/data-explorer/kusto-emulator-install)
+
+
+## Endpoint device timeline NDJSON export
+
+`Export-XdrEndpointDeviceTimeline` exports large Defender for Endpoint device timelines (up to 180 days) to newline-delimited JSON (`.ndjson`) with bounded memory, resumable chunk manifests, and atomic publication:
+
+```powershell
+$from = [datetime]::Parse('2026-12-01T00:00:00Z')
+$to   = [datetime]::Parse('2026-12-08T00:00:00Z')
+
+Export-XdrEndpointDeviceTimeline `
+    -DeviceId $deviceId `
+    -FromDate $from `
+    -ToDate $to `
+    -Path '.\device-timeline-7d.ndjson'
+```
+
+- **Resumable & atomic:** Completed time windows are written as SHA-256 verified `.ndjson` parts under `<Path>.parts` and tracked in `<Path>.manifest.json`. Re-running with the same explicit UTC bounds resumes completed windows; unowned `.parts` directories and `.partial` sidecars are preserved and rejected (a standalone `<Path>.manifest.json` with no `.parts` or `.partial` sidecars is replaced when `-Force` is specified). `-Force` keeps any existing destination intact until the validated replacement is published and re-verifies destination authorization right before the final move.
+- **Exact-tick tied-timestamp recovery:** Whenever the Defender `Prev` cursor steps strictly past a page's oldest timestamp (`T_tail - 1 tick`), the worker performs a `[T_tail, T_tail]` 100-nanosecond point-query to reconcile the full multiset at `T_tail` and recover cut-off events with bounded `O(tied events + pages)` memory per worker, failing closed if more than 1,000 events occur at a single 100-nanosecond tick or if the probe cannot reconcile emitted events.
+- **Server-side filters & tuning:** Supports `-MachineDnsName` (exact match), `-LastNDays`, `-IncludeSentinelEvents`, `-SkipIdentityEvents`, `-SkipMdiOnlyEvents`, `-MarkedEventsOnly`, `-EventsGroups`, `-DataTypes`, `-SourceProviders`, `-DoNotUseCache`, `-ForceUseCache`, `-PageSize`, `-ChunkHours`, and `-ThrottleLimit`.
+- **PowerShell version:** Requires PowerShell 7.1 or later at runtime; `Import-Module` remains compatible with Windows PowerShell 5.1.

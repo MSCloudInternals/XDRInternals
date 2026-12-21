@@ -245,20 +245,25 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 }
             }
 
-            # Also verify live Defender strict-subset OneCyber omission (probe returns 1 of 2 already-emitted OneCyber rows, 0 new)
+            # Also verify live Defender strict-subset OneCyber omission combined with full-graph MDE merge reassignment
+            # (page: MDE [1,2],[1] + OneCyber A,B; probe: MDE [1,2],[2] + OneCyber A)
             $subsetServer = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 $q = $req.Url.Query
                 if ($q -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z&toDate=2026-12-20T12%3A30%3A00\.1234567Z') {
                     return @{ StatusCode = 200; Body = (@{ Items = @(
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(1, 2) }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(2) }
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 9001; MergedItemsReportIds = @(9001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-1' }
                     ); Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                 }
                 if ($q -match 'ReportIdForScrolling=') {
                     return @{ StatusCode = 200; Body = (@{ Items = @(); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
                 }
-                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=4&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
                 return @{ StatusCode = 200; Body = (@{ Items = @(
+                    @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(1, 2) }
+                    @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(1) }
                     @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 8001; MergedItemsReportIds = @(8001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-1' }
                     @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 8002; MergedItemsReportIds = @(8002); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-2' }
                 ); Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
@@ -273,8 +278,8 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $subOut = Join-Path $script:testDir 'onecyber-subset.ndjson'
                 $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
                 $to = [datetime]::Parse('2026-12-20T13:00:00.000Z').ToUniversalTime()
-                $subSummary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 2 -ChunkHours 4 -ThrottleLimit 1 -Path $subOut
-                $subSummary.TotalEvents | Should -Be 2
+                $subSummary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 4 -ChunkHours 4 -ThrottleLimit 1 -Path $subOut
+                $subSummary.TotalEvents | Should -Be 4
                 $subSummary.RecoveredBoundaryEvents | Should -Be 0
             } finally {
                 Close-TimelineLoopbackServer -Server $subsetServer
@@ -490,6 +495,30 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     Pattern = '*unexpected HTTP status 206*'
                     Handler = {
                         return @{ StatusCode = 206; Headers = @{ 'Content-Range' = 'bytes 0-10/20' }; Body = '{"Items":[],"Prev":null}' }
+                    }
+                }
+                @{
+                    Name    = 'combined page + recovered OneCyber-subset probe exceeding 1000 events triggers BoundaryOverflow'
+                    Pattern = '*exceeded 1000 events at exact timestamp*completeness cannot be verified*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            $probeItems = [System.Collections.Generic.List[object]]::new(1000)
+                            for ($i = 0; $i -lt 998; $i++) {
+                                $probeItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = $i })
+                            }
+                            $probeItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 9001; MergedItemsReportIds = @(9001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-1' })
+                            $probeItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = 99999 })
+                            return @{ StatusCode = 200; Body = (@{ Items = $probeItems.ToArray(); Prev = $null } | ConvertTo-Json -Depth 6 -Compress) }
+                        }
+                        $pageItems = [System.Collections.Generic.List[object]]::new(1000)
+                        for ($i = 0; $i -lt 998; $i++) {
+                            $pageItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = $i })
+                        }
+                        $pageItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 8001; MergedItemsReportIds = @(8001); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-1' })
+                        $pageItems.Add(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 8002; MergedItemsReportIds = @(8002); IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Cyber-2' })
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = $pageItems.ToArray(); Prev = $prev } | ConvertTo-Json -Depth 6 -Compress) }
                     }
                 }
                 @{

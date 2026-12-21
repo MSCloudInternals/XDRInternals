@@ -1281,11 +1281,8 @@ function Invoke-XdrEndpointTimelineChunk {
                         }
 
                         if (-not $residualResolved) {
-                            # Full-graph per-ReportId fallback permits reassigning exact-matched pairs when required.
-                            if ($probeExactElements.Count -lt $trackedTailElements.Count) {
-                                throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex exact-tick boundary probe at $($trackedTailTimestampUtc.ToString('o')) could not reconcile $($unmatchedSeen.Count) previously emitted event(s).")
-                            }
-
+                            # Full-graph per-ReportId fallback permits reassigning exact-matched pairs when required
+                            # while still respecting strict-subset OneCyber omissions.
                             $seenNoId = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
                             $seenOneCyber = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
                             $seenById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
@@ -1385,6 +1382,10 @@ function Invoke-XdrEndpointTimelineChunk {
                         foreach ($probeEl in $unmatchedProbe) {
                             $missingToEmit.Add($probeEl)
                         }
+                    }
+
+                    if (($trackedTailElements.Count + $missingToEmit.Count) -gt $maxExactTickEvents) {
+                        throw [System.InvalidOperationException]::new("BoundaryOverflow|0|Chunk $chunkIndex exceeded $maxExactTickEvents events at exact timestamp $($trackedTailTimestampUtc.ToString('o')); completeness cannot be verified.")
                     }
 
                     foreach ($emitEl in $missingToEmit) {

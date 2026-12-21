@@ -209,8 +209,13 @@
             $exactMatches = [System.Collections.Generic.List[object]]::new()
             $pageIdx = 1
             $lookupPageSize = 100
+            $lookupCompleted = $false
             while ($pageIdx -le 50) {
-                $pageDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageSize $lookupPageSize -PageIndex $pageIdx)
+                $lookupErrors = @()
+                $pageDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageSize $lookupPageSize -PageIndex $pageIdx -ErrorAction Stop -ErrorVariable lookupErrors)
+                if ($lookupErrors.Count -gt 0) {
+                    throw $lookupErrors[0]
+                }
                 foreach ($dev in $pageDevices) {
                     $dnsVal = if ($null -ne $dev.PSObject.Properties['ComputerDnsName'] -and $dev.ComputerDnsName) { [string]$dev.ComputerDnsName } elseif ($null -ne $dev.PSObject.Properties['MachineName'] -and $dev.MachineName) { [string]$dev.MachineName } else { '' }
                     if ($dnsVal.Equals($MachineDnsName, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -218,11 +223,15 @@
                     }
                 }
                 if ($pageDevices.Count -lt $lookupPageSize) {
+                    $lookupCompleted = $true
                     break
                 }
                 $pageIdx++
             }
 
+            if (-not $lookupCompleted) {
+                throw "Device lookup by DNS name '$MachineDnsName' reached the pagination safety limit without completing. Specify -DeviceId explicitly."
+            }
             if ($exactMatches.Count -eq 0) {
                 throw "Could not find a device with exact DNS name '$MachineDnsName'."
             }
@@ -338,7 +347,7 @@
 
         $requestTimeoutSeconds = 120
         $maxRetries = 5
-        $maxChunkRestarts = 2
+        $maxChunkRestarts = 3
         $maxPagesPerChunk = 10000
         $manifest = $null
         $resumedChunkCount = 0
@@ -411,11 +420,13 @@
             foreach ($expectedChunk in $planToValidate) {
                 $mChunk = $manifest.Chunks[$expectedChunk.Index]
                 try {
+                    $indexIsInteger = ($mChunk.Index -is [int] -or $mChunk.Index -is [long])
+                    $durationIsInteger = ($mChunk.DurationTicks -is [int] -or $mChunk.DurationTicks -is [long])
                     $matchesPlan = $mChunk -is [System.Collections.IDictionary] -and
-                        [int]$mChunk.Index -eq $expectedChunk.Index -and
+                        $indexIsInteger -and $mChunk.Index -eq $expectedChunk.Index -and
                         ([datetime]$mChunk.FromDateUtc).ToUniversalTime().Ticks -eq $expectedChunk.FromDate.Ticks -and
                         ([datetime]$mChunk.ToDateUtc).ToUniversalTime().Ticks -eq $expectedChunk.ToDate.Ticks -and
-                        [long]$mChunk.DurationTicks -eq $expectedChunk.DurationTicks -and
+                        $durationIsInteger -and $mChunk.DurationTicks -eq $expectedChunk.DurationTicks -and
                         $mChunk.FileName -is [string] -and
                         [string]::Equals($mChunk.FileName, $expectedChunk.FileName, [System.StringComparison]::Ordinal)
                 } catch {
@@ -736,10 +747,12 @@
         # Register EndpointTimeline helpers via InitialSessionState (zero Function-drive stringification).
         $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
         $workerHelpers = @(
-            'Get-XdrEndpointTimelineEventTimestampUtc',
-            'ConvertTo-XdrEndpointTimelineCanonicalObject',
+            'Get-XdrEndpointTimelineJsonTimestampUtc',
+            'Write-XdrCanonicalJsonElement',
             'Get-XdrEndpointTimelineCanonicalJson',
-            'Test-XdrEndpointTimelineMergeOverlap',
+            'Get-XdrJsonStringProperty',
+            'Test-XdrEndpointTimelineCompatibleReconciliation',
+            'Find-XdrEndpointTimelineBipartiteMatch',
             'New-XdrEndpointTimelineRequestUri',
             'Resolve-XdrEndpointTimelinePrevUri',
             'Invoke-XdrEndpointTimelinePageFetch',
@@ -860,6 +873,9 @@
                             Attempt       = $nextAttempt
                         })
                         Write-Information "Restarting endpoint timeline window $($plannedForChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
+                        if ([string]$result.FailureClass -eq 'PartialResponse') {
+                            Start-Sleep -Seconds (2 * $nextAttempt)
+                        }
                     } else {
                         $manifestChunk.Status = 'Failed'
                         $manifestChunk.EventCount = [long]$result.EventCount

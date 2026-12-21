@@ -12,7 +12,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
 
     Context 'Exact-tick boundary recovery, protocol hardening, and filesystem safety (real loopback HTTP)' {
         BeforeAll {
-            function Start-TimelineLoopbackServer {
+            function Open-TimelineLoopbackServer {
                 param(
                     [Parameter(Mandatory)]
                     [scriptblock]$Handler
@@ -57,6 +57,15 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                                 }
                             }
                             $bytes = [System.Text.Encoding]::UTF8.GetBytes($bodyText)
+                            if ($result.Gzip) {
+                                $ms = [System.IO.MemoryStream]::new()
+                                $gz = [System.IO.Compression.GZipStream]::new($ms, [System.IO.Compression.CompressionLevel]::Fastest, $true)
+                                $gz.Write($bytes, 0, $bytes.Length)
+                                $gz.Dispose()
+                                $bytes = $ms.ToArray()
+                                $ms.Dispose()
+                                $ctx.Response.Headers['Content-Encoding'] = 'gzip'
+                            }
                             $ctx.Response.ContentLength64 = $bytes.Length
                             $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
                         } catch {
@@ -80,7 +89,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 }
             }
 
-            function Stop-TimelineLoopbackServer {
+            function Close-TimelineLoopbackServer {
                 param($Server)
                 if (-not $Server) { return }
                 try { $Server.HttpListener.Stop() } catch { $null = $_ }
@@ -115,7 +124,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
         }
 
         It 'recovers tied-timestamp cut-off events, identical duplicates, missing ReportIds, and differing payloads at the same ReportId' {
-            $server = Start-TimelineLoopbackServer -Handler {
+            $server = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 $q = $req.Url.Query
                 if ($q -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z&toDate=2026-12-20T12%3A30%3A00\.1234567Z') {
@@ -173,11 +182,61 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 @($rows | Where-Object { $_.Payload -eq 'NoReportId-2' }).Count | Should -Be 1
                 @($rows | Where-Object { $_.ReportId -eq 99 }).Count | Should -Be 1
             } finally {
-                Stop-TimelineLoopbackServer -Server $server
+                Close-TimelineLoopbackServer -Server $server
             }
         }
 
-        It 'fails closed on inconsistent exact-tick probe multisets, malformed probe rows, disjoint merge IDs, and continuation replays' {
+        It 'reconciles order-independent merge sets, OneCyber dynamic summary fields, and gzip-compressed pages' {
+            # Verify both probe orders for M4 bipartite matching: seen [1],[2] vs probe [1,2],[1,3] (and reversed)
+            foreach ($reverseOrder in @($false, $true)) {
+                $server = Open-TimelineLoopbackServer -Handler {
+                    param($req)
+                    $q = $req.Url.Query
+                    $rev = $req.Headers['x-reverse-probe'] -eq 'true'
+                    if ($q -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z&toDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                        $p1 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1, 2) }
+                        $p2 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1, 3) }
+                        $p3 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'CyberAlert'; ReportId = 300; IsCyberData = $true; Description = 'Probe summary'; HiddenDetails = @{ Scope = '1-tick' } }
+                        $p4 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; ReportId = 400; Payload = 'RecoveredCutOff' }
+                        $items = if ($rev) { @($p2, $p1, $p3, $p4) } else { @($p1, $p2, $p3, $p4) }
+                        return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
+                    }
+                    if ($q -match 'ReportIdForScrolling=') {
+                        return @{ StatusCode = 200; Body = (@{ Items = @(); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                    $items = @(
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1) }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(2) }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'CyberAlert'; ReportId = 300; IsCyberData = $true; Description = '4-hour summary'; HiddenDetails = @{ Scope = '4-hour' } }
+                    )
+                    $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=3&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                    return @{ StatusCode = 200; Gzip = $true; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
+                }
+
+                try {
+                    & $script:module {
+                        param($u, $revFlag)
+                        $script:XdrBaseUrl = $u
+                        $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                        $script:headers = @{ 'x-tid' = 'tenant-1'; 'x-reverse-probe' = $revFlag }
+                    } $server.BaseUrl ($reverseOrder.ToString().ToLowerInvariant())
+
+                    $outPath = Join-Path $script:testDir "bipartite-$reverseOrder.ndjson"
+                    $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
+                    $to = [datetime]::Parse('2026-12-20T13:00:00.000Z').ToUniversalTime()
+
+                    $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 3 -ChunkHours 4 -ThrottleLimit 1 -Path $outPath
+                    $summary.TotalEvents | Should -Be 4
+                    $summary.RecoveredBoundaryEvents | Should -Be 1
+                    $rows = @(Get-Content -LiteralPath $outPath | ForEach-Object { $_ | ConvertFrom-Json })
+                    @($rows | Where-Object { $_.ReportId -eq 400 }).Count | Should -Be 1
+                } finally {
+                    Close-TimelineLoopbackServer -Server $server
+                }
+            }
+        }
+
+        It 'fails closed on inconsistent exact-tick probe multisets, malformed probe rows, disjoint merge IDs, out-of-order rows, and continuation replays' {
             $cases = @(
                 @{
                     Name    = 'equal-count inconsistent probe (A,A vs A,B)'
@@ -261,10 +320,40 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     }
                 }
                 @{
+                    Name    = 'out-of-order event cannot reset tail accumulator or bypass overflow detection'
+                    Pattern = '*received out-of-order events*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'ReportIdForScrolling=') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:20:00.0000000Z'; ActionType = 'X'; ReportId = 2 }
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.0000000Z'; ActionType = 'X'; ReportId = 3 }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.0000000Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.0000000Z'; ActionType = 'X'; ReportId = 1 }); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'non-OneCyber event with differing summary fields still fails closed'
+                    Pattern = '*could not reconcile*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 300; IsCyberData = $false; Description = 'Changed' }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(
+                            @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 300; IsCyberData = $false; Description = 'Original' }
+                        ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
                     Name    = 'non-array Items payload is rejected'
                     Pattern = '*invalid endpoint timeline page*'
                     Handler = {
-                        param($req)
                         return @{ StatusCode = 200; Body = '{"Items":{"ActionTimeIsoString":"2026-12-20T12:30:00.000Z"},"Prev":null}' }
                     }
                 }
@@ -275,7 +364,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             $idx = 0
             foreach ($case in $cases) {
                 $idx++
-                $server = Start-TimelineLoopbackServer -Handler $case.Handler
+                $server = Open-TimelineLoopbackServer -Handler $case.Handler
                 try {
                     & $script:module {
                         param($u)
@@ -288,7 +377,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 2 -ChunkHours 4 -ThrottleLimit 1 -Path $outPath } | Should -Throw $case.Pattern
                     Test-Path -LiteralPath $outPath | Should -BeFalse
                 } finally {
-                    Stop-TimelineLoopbackServer -Server $server
+                    Close-TimelineLoopbackServer -Server $server
                 }
             }
         }
@@ -329,10 +418,24 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -Force -Path $out2 } | Should -Throw '*does not match the deterministic chunk plan*'
             Test-Path -LiteralPath $outside | Should -BeTrue
 
+            # Fractional chunk Index in manifest must be rejected even with -Force when .parts exists
+            $out2b = Join-Path $script:testDir 'fractional.ndjson'
+            New-Item -Path "$out2b.parts" -ItemType Directory -Force | Out-Null
+            $planFileName = "chunk_0000_$($from.ToString('yyyyMMddTHHmmssfffffffZ'))_$($to.ToString('yyyyMMddTHHmmssfffffffZ')).ndjson"
+            $fracManifest = [ordered]@{
+                SchemaVersion = 2; State = 'InProgress'; DeviceId = $script:validDeviceId
+                FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o')
+                IncludeSentinelEvents = $false; FilterFingerprint = 'x'; ContextFingerprint = 'x'
+                ChunkHours = 4; PageSize = 1000
+                Chunks = @([ordered]@{ Index = 0.25; FromDateUtc = $from.ToString('o'); ToDateUtc = $to.ToString('o'); DurationTicks = ($to - $from).Ticks; FileName = $planFileName; Status = 'Pending'; FileBytes = 0; FileSha256 = $null })
+            }
+            Set-Content -LiteralPath "$out2b.manifest.json" -Value ($fracManifest | ConvertTo-Json -Depth 10)
+            { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -Force -Path $out2b } | Should -Throw '*does not match the deterministic chunk plan*'
+
             # B3: late-created destination while download is running must NOT be overwritten
             $out3 = Join-Path $script:testDir 'race.ndjson'
             $raceOutPath = $out3
-            $server = Start-TimelineLoopbackServer -Handler {
+            $server = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 # Create the destination file mid-download
                 if (-not [System.IO.File]::Exists($req.Headers['x-race-target'])) {
@@ -351,12 +454,12 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -ChunkHours 4 -ThrottleLimit 1 -Path $out3 } | Should -Throw '*does not match an authorized replacement*not overwritten*'
                 (Get-Content -LiteralPath $out3 -Raw) | Should -Be "precious-late-file`n"
             } finally {
-                Stop-TimelineLoopbackServer -Server $server
+                Close-TimelineLoopbackServer -Server $server
             }
         }
 
         It 'resumes completed chunks, preserves prior output on failed -Force replacement, and handles idempotent Complete recovery' {
-            $server = Start-TimelineLoopbackServer -Handler {
+            $server = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 if ($req.Url.Query -match 'fromDate=2026-12-20T08%3A00%3A00\.000Z') {
                     return @{ StatusCode = 403; Body = '{"error":"forbidden"}' }
@@ -381,11 +484,10 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -ChunkHours 4 -ThrottleLimit 1 -Force -Path $outPath } | Should -Throw '*authentication failed*'
                 (Get-Content -LiteralPath $outPath -Raw) | Should -Be "{`"Prior`":true}`n"
             } finally {
-                Stop-TimelineLoopbackServer -Server $server
+                Close-TimelineLoopbackServer -Server $server
             }
 
-            $server2 = Start-TimelineLoopbackServer -Handler {
-                param($req)
+            $server2 = Open-TimelineLoopbackServer -Handler {
                 $items = @(@{ ActionTimeIsoString = '2026-12-20T10:00:00.0000000Z'; ActionType = 'FileCreated'; ReportId = 2 })
                 return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
             }
@@ -417,13 +519,12 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $second.TotalEvents | Should -Be 2
                 $second.FileSha256 | Should -Be $summary.FileSha256
             } finally {
-                Stop-TimelineLoopbackServer -Server $server2
+                Close-TimelineLoopbackServer -Server $server2
             }
         }
 
         It 'forwards server-side filters and rejects mismatched resume filters' {
-            $server = Start-TimelineLoopbackServer -Handler {
-                param($req)
+            $server = Open-TimelineLoopbackServer -Handler {
                 return @{ StatusCode = 200; Body = (@{ Items = @(); Prev = $null } | ConvertTo-Json -Compress) }
             }
 
@@ -458,7 +559,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
 
                 { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -EventsGroups Files -Path $outPath } | Should -Throw '*does not match this request*'
             } finally {
-                Stop-TimelineLoopbackServer -Server $server
+                Close-TimelineLoopbackServer -Server $server
             }
         }
     }
@@ -470,13 +571,14 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
             $to = [datetime]::Parse('2026-12-20T16:00:00.000Z').ToUniversalTime()
             $opts = @{
-                GenerateIdentityEvents = $true
+                GenerateIdentityEvents = $false
                 IncludeIdentityEvents  = $true
                 SupportMdiOnlyEvents   = $true
-                DoNotUseCache          = $false
+                DoNotUseCache          = $true
                 ForceUseCache          = $false
                 IncludeSentinelEvents  = $true
                 MarkedEventsOnly       = $true
+                MachineDnsName         = 'host01.contoso.com'
                 EventsGroups           = @('Processes')
                 SourceProviders        = @('MDE')
             }
@@ -486,17 +588,21 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     'https://evil.example/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False'
                     '//evil.example/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False'
                     '/machines/ffffffffffffffffffffffffffffffffffffffff/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False'
                     '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=True'
                     '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z'
-                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&includeIdentityEvents=false&includeIdentityEvents=true&markedEventsOnly=true&eventsGroups=Processes&sourceProviders=MDE'
-                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&markedEventsOnly=false&eventsGroups=Processes&sourceProviders=MDE'
-                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&markedEventsOnly=true&eventsGroups=Processes&sourceProviders=MDI'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&includeIdentityEvents=false&includeIdentityEvents=true&generateIdentityEvents=false&doNotUseCache=true&markedEventsOnly=true&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDE'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&generateIdentityEvents=false&doNotUseCache=true&markedEventsOnly=false&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDE'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&doNotUseCache=true&markedEventsOnly=true&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDE'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&generateIdentityEvents=false&markedEventsOnly=true&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDE'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&generateIdentityEvents=false&doNotUseCache=true&markedEventsOnly=true&eventsGroups=Processes&sourceProviders=MDE'
+                    '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T13:00:00.000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&generateIdentityEvents=false&doNotUseCache=true&markedEventsOnly=true&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDI'
                 )
                 foreach ($bad in $badRefs) {
                     { Resolve-XdrEndpointTimelinePrevUri -BaseUrl $base -DeviceId $dev -PrevReference $bad -ServiceFromDateUtc $from -ServiceToDateUtc $to -CurrentRequestToUtc $to -ExpectedPageSize 1000 -ExpectedOptions $opts } | Should -Throw
                 }
 
-                $good = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T15:00:00.0000000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&markedEventsOnly=true&eventsGroups=Processes&sourceProviders=MDE&ReportIdForScrolling=abc&sentinelCursor=xyz'
+                $good = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T15:00:00.0000000Z&pageSize=1000&includeSentinelEvents=true&IsScrollingForward=False&generateIdentityEvents=false&doNotUseCache=true&markedEventsOnly=true&machineDnsName=host01.contoso.com&eventsGroups=Processes&sourceProviders=MDE&ReportIdForScrolling=abc&sentinelCursor=xyz'
                 $resolved = Resolve-XdrEndpointTimelinePrevUri -BaseUrl $base -DeviceId $dev -PrevReference $good -ServiceFromDateUtc $from -ServiceToDateUtc $to -CurrentRequestToUtc $to -ExpectedPageSize 1000 -ExpectedOptions $opts
                 $resolved.Uri | Should -Be "$base/apiproxy/mtp/mdeTimelineExperience$good"
                 $resolved.ToDateUtc | Should -Be ([datetime]::Parse('2026-12-20T15:00:00.0000000Z').ToUniversalTime())
@@ -536,7 +642,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             }
         }
 
-        It 'requires exact MachineDnsName match and rejects prefix-only or ambiguous matches' {
+        It 'requires exact MachineDnsName match and rejects prefix-only, ambiguous, truncated, or failing lookups' {
             Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
             Mock Get-XdrEndpointDevice {
                 @(
@@ -555,6 +661,16 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 )
             } -ModuleName XDRInternals
             { Export-XdrEndpointDeviceTimeline -MachineDnsName 'host01.contoso.com' -FromDate $from -ToDate $to -Path '/tmp/dns.ndjson' } | Should -Throw '*Multiple devices matched*'
+
+            Mock Get-XdrEndpointDevice {
+                Write-Error 'Inventory lookup failed'
+            } -ModuleName XDRInternals
+            { Export-XdrEndpointDeviceTimeline -MachineDnsName 'host01.contoso.com' -FromDate $from -ToDate $to -Path '/tmp/dns.ndjson' } | Should -Throw '*Inventory lookup failed*'
+
+            Mock Get-XdrEndpointDevice {
+                1..100 | ForEach-Object { [PSCustomObject]@{ ComputerDnsName = "host01-$_.contoso.com"; MachineId = '1111111111111111111111111111111111111111' } }
+            } -ModuleName XDRInternals
+            { Export-XdrEndpointDeviceTimeline -MachineDnsName 'host01.contoso.com' -FromDate $from -ToDate $to -Path '/tmp/dns.ndjson' } | Should -Throw '*pagination safety limit*'
         }
 
         It 'rejects non-FileSystem providers, invalid extensions, inverted dates, >180 day ranges, and conflicting cache flags' {

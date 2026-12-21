@@ -168,6 +168,111 @@ Describe 'Identity timeline single and disjoint window consistency' {
         ($request.filters.Type.values -is [array]) | Should -BeTrue
     }
 
+    It 'resolves relative export and temporary paths from the PowerShell location' {
+        $parent = Join-Path $TestDrive 'relative'
+        $child = Join-Path $parent 'sub'
+        $null = New-Item -ItemType Directory -Path $child -Force
+        $unrelated = Join-Path $parent 'out.json'
+        [IO.File]::WriteAllText($unrelated, 'unrelated')
+        @{ Events = @(@{ Timestamp = $script:epoch.AddSeconds(20); EventId = 'A' }) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:fixtureFile
+        Push-Location -LiteralPath $parent
+        try {
+            Push-Location ./sub
+            try {
+                $result = Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -ExportPath out.json -TempPath . -ErrorAction Stop 6>$null
+                $result.EventId | Should -BeExactly 'A'
+            } finally {
+                Pop-Location
+            }
+        } finally {
+            Pop-Location
+        }
+        [IO.File]::ReadAllText($unrelated) | Should -BeExactly 'unrelated'
+        ([IO.File]::ReadAllText((Join-Path $child 'out.json')) | ConvertFrom-Json).EventId | Should -BeExactly 'A'
+    }
+
+    It 'rejects <Case> paths before collection' -ForEach @(
+        @{ Case = 'non-filesystem export'; Export = 'Env:ignored'; Temp = $null }
+        @{ Case = 'non-filesystem temporary'; Export = $null; Temp = 'Env:' }
+        @{ Case = 'directory export'; Export = '.'; Temp = $null }
+        @{ Case = 'missing export parent'; Export = 'missing-parent/out.json'; Temp = $null }
+    ) {
+        $parameters = @{ Upn = 'fixture@example.invalid'; FromDate = $script:epoch; ToDate = $script:epoch.AddMinutes(1) }
+        if ($null -ne $Export) { $parameters.ExportPath = $Export }
+        if ($null -ne $Temp) { $parameters.TempPath = $Temp }
+        { Get-XdrIdentityUserTimeline @parameters -ErrorAction Stop } | Should -Throw '*filesystem directory*'
+        $script:server.Requests.Count | Should -Be 0
+    }
+
+    It 'interleaves and deduplicates Sentinel events and preserves explicit SourceTable values in both outputs' {
+        Mock Get-XdrIdentityUser {
+            [pscustomobject]@{
+                displayName = 'fixture'
+                ids = [pscustomobject]@{
+                    upn = 'fixture@example.invalid'
+                    armId = '/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/providers/Microsoft.SecurityInsights/entities/e'
+                }
+            }
+        } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest {
+            $time = '2026-01-01T00:00:40Z'
+            @{ value = @(
+                [pscustomobject][ordered]@{ Timestamp = $time; EventId = 'S' }
+                [pscustomobject][ordered]@{ EventId = 'S'; Timestamp = $time }
+            ) }
+        } -ModuleName XDRInternals -ParameterFilter { $Uri -like '*gettimeline*' }
+        @{ Events = @(
+            @{ Timestamp = $script:epoch.AddSeconds(50); EventId = 'A'; sourceTable = 'custom' }
+            @{ Timestamp = $script:epoch.AddSeconds(20); EventId = 'B'; SourceTable = $false }
+        ) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:fixtureFile
+        $exportPath = Join-Path $TestDrive 'combined.json'
+
+        $result = @(Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -IncludeSentinelEvents -ExportPath $exportPath -TempPath $TestDrive -ErrorAction Stop 6>$null)
+        $exported = [IO.File]::ReadAllText($exportPath) | ConvertFrom-Json
+        $result.EventId | Should -Be @('A', 'S', 'B')
+        $exported.EventId | Should -Be @('A', 'S', 'B')
+        foreach ($events in @($result, $exported)) {
+            $events[0].PSObject.Properties['SourceTable'].Name | Should -BeExactly 'sourceTable'
+            $events[0].SourceTable | Should -BeExactly 'custom'
+            $events[1].SourceTable | Should -BeExactly 'SentinelAnomaly'
+            $events[2].SourceTable | Should -BeOfType ([bool])
+            $events[2].SourceTable | Should -BeFalse
+        }
+    }
+
+    It 'keeps the destination intact when a verified chunk cannot be parsed as objects' {
+        $unparseable = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":1,"data":[{"Timestamp":"2026-01-01T00:00:20Z","a":1,"A":2}],"errors":null}' }
+        }
+        try {
+            $baseUrl = $unparseable.BaseUrl
+            Mock New-XdrTimelineHttpClient {
+                New-XdrTestLoopbackHttpClient -TargetBaseUrl $baseUrl -CookieData $CookieData
+            } -ModuleName XDRInternals
+            $exportPath = Join-Path $TestDrive 'parse-failure.json'
+            [IO.File]::WriteAllText($exportPath, 'original')
+            {
+                Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -ExportPath $exportPath -TempPath $TestDrive -ErrorAction Stop 6>$null
+            } | Should -Throw '*different casing*'
+            [IO.File]::ReadAllText($exportPath) | Should -BeExactly 'original'
+            @(Get-ChildItem -LiteralPath $TestDrive -Filter '*.partial') | Should -HaveCount 0
+        } finally {
+            Close-XdrTimelineLoopbackServer $unparseable
+        }
+    }
+
+    It 'removes the run directory if <Constructor> initialization throws' -ForEach @(
+        @{ Constructor = 'New-XdrTimelineRunspacePool' }
+        @{ Constructor = 'New-XdrTimelineHttpClient' }
+    ) {
+        Mock $Constructor { throw 'fixture initialization failed' } -ModuleName XDRInternals
+        {
+            Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -TempPath $TestDrive -ErrorAction Stop 6>$null
+        } | Should -Throw '*initialization failed*'
+        @(Get-ChildItem -LiteralPath $TestDrive -Directory -Recurse | Where-Object Name -Match '^[0-9a-f]{8}$') | Should -HaveCount 0
+    }
+
     It 'returns the known identity set even when service tie order changes between offset requests' {
         $events = @(foreach ($second in 1..16) {
             foreach ($row in 1..(1 + $second % 3)) {
@@ -275,7 +380,7 @@ Describe 'Identity timeline single and disjoint window consistency' {
         Set-Content -LiteralPath $export -Value 'existing export'
         { & $script:readWindow 0 7200 10 $export 1 } | Should -Throw '*failed*'
         Get-Content -LiteralPath $export -Raw | Should -Match '^existing export'
-        @(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'fixture') -Directory -ErrorAction Stop) | Should -HaveCount 0
+        Test-Path -LiteralPath (Join-Path $TestDrive 'fixture') | Should -BeFalse
     }
 
     It 'preserves distinct identifiers and payloads while coalescing volatile representations' {

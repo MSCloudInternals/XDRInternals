@@ -131,7 +131,8 @@ function Get-XdrIdentityTimelineStableKey {
     )
 
     $isoTimestamp = $TimestampUtc.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
-    $overrides = @{ Timestamp = $isoTimestamp }
+    $overrides = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    $overrides.Add('Timestamp', $isoTimestamp)
     $payloadHash = Get-XdrTimelineCanonicalJsonHash `
         -Element $Element `
         -ExcludeRootProperties $VolatileProperties `
@@ -410,9 +411,6 @@ function Invoke-XdrIdentityTimelineChunk {
     try {
         $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath
         $requestFromUnix = (Get-XdrIdentityTimelineCeilingUnixSecond -Value $chunkFromDate) - 1L
-        if ($SharedParameters.Contains('RequestFromUnixOverride') -and $null -ne $SharedParameters.RequestFromUnixOverride) {
-            $requestFromUnix = [long]$SharedParameters.RequestFromUnixOverride
-        }
         $requestToUnix = Get-XdrIdentityTimelineCeilingUnixSecond -Value $chunkToDate
         $uri = "$($SharedParameters.BaseUrl)/apiproxy/mdi/identity/userapiservice/timeline/mtp"
 
@@ -457,6 +455,7 @@ function Invoke-XdrIdentityTimelineChunk {
                     -MaxBackoffSeconds $maxBackoffSeconds `
                     -RequestTimeoutSeconds $requestTimeoutSeconds `
                     -MaxJsonDepth 100 `
+                    -StatusMap $StatusMap `
                     -CancellationToken $cancellationToken
             } catch {
                 $msg = $_.Exception.Message
@@ -477,22 +476,22 @@ function Invoke-XdrIdentityTimelineChunk {
                     throw "Chunk $chunkIndex received a non-object identity timeline response."
                 }
 
-                $countEl = [System.Text.Json.JsonElement]::new()
-                $dataEl = [System.Text.Json.JsonElement]::new()
-                $errorsEl = [System.Text.Json.JsonElement]::new()
-
-                if (-not $root.TryGetProperty('count', [ref]$countEl)) {
-                    $failureClass = 'PartialResponse'
-                    throw "Chunk $chunkIndex received a timeline response without 'count'."
+                $envelope = [System.Collections.Generic.Dictionary[string, System.Text.Json.JsonElement]]::new([System.StringComparer]::Ordinal)
+                foreach ($property in $root.EnumerateObject()) {
+                    if (-not $envelope.TryAdd($property.Name, $property.Value)) {
+                        $failureClass = 'PartialResponse'
+                        throw "Chunk $chunkIndex received a timeline response with a duplicate envelope property."
+                    }
                 }
-                if (-not $root.TryGetProperty('data', [ref]$dataEl)) {
-                    $failureClass = 'PartialResponse'
-                    throw "Chunk $chunkIndex received a timeline response without 'data'."
+                foreach ($requiredProperty in 'count', 'data', 'errors') {
+                    if (-not $envelope.ContainsKey($requiredProperty)) {
+                        $failureClass = 'PartialResponse'
+                        throw "Chunk $chunkIndex received a timeline response without '$requiredProperty'."
+                    }
                 }
-                if (-not $root.TryGetProperty('errors', [ref]$errorsEl)) {
-                    $failureClass = 'PartialResponse'
-                    throw "Chunk $chunkIndex received a timeline response without 'errors'."
-                }
+                $countEl = $envelope['count']
+                $dataEl = $envelope['data']
+                $errorsEl = $envelope['errors']
 
                 # Validate errors field according to strictness contract.
                 if ($strictErrorsObject) {

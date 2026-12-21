@@ -34,6 +34,9 @@ public sealed class XdrTestLoopbackRewriteHandler : DelegatingHandler
 }
 
 function New-XdrTestLoopbackHttpClient {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Creates only an in-memory test client.')]
+    [OutputType([System.Net.Http.HttpClient])]
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$TargetBaseUrl,

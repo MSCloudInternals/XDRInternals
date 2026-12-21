@@ -8,9 +8,9 @@
         options to filter by date range, event types, and Sentinel UEBA anomalies.
 
         Uses the shared streaming HttpClient + System.Text.Json chunk engine to download verified
-        NDJSON parts in parallel (newest-first) and stream events directly to the pipeline in O(1)
-        memory. Final merged results are strictly bounded to the requested [FromDate, ToDate) UTC
-        half-open interval.
+        NDJSON parts in parallel (newest-first) and stream verified events to the pipeline.
+        Memory is proportional to the largest chunk plus any Sentinel anomalies. Merged results
+        are bounded to the requested half-open [FromDate, ToDate) UTC interval.
 
     .PARAMETER AadId
         The Entra (Azure AD) object ID of the user.
@@ -242,33 +242,37 @@
 
         [Parameter()]
         [Alias('OutputPath')]
-        [ValidateScript({
-            if ([string]::IsNullOrWhiteSpace($_)) { return $true }
-            if (-not (Test-Path -Path $_ -PathType Container)) {
-                throw "TempPath '$_' does not exist or is not a directory."
-            }
-            return $true
-        })]
         [string]$TempPath,
 
         [Parameter()]
         [switch]$KeepTempFiles,
 
         [Parameter()]
-        [ValidateScript({
-            if ([string]::IsNullOrWhiteSpace($_)) { return $true }
-            $parentDir = Split-Path -Path $_ -Parent
-            if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -Path $parentDir -PathType Container)) {
-                throw "Parent directory of ExportPath '$parentDir' does not exist."
-            }
-            return $true
-        })]
         [string]$ExportPath
     )
 
     begin {
         if ($PSVersionTable.PSVersion -lt [version]'7.1') {
             throw 'Get-XdrIdentityUserTimeline requires PowerShell 7.1 or later.'
+        }
+        $resolvedExportPath = $null
+        if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
+            $provider = $null
+            $drive = $null
+            $resolvedExportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportPath, [ref]$provider, [ref]$drive)
+            if ($provider.Name -ne 'FileSystem' -or [System.IO.Directory]::Exists($resolvedExportPath) -or
+                -not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($resolvedExportPath))) {
+                throw 'ExportPath must designate a file in an existing filesystem directory.'
+            }
+        }
+        $baseTempPath = Join-Path ([System.IO.Path]::GetTempPath()) 'XdrIdentityTimeline'
+        if (-not [string]::IsNullOrWhiteSpace($TempPath)) {
+            $provider = $null
+            $drive = $null
+            $baseTempPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TempPath, [ref]$provider, [ref]$drive)
+            if ($provider.Name -ne 'FileSystem' -or -not [System.IO.Directory]::Exists($baseTempPath)) {
+                throw 'TempPath must designate an existing filesystem directory.'
+            }
         }
         Update-XdrConnectionSettings
 
@@ -420,230 +424,229 @@
         }
 
         $safeFolderName = $userDisplayName -replace '[\\/:*?"<>|]', '_'
-        $baseTempPath = if (-not [string]::IsNullOrWhiteSpace($TempPath)) {
-            $TempPath
-        } else {
-            Join-Path ([System.IO.Path]::GetTempPath()) 'XdrIdentityTimeline'
-        }
         $userTempPath = Join-Path $baseTempPath $safeFolderName
         $runId = [guid]::NewGuid().ToString('N').Substring(0, 8)
         $runTempPath = Join-Path $userTempPath $runId
-        New-Item -Path $runTempPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        Write-Verbose "Temporary files will be stored in: $runTempPath"
-
-        # Plan disjoint half-open [FromDate, ToDate) chunks ordered newest-first.
-        $totalTimespan = $rangeEnd - $rangeStart
-        $totalDays = $totalTimespan.TotalDays
-        $configuredChunkHours = [int]$ChunkSizeHours
-        $chunkHours = $configuredChunkHours
-        $adaptiveChunkingApplied = $false
-        if (-not $DisableAdaptiveChunking) {
-            $rangeMaxChunkHours = if ($totalDays -le 30) { 72 } else { 48 }
-            $adaptiveChunkHours = [int][math]::Min($configuredChunkHours, $rangeMaxChunkHours)
-            if ($adaptiveChunkHours -lt $chunkHours) {
-                $chunkHours = $adaptiveChunkHours
-                $adaptiveChunkingApplied = $true
-            }
-        }
-
-        $dateChunks = [System.Collections.Generic.List[object]]::new()
-        $cursorEnd = $rangeEnd
-        $chunkIndex = 0
-        while ($cursorEnd -gt $rangeStart) {
-            $cursorStart = $cursorEnd.AddHours(-$chunkHours)
-            if ($cursorStart -lt $rangeStart) { $cursorStart = $rangeStart }
-            $dateChunks.Add([PSCustomObject]@{
-                Index    = $chunkIndex
-                FromDate = $cursorStart
-                ToDate   = $cursorEnd
-                Attempt  = 0
-                FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $chunkIndex, $cursorStart, $cursorEnd)
-            })
-            $chunkIndex++
-            $cursorEnd = $cursorStart
-        }
-
-        $chunkModeLabel = if ($adaptiveChunkingApplied) { 'adaptive' } else { 'fixed' }
-        Write-Information "Split $([math]::Round($totalDays, 1)) days into $($dateChunks.Count) chunks ($chunkHours hours each, $chunkModeLabel)" -InformationAction Continue
-
-        $cookieData = @(
-            foreach ($cookie in $script:session.Cookies.GetCookies([uri]$script:XdrBaseUrl)) {
-                [PSCustomObject]@{
-                    Name   = $cookie.Name
-                    Value  = $cookie.Value
-                    Domain = $cookie.Domain
-                    Path   = $cookie.Path
-                }
-            }
-        )
-        $headersData = @{}
-        foreach ($key in $mdiHeaders.Keys) {
-            $headersData[$key] = $mdiHeaders[$key]
-        }
-
-        $effectiveThrottle = [math]::Min($ThrottleLimit, [math]::Max(1, $dateChunks.Count))
-        $maxChunkRestarts = if ($MaxRetries -gt 1) { 1 } else { 0 }
-        $operationStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $sharedHttpClient = New-XdrTimelineHttpClient -CookieData $cookieData
-        $runCts = [System.Threading.CancellationTokenSource]::new()
-        $runCts.CancelAfter([timespan]::FromSeconds($TimeoutSeconds))
-
-        $sharedParameters = @{
-            BaseUrl                       = $script:XdrBaseUrl
-            UserIdentifiers               = $userIdentifiers
-            PageSize                      = $PageSize
-            MaxRetries                    = $MaxRetries
-            RetryDelaySeconds             = [double]$RetryDelaySeconds
-            MaxBackoffSeconds             = 300.0
-            RequestTimeoutSeconds         = $RequestTimeoutSeconds
-            PartsPath                     = $runTempPath
-            CookieData                    = $cookieData
-            HeadersData                   = $headersData
-            HttpClient                    = $sharedHttpClient
-            CancellationToken             = $runCts.Token
-            EventType                     = if ($PSBoundParameters.ContainsKey('EventType')) { $EventType } else { $null }
-            StrictErrorsObject            = $false
-            AllowPageSizeWideningAndProbe = $true
-        }
-
-        $workerScriptText = (New-XdrIdentityTimelineExportWorker).ToString()
-        $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-        $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
-        foreach ($plannedChunk in $dateChunks) { $chunkQueue.Enqueue($plannedChunk) }
-        $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $effectiveThrottle -FunctionNames @(Get-XdrIdentityTimelineWorkerFunctionName)
-        $activeJobs = [System.Collections.Generic.List[object]]::new()
-        $completedByIndex = @{}
-        $failureResults = [System.Collections.Generic.List[object]]::new()
-        $stopScheduling = $false
-        $timedOut = $false
-        $stalled = $false
-        $totalChunks = $dateChunks.Count
-
-        $startChunkJob = {
-            param($ChunkToRun)
-            $ps = [powershell]::Create()
-            $ps.RunspacePool = $runspacePool
-            [void]$ps.AddScript($workerScriptText)
-            [void]$ps.AddParameter('chunk', $ChunkToRun)
-            [void]$ps.AddParameter('sharedParameters', $sharedParameters)
-            [void]$ps.AddParameter('statusMap', $statusMap)
-            [PSCustomObject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Chunk = $ChunkToRun }
-        }
-
-        $downloadError = $null
+        $exportPartial = $null
+        $exportContext = $null
+        $exportWriter = $null
+        $collectionStarted = $false
+        $createdBaseTempPath = [string]::IsNullOrWhiteSpace($TempPath) -and -not [System.IO.Directory]::Exists($baseTempPath)
+        $createdUserTempPath = -not [System.IO.Directory]::Exists($userTempPath)
         try {
-            Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Status 'Processing chunks...' -PercentComplete 0 -Id 1
-            $runspacePool.Open()
-            $lastProgressStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+            New-Item -Path $runTempPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            Write-Verbose "Temporary files will be stored in: $runTempPath"
 
-            while ($chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $effectiveThrottle) {
-                $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
+            # Plan disjoint half-open [FromDate, ToDate) chunks ordered newest-first.
+            $totalTimespan = $rangeEnd - $rangeStart
+            $totalDays = $totalTimespan.TotalDays
+            $configuredChunkHours = [int]$ChunkSizeHours
+            $chunkHours = $configuredChunkHours
+            $adaptiveChunkingApplied = $false
+            if (-not $DisableAdaptiveChunking) {
+                $rangeMaxChunkHours = if ($totalDays -le 30) { 72 } else { 48 }
+                $adaptiveChunkHours = [int][math]::Min($configuredChunkHours, $rangeMaxChunkHours)
+                if ($adaptiveChunkHours -lt $chunkHours) {
+                    $chunkHours = $adaptiveChunkHours
+                    $adaptiveChunkingApplied = $true
+                }
             }
 
-            while ($activeJobs.Count -gt 0) {
-                if ($runCts.IsCancellationRequested -and -not $stopScheduling) {
-                    $timedOut = $true
-                    $stopScheduling = $true
-                    $sharedHttpClient.CancelPendingRequests()
-                    Write-Warning "Operation timed out after $TimeoutSeconds seconds. Stopping active requests..."
-                    break
-                }
+            $dateChunks = [System.Collections.Generic.List[object]]::new()
+            $cursorEnd = $rangeEnd
+            $chunkIndex = 0
+            while ($cursorEnd -gt $rangeStart) {
+                $cursorStart = $cursorEnd.AddHours(-$chunkHours)
+                if ($cursorStart -lt $rangeStart) { $cursorStart = $rangeStart }
+                $dateChunks.Add([PSCustomObject]@{
+                    Index    = $chunkIndex
+                    FromDate = $cursorStart
+                    ToDate   = $cursorEnd
+                    Attempt  = 0
+                    FileName = ('chunk_{0:D4}_{1:yyyyMMddTHHmmssfffZ}_{2:yyyyMMddTHHmmssfffZ}.ndjson' -f $chunkIndex, $cursorStart, $cursorEnd)
+                })
+                $chunkIndex++
+                $cursorEnd = $cursorStart
+            }
 
-                $completedJobs = @($activeJobs | Where-Object { $_.Handle.IsCompleted })
-                foreach ($job in $completedJobs) {
-                    try {
-                        $jobOutput = @($job.PowerShell.EndInvoke($job.Handle))
-                        $result = $jobOutput | Select-Object -Last 1
-                        if (-not $result) { throw "Chunk $($job.Chunk.Index) returned no result." }
-                    } catch {
-                        $result = [PSCustomObject]@{
-                            Success        = $false
-                            ChunkIndex     = [int]$job.Chunk.Index
-                            EventCount     = 0L
-                            PageCount      = 0
-                            FileBytes      = 0L
-                            FileSha256     = $null
-                            ElapsedSeconds = 0.0
-                            Error          = $_.Exception.Message
-                            FailureClass   = 'WorkerFailure'
-                        }
-                    } finally {
-                        $job.PowerShell.Dispose()
-                        [void]$activeJobs.Remove($job)
-                    }
+            $chunkModeLabel = if ($adaptiveChunkingApplied) { 'adaptive' } else { 'fixed' }
+            Write-Information "Split $([math]::Round($totalDays, 1)) days into $($dateChunks.Count) chunks ($chunkHours hours each, $chunkModeLabel)" -InformationAction Continue
 
-                    if ($result.Success) {
-                        $completedByIndex[[int]$result.ChunkIndex] = $result
-                        $lastProgressStopwatch.Restart()
-                    } elseif (-not $stopScheduling -and
-                        [string]$result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport') -and
-                        [int]$job.Chunk.Attempt -lt $maxChunkRestarts) {
-                        $job.Chunk.Attempt = [int]$job.Chunk.Attempt + 1
-                        $chunkQueue.Enqueue($job.Chunk)
-                        $lastProgressStopwatch.Restart()
-                    } else {
-                        $failureResults.Add($result)
-                        $stopScheduling = $true
-                        if ([string]$result.FailureClass -eq 'Authentication' -and -not $runCts.IsCancellationRequested) {
-                            $runCts.Cancel()
-                            $sharedHttpClient.CancelPendingRequests()
-                        }
-                    }
-
-                    while (-not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $effectiveThrottle) {
-                        $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
+            $cookieData = @(
+                foreach ($cookie in $script:session.Cookies.GetCookies([uri]$script:XdrBaseUrl)) {
+                    [PSCustomObject]@{
+                        Name   = $cookie.Name
+                        Value  = $cookie.Value
+                        Domain = $cookie.Domain
+                        Path   = $cookie.Path
                     }
                 }
+            )
+            $headersData = @{}
+            foreach ($key in $mdiHeaders.Keys) {
+                $headersData[$key] = $mdiHeaders[$key]
+            }
 
-                $hasRecentWorkerProgress = $false
-                foreach ($st in $statusMap.Values) {
-                    if ($null -ne $st -and ([datetime]::UtcNow - $st.UpdatedUtc).TotalSeconds -lt $RecentProgressSeconds) {
-                        $hasRecentWorkerProgress = $true
+            $effectiveThrottle = [math]::Min($ThrottleLimit, [math]::Max(1, $dateChunks.Count))
+            $maxChunkRestarts = if ($MaxRetries -gt 1) { 1 } else { 0 }
+            $operationStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $sharedHttpClient = $null
+            $runCts = $null
+            $runspacePool = $null
+            $activeJobs = [System.Collections.Generic.List[object]]::new()
+            $downloadError = $null
+            try {
+                $sharedHttpClient = New-XdrTimelineHttpClient -CookieData $cookieData
+                $runCts = [System.Threading.CancellationTokenSource]::new()
+                $runCts.CancelAfter([timespan]::FromSeconds($TimeoutSeconds))
+
+                $sharedParameters = @{
+                    BaseUrl                       = $script:XdrBaseUrl
+                    UserIdentifiers               = $userIdentifiers
+                    PageSize                      = $PageSize
+                    MaxRetries                    = $MaxRetries
+                    RetryDelaySeconds             = [double]$RetryDelaySeconds
+                    MaxBackoffSeconds             = 300.0
+                    RequestTimeoutSeconds         = $RequestTimeoutSeconds
+                    PartsPath                     = $runTempPath
+                    CookieData                    = $cookieData
+                    HeadersData                   = $headersData
+                    HttpClient                    = $sharedHttpClient
+                    CancellationToken             = $runCts.Token
+                    EventType                     = if ($PSBoundParameters.ContainsKey('EventType')) { $EventType } else { $null }
+                    StrictErrorsObject            = $false
+                    AllowPageSizeWideningAndProbe = $true
+                }
+
+                $workerScriptText = (New-XdrIdentityTimelineExportWorker).ToString()
+                $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+                $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
+                foreach ($plannedChunk in $dateChunks) { $chunkQueue.Enqueue($plannedChunk) }
+                $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $effectiveThrottle -FunctionNames @(Get-XdrIdentityTimelineWorkerFunctionName)
+                $completedByIndex = @{}
+                $failureResults = [System.Collections.Generic.List[object]]::new()
+                $stopScheduling = $false
+                $timedOut = $false
+                $stalled = $false
+                $totalChunks = $dateChunks.Count
+
+                $startChunkJob = {
+                    param($ChunkToRun)
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $runspacePool
+                    [void]$ps.AddScript($workerScriptText)
+                    [void]$ps.AddParameter('chunk', $ChunkToRun)
+                    [void]$ps.AddParameter('sharedParameters', $sharedParameters)
+                    [void]$ps.AddParameter('statusMap', $statusMap)
+                    [PSCustomObject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Chunk = $ChunkToRun }
+                }
+
+                Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Status 'Processing chunks...' -PercentComplete 0 -Id 1
+                $runspacePool.Open()
+                $collectionStarted = $true
+                $lastProgressStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+                while ($chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $effectiveThrottle) {
+                    $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
+                }
+
+                while ($activeJobs.Count -gt 0) {
+                    if ($runCts.IsCancellationRequested) {
+                        if (-not $stopScheduling) {
+                            $timedOut = $true
+                            Write-Warning "Operation timed out after $TimeoutSeconds seconds. Stopping active requests..."
+                        }
                         break
                     }
-                }
-                if ($hasRecentWorkerProgress) {
-                    $lastProgressStopwatch.Restart()
-                } elseif (-not $stopScheduling -and $lastProgressStopwatch.Elapsed.TotalSeconds -gt $StallTimeoutSeconds -and $completedByIndex.Count -lt $totalChunks) {
-                    $stalled = $true
-                    $stopScheduling = $true
-                    if (-not $runCts.IsCancellationRequested) { $runCts.Cancel() }
-                    $sharedHttpClient.CancelPendingRequests()
-                    Write-Warning "No progress for $StallTimeoutSeconds seconds. Stopping active requests..."
-                    break
-                }
 
-                $percent = [math]::Min(99, [math]::Round(($completedByIndex.Count / [math]::Max(1, $totalChunks)) * 100))
-                Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Status "Downloaded $($completedByIndex.Count) of $totalChunks chunks" -PercentComplete $percent -Id 1
+                    $completedJobs = @($activeJobs | Where-Object { $_.Handle.IsCompleted })
+                    foreach ($job in $completedJobs) {
+                        try {
+                            $jobOutput = @($job.PowerShell.EndInvoke($job.Handle))
+                            $result = $jobOutput | Select-Object -Last 1
+                            if (-not $result) { throw "Chunk $($job.Chunk.Index) returned no result." }
+                        } catch {
+                            $result = [PSCustomObject]@{
+                                Success        = $false
+                                ChunkIndex     = [int]$job.Chunk.Index
+                                EventCount     = 0L
+                                PageCount      = 0
+                                FileBytes      = 0L
+                                FileSha256     = $null
+                                ElapsedSeconds = 0.0
+                                Error          = $_.Exception.Message
+                                FailureClass   = 'WorkerFailure'
+                            }
+                        } finally {
+                            $job.PowerShell.Dispose()
+                            [void]$activeJobs.Remove($job)
+                        }
 
-                if ($completedJobs.Count -eq 0) {
-                    Start-Sleep -Milliseconds 100
+                        if ($result.Success) {
+                            $completedByIndex[[int]$result.ChunkIndex] = $result
+                            $lastProgressStopwatch.Restart()
+                        } elseif (-not $stopScheduling -and
+                            [string]$result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport') -and
+                            [int]$job.Chunk.Attempt -lt $maxChunkRestarts) {
+                            $job.Chunk.Attempt = [int]$job.Chunk.Attempt + 1
+                            $chunkQueue.Enqueue($job.Chunk)
+                            $lastProgressStopwatch.Restart()
+                        } else {
+                            $failureResults.Add($result)
+                            $stopScheduling = $true
+                            if ([string]$result.FailureClass -eq 'Authentication' -and -not $runCts.IsCancellationRequested) {
+                                $runCts.Cancel()
+                                $sharedHttpClient.CancelPendingRequests()
+                            }
+                        }
+
+                        while (-not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $effectiveThrottle) {
+                            $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
+                        }
+                    }
+
+                    if (Test-XdrTimelineRecentWorkerProgress -Status $statusMap.Values -UtcNow ([datetime]::UtcNow) -RecentProgressSeconds $RecentProgressSeconds) {
+                        $lastProgressStopwatch.Restart()
+                    } elseif (-not $stopScheduling -and $lastProgressStopwatch.Elapsed.TotalSeconds -gt $StallTimeoutSeconds -and $completedByIndex.Count -lt $totalChunks) {
+                        $stalled = $true
+                        $stopScheduling = $true
+                        if (-not $runCts.IsCancellationRequested) { $runCts.Cancel() }
+                        $sharedHttpClient.CancelPendingRequests()
+                        Write-Warning "No progress for $StallTimeoutSeconds seconds. Stopping active requests..."
+                        break
+                    }
+
+                    $percent = [math]::Min(99, [math]::Round(($completedByIndex.Count / [math]::Max(1, $totalChunks)) * 100))
+                    Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Status "Downloaded $($completedByIndex.Count) of $totalChunks chunks" -PercentComplete $percent -Id 1
+
+                    if ($completedJobs.Count -eq 0) {
+                        Start-Sleep -Milliseconds 100
+                    }
                 }
+            } catch {
+                $downloadError = $_
+            } finally {
+                if ($null -ne $runCts -and -not $runCts.IsCancellationRequested) { $runCts.Cancel() }
+                if ($null -ne $sharedHttpClient) { $sharedHttpClient.CancelPendingRequests() }
+                foreach ($job in @($activeJobs)) {
+                    try { $job.PowerShell.Stop() } catch { Write-Verbose "Could not stop chunk $($job.Chunk.Index): $_" }
+                    $job.PowerShell.Dispose()
+                }
+                $activeJobs.Clear()
+                if ($null -ne $runspacePool) {
+                    $runspacePool.Dispose()
+                }
+                if ($null -ne $runCts) { $runCts.Dispose() }
+                if ($null -ne $sharedHttpClient) { $sharedHttpClient.Dispose() }
+                Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Completed -Id 1
             }
-        } catch {
-            $downloadError = $_
-        } finally {
-            if (-not $runCts.IsCancellationRequested) { $runCts.Cancel() }
-            $sharedHttpClient.CancelPendingRequests()
-            foreach ($job in @($activeJobs)) {
-                try { $job.PowerShell.Stop() } catch { Write-Verbose "Could not stop chunk $($job.Chunk.Index): $_" }
-                $job.PowerShell.Dispose()
-            }
-            $activeJobs.Clear()
-            $runspacePool.Close()
-            $runspacePool.Dispose()
-            $runCts.Dispose()
-            $sharedHttpClient.Dispose()
-            Write-Progress -Activity "Retrieving User Timeline for $userDisplayName" -Completed -Id 1
-        }
 
-        $readyToEmit = $false
-        $sentinelCursor = 0
-        $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
-        $orderedParts = @()
-        $sortedSentinel = @()
+            $readyToEmit = $false
+            $sentinelCursor = 0
+            $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+            $orderedParts = @()
+            $sortedSentinel = @()
 
-        try {
             try {
                 if ($null -ne $downloadError) {
                     throw $downloadError.Exception
@@ -673,6 +676,7 @@
 
                 # Optional Sentinel UEBA anomalies (small list; merged by descending timestamp).
                 $sentinelEvents = [System.Collections.Generic.List[object]]::new()
+                $sentinelKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                 if ($IncludeSentinelEvents -and $null -ne $resolvedUser.ids -and $resolvedUser.ids.armId) {
                     Write-Verbose 'Fetching Sentinel UEBA anomaly events...'
                     $armId = [string]$resolvedUser.ids.armId
@@ -714,6 +718,13 @@
                                     if ($null -eq $tsUtc -or $tsUtc -lt $rangeStart -or $tsUtc -ge $rangeEnd) {
                                         continue
                                     }
+                                    $anomalyJson = [System.Text.Json.JsonDocument]::Parse((ConvertTo-Json -InputObject $anomaly -Depth 100 -Compress -ErrorAction Stop -WarningAction Stop))
+                                    try {
+                                        $anomalyKey = Get-XdrTimelineCanonicalJsonHash -Element $anomalyJson.RootElement
+                                    } finally {
+                                        $anomalyJson.Dispose()
+                                    }
+                                    if (-not $sentinelKeys.Add($anomalyKey)) { continue }
                                     $anomaly.PSObject.TypeNames.Insert(0, 'XdrIdentityUserTimelineEvent')
                                     $anomaly | Add-Member -NotePropertyName 'SourceTable' -NotePropertyValue 'SentinelAnomaly' -Force
                                     $sentinelEvents.Add([PSCustomObject]@{ Event = $anomaly; TimestampUtc = $tsUtc })
@@ -730,7 +741,7 @@
                     Write-Verbose 'User does not have an armId (Sentinel entity ID). Sentinel events cannot be retrieved.'
                 }
 
-                $sortedSentinel = @($sentinelEvents | Sort-Object TimestampUtc -Descending)
+                $sortedSentinel = @($sentinelEvents | Sort-Object TimestampUtc -Descending -Stable)
                 $totalEvents = [long](($orderedParts | ForEach-Object { [long]$_.EventCount } | Measure-Object -Sum).Sum) + $sortedSentinel.Count
                 $totalBytes = [long](($orderedParts | ForEach-Object { [long]$_.FileBytes } | Measure-Object -Sum).Sum)
                 $totalElapsed = [double](($orderedParts | ForEach-Object { [double]$_.ElapsedSeconds } | Measure-Object -Sum).Sum)
@@ -743,21 +754,6 @@
                 Write-Information "Total chunks: $totalChunks | Total events: $totalEvents | Total size: $totalSizeMB MB" -InformationAction Continue
                 Write-Information "Cumulative download time: $([math]::Round($totalElapsed, 2))s | Wall-clock time: $([math]::Round($wallClockSeconds, 2))s | Effective rate: $effectiveRate events/sec" -InformationAction Continue
 
-                if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
-                    Write-Verbose "Exporting verified timeline results to $ExportPath"
-                    $extraLines = @(
-                        foreach ($sItem in $sortedSentinel) {
-                            $sItem.Event | ConvertTo-Json -Depth 100 -Compress
-                        }
-                    )
-                    $null = Write-XdrTimelineJsonArrayFromPart `
-                        -Parts $orderedParts `
-                        -DestinationPath $ExportPath `
-                        -ExtraJsonLines $extraLines `
-                        -DefaultRootProperties @{ SourceTable = 'MDI' }
-                    Write-Information "Exported $totalEvents events to $ExportPath" -InformationAction Continue
-                }
-
                 $readyToEmit = $true
             } catch {
                 $readyToEmit = $false
@@ -766,55 +762,95 @@
             }
 
             if ($readyToEmit) {
-                foreach ($part in $orderedParts) {
-                    $verifiedChunk = Read-XdrTimelineVerifiedChunk `
-                        -FilePath ([string]$part.FilePath) `
-                        -ExpectedSha256 ([string]$part.FileSha256) `
-                        -ExpectedEventCount ([long]$part.EventCount) `
-                        -MaxDepth 100
+                if ($null -ne $resolvedExportPath) {
+                    $exportPartial = Join-Path ([System.IO.Path]::GetDirectoryName($resolvedExportPath)) "$([guid]::NewGuid()).partial"
+                    $exportContext = Open-XdrTimelinePrivatePartialFile -PartialPath $exportPartial
+                    $exportWriter = [System.IO.StreamWriter]::new($exportContext.CryptoStream, [System.Text.UTF8Encoding]::new($false), 64KB, $true)
+                    $exportWriter.Write('[')
+                }
+                $separator = ''
+                & {
+                    foreach ($part in $orderedParts) {
+                        $verifiedChunk = Read-XdrTimelineVerifiedChunk `
+                            -FilePath ([string]$part.FilePath) `
+                            -ExpectedSha256 ([string]$part.FileSha256) `
+                            -ExpectedEventCount ([long]$part.EventCount) `
+                            -MaxDepth 100
 
-                    foreach ($timelineEvent in $verifiedChunk.Events) {
-                        $timelineEvent.PSObject.TypeNames.Insert(0, 'XdrIdentityUserTimelineEvent')
-                        $sourceTableProperty = $timelineEvent.PSObject.Properties['SourceTable']
-                        if ($null -eq $sourceTableProperty -or -not $sourceTableProperty.Value) {
-                            $timelineEvent | Add-Member -NotePropertyName 'SourceTable' -NotePropertyValue 'MDI' -Force
-                        }
-
-                        if ($sentinelCursor -lt $sortedSentinel.Count) {
-                            $tsVal = $timelineEvent.Timestamp
-                            $parsedVal = [datetimeoffset]::MinValue
-                            $evUtc = if ($tsVal -is [datetime]) {
-                                if ($tsVal.Kind -eq [DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($tsVal, [DateTimeKind]::Utc) } else { $tsVal.ToUniversalTime() }
-                            } elseif ($tsVal -is [datetimeoffset]) {
-                                $tsVal.UtcDateTime
-                            } elseif ([datetimeoffset]::TryParse([string]$tsVal, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsedVal)) {
-                                $parsedVal.UtcDateTime
-                            } else {
-                                [datetime]::MinValue
+                        foreach ($timelineEvent in $verifiedChunk.Events) {
+                            $timelineEvent.PSObject.TypeNames.Insert(0, 'XdrIdentityUserTimelineEvent')
+                            $sourceTableProperty = $timelineEvent.PSObject.Properties['SourceTable']
+                            if ($null -eq $sourceTableProperty -or $null -eq $sourceTableProperty.Value -or
+                                ($sourceTableProperty.Value -is [string] -and $sourceTableProperty.Value.Length -eq 0)) {
+                                $timelineEvent | Add-Member -NotePropertyName 'SourceTable' -NotePropertyValue 'MDI' -Force
                             }
-                            while ($sentinelCursor -lt $sortedSentinel.Count -and $sortedSentinel[$sentinelCursor].TimestampUtc -ge $evUtc) {
-                                $sortedSentinel[$sentinelCursor].Event
-                                $sentinelCursor++
-                            }
-                        }
 
-                        $timelineEvent
+                            if ($sentinelCursor -lt $sortedSentinel.Count) {
+                                $tsVal = $timelineEvent.Timestamp
+                                $parsedVal = [datetimeoffset]::MinValue
+                                $evUtc = if ($tsVal -is [datetime]) {
+                                    if ($tsVal.Kind -eq [DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($tsVal, [DateTimeKind]::Utc) } else { $tsVal.ToUniversalTime() }
+                                } elseif ($tsVal -is [datetimeoffset]) {
+                                    $tsVal.UtcDateTime
+                                } elseif ([datetimeoffset]::TryParse([string]$tsVal, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsedVal)) {
+                                    $parsedVal.UtcDateTime
+                                } else {
+                                    [datetime]::MinValue
+                                }
+                                while ($sentinelCursor -lt $sortedSentinel.Count -and $sortedSentinel[$sentinelCursor].TimestampUtc -ge $evUtc) {
+                                    $sortedSentinel[$sentinelCursor].Event
+                                    $sentinelCursor++
+                                }
+                            }
+
+                            $timelineEvent
+                        }
                     }
+
+                    while ($sentinelCursor -lt $sortedSentinel.Count) {
+                        $sortedSentinel[$sentinelCursor].Event
+                        $sentinelCursor++
+                    }
+                } | ForEach-Object {
+                    if ($null -ne $exportWriter) {
+                        $eventJson = ConvertTo-Json -InputObject $_ -Depth 100 -Compress -ErrorAction Stop -WarningAction Stop
+                        $exportWriter.Write($separator)
+                        $exportWriter.Write($eventJson)
+                        $separator = ','
+                    }
+                    $_
                 }
 
-                while ($sentinelCursor -lt $sortedSentinel.Count) {
-                    $sortedSentinel[$sentinelCursor].Event
-                    $sentinelCursor++
+                if ($null -ne $exportWriter) {
+                    $exportWriter.Write(']')
+                    $exportWriter.Dispose()
+                    $exportWriter = $null
+                    Close-XdrTimelinePrivatePartialFile -WriterContext $exportContext
+                    $exportContext = $null
+                    [System.IO.File]::Move($exportPartial, $resolvedExportPath, $true)
+                    Write-Information "Exported $totalEvents events to $resolvedExportPath" -InformationAction Continue
                 }
             }
         } finally {
-            if (-not $KeepTempFiles) {
-                if (Test-Path -LiteralPath $runTempPath) {
-                    Write-Verbose "Cleaning up temporary files in $runTempPath"
-                    Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
+            try {
+                if ($null -ne $exportWriter) { $exportWriter.Dispose() }
+            } finally {
+                try {
+                    if ($null -ne $exportContext) { Close-XdrTimelinePrivatePartialFile -WriterContext $exportContext }
+                    if ($null -ne $exportPartial) { [System.IO.File]::Delete($exportPartial) }
+                } finally {
+                    if ($KeepTempFiles -and $collectionStarted) {
+                        Write-Information "Temporary files preserved in: $runTempPath" -InformationAction Continue
+                    } else {
+                        Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
+                        if ($createdUserTempPath) {
+                            try { [System.IO.Directory]::Delete($userTempPath, $false) } catch [System.IO.IOException] { Write-Verbose $_.Exception.Message }
+                        }
+                        if ($createdBaseTempPath) {
+                            try { [System.IO.Directory]::Delete($baseTempPath, $false) } catch [System.IO.IOException] { Write-Verbose $_.Exception.Message }
+                        }
+                    }
                 }
-            } else {
-                Write-Information "Temporary files preserved in: $runTempPath" -InformationAction Continue
             }
         }
     }

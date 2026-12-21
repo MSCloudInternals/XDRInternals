@@ -13,6 +13,68 @@ Describe 'Identity timeline page failure propagation' {
         }
     }
 
+    It 'treats a scheduled Retry-After as progress until its grace period expires' {
+        $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
+            param($request, $state)
+            [void]$request
+            if ($state.Calls++ -eq 0) {
+                return @{ StatusCode = 429; Body = ''; Headers = @{ 'Retry-After' = '270' } }
+            }
+            return @{ StatusCode = 200; Body = '{}' }
+        }
+        try {
+            InModuleScope XDRInternals -Parameters @{ BaseUrl = $server.BaseUrl } {
+                $map = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+                Mock Start-Sleep {
+                    $progress = $map[0]
+                    ($progress.WaitingUntilUtc - $progress.UpdatedUtc).TotalSeconds | Should -Be 270
+                    Test-XdrTimelineRecentWorkerProgress -Status $map.Values -UtcNow $progress.UpdatedUtc.AddSeconds(200) -RecentProgressSeconds 30 | Should -BeTrue
+                    Test-XdrTimelineRecentWorkerProgress -Status $map.Values -UtcNow $progress.WaitingUntilUtc.AddSeconds(30) -RecentProgressSeconds 30 | Should -BeFalse
+                }
+                $client = New-XdrTimelineHttpClient
+                try {
+                    $result = Invoke-XdrTimelineJsonPost -Uri "$BaseUrl/timeline" -HttpClient $client -Headers @{} -RequestBodyJson '{}' -ChunkIndex 0 -StatusMap $map -MaxRetries 2
+                    $result.Document.Dispose()
+                    $result.RetryCount | Should -Be 1
+                    $map[0].WaitingUntilUtc | Should -BeNullOrEmpty
+                    Should -Invoke Start-Sleep -Times 1 -Exactly
+                } finally {
+                    $client.Dispose()
+                }
+            }
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
+    It 'classifies cancellation during transport backoff and honors the deadline' {
+        $server = Open-XdrTimelineLoopbackServer -Handler { @{ AbortConnection = $true } }
+        try {
+            InModuleScope XDRInternals -Parameters @{ BaseUrl = $server.BaseUrl } {
+                $cts = [System.Threading.CancellationTokenSource]::new()
+                $client = New-XdrTimelineHttpClient
+                $realWait = (Get-Command Wait-XdrTimelineDelay).ScriptBlock
+                Mock Wait-XdrTimelineDelay {
+                    $cts.CancelAfter(100)
+                    & $realWait -Seconds $Seconds -CancellationToken $CancellationToken -StatusMap $StatusMap -ChunkIndex $ChunkIndex
+                }
+                try {
+                    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+                    {
+                        Invoke-XdrTimelineJsonPost -Uri "$BaseUrl/timeline" -HttpClient $client -Headers @{} -RequestBodyJson '{}' -ChunkIndex 0 -MaxRetries 2 -RetryDelaySeconds 270 -CancellationToken $cts.Token -ErrorAction Stop
+                    } | Should -Throw '*Cancelled|1|Chunk 0*request cancelled*'
+                    $clock.Elapsed.TotalSeconds | Should -BeLessThan 10
+                    Should -Invoke Wait-XdrTimelineDelay -Times 1 -Exactly
+                } finally {
+                    $client.Dispose()
+                    $cts.Dispose()
+                }
+            }
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
     It '<Cmdlet> handles <Scenario>' -ForEach @(
         foreach ($scenario in 'null', '429', 'empty', 'partial', 'recovered', 'dense',
             'emptyArrayErrors', 'emptyStringErrors', 'emptyObjectErrors', 'populatedArrayErrors',

@@ -24,6 +24,7 @@ Describe 'Identity export structure and envelope regressions' {
     ) {
         $server = Open-XdrTimelineLoopbackServer -State @{ Json = $Json } -Handler {
             param($req, $st)
+            [void]$req
             return @{ StatusCode = 200; Body = $st.Json }
         }
         try {
@@ -60,6 +61,7 @@ Describe 'Identity export structure and envelope regressions' {
 
         $server = Open-XdrTimelineLoopbackServer -State @{ Body = $rawBody } -Handler {
             param($req, $st)
+            [void]$req
             return @{ StatusCode = 200; Body = $st.Body }
         }
         try {
@@ -92,6 +94,7 @@ Describe 'Identity export structure and envelope regressions' {
         $rawBody = '{"count":2,"data":[{"Timestamp":"2026-01-01T00:00:01Z"' + $idPart + ',"Payload":{"v":' + $Left + '}},{"Timestamp":"2026-01-01T00:00:01Z"' + $idPart + ',"Payload":{"v":' + $Right + '}}],"errors":{}}'
         $server = Open-XdrTimelineLoopbackServer -State @{ Body = $rawBody } -Handler {
             param($req, $st)
+            [void]$req
             return @{ StatusCode = 200; Body = $st.Body }
         }
         try {
@@ -113,6 +116,7 @@ Describe 'Identity export structure and envelope regressions' {
         $rawBody = '{"count":2,"data":[{"Timestamp":"2026-01-01T00:00:01Z","EventId":"same","Payload":{"a":[{"x":1,"y":2}],"b":null},"Id":"a","Description":"a","RowNumber":1},{"RowNumber":2,"Description":"b","Id":"b","Payload":{"b":null,"a":[{"y":2,"x":1}]},"EventId":"same","Timestamp":"2026-01-01T00:00:01Z"}],"errors":{}}'
         $server = Open-XdrTimelineLoopbackServer -State @{ Body = $rawBody } -Handler {
             param($req, $st)
+            [void]$req
             return @{ StatusCode = 200; Body = $st.Body }
         }
         try {
@@ -142,6 +146,7 @@ Describe 'Identity export structure and envelope regressions' {
         if ($Times[0] -is [string]) { $pageList.Add($Times) } else { foreach ($page in $Times) { $pageList.Add($page) } }
         $server = Open-XdrTimelineLoopbackServer -State @{ Pages = $pageList.ToArray(); PageIndex = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $rows = @($st.Pages[$st.PageIndex++] | ForEach-Object { @{ Timestamp = "2026-01-01T00:00:${_}Z"; EventId = $_ } })
             return @{ StatusCode = 200; Body = (@{ count = $rows.Count; data = $rows; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
         }
@@ -181,6 +186,7 @@ Describe 'Identity export structure and envelope regressions' {
             Mock New-XdrIdentityTimelineExportWorker {
                 return {
                     param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
                     $part = Join-Path $sharedParameters.PartsPath $chunk.FileName
                     [IO.File]::WriteAllText($part, '')
                     [pscustomobject]@{ Success = $true; ChunkIndex = $chunk.Index; EventCount = 0; PageCount = 1; RetryCount = 0; RewindCount = 0; FileBytes = 0; FileSha256 = (Get-FileHash $part).Hash.ToLowerInvariant(); MissingTimestampCount = 0; BoundaryTimestampCount = 0; DuplicateRepresentationCount = 0; ElapsedSeconds = 0 }

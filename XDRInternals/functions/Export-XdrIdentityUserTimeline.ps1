@@ -254,14 +254,31 @@
             }
         }
 
+        $publicationState = $manifest -and $manifest.State -in @('Publishing', 'Complete')
+        if ($publicationState) {
+            $summary = $manifest.Summary
+            $chunkBytes = 0L
+            $chunkEvents = 0L
+            foreach ($chunk in $manifest.Chunks) {
+                if ($chunk.Status -ne 'Completed' -or $chunk.FileBytes -isnot [long] -or $chunk.FileBytes -lt 0 -or
+                    $chunk.EventCount -isnot [long] -or $chunk.EventCount -lt 0 -or
+                    $chunk.FileSha256 -isnot [string] -or $chunk.FileSha256 -notmatch '^[0-9a-f]{64}$') {
+                    throw 'Publication manifest contains invalid completed chunk metadata.'
+                }
+                $chunkBytes += $chunk.FileBytes
+                $chunkEvents += $chunk.EventCount
+            }
+            if ($summary -isnot [System.Collections.IDictionary] -or $summary.FileBytes -isnot [long] -or
+                $summary.EventCount -isnot [long] -or $summary.FileBytes -ne $chunkBytes -or $summary.EventCount -ne $chunkEvents -or
+                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$') {
+                throw 'Publication manifest summary does not match the completed chunks.'
+            }
+        }
+
         if ($hasPartial) {
             if (-not $manifest) { throw "No manifest owns sidecar '$outputPartialPath'. Choose another Path." }
-            $summary = $manifest.Summary
-            if ($manifest.State -isnot [string] -or $manifest.State -ne 'Publishing' -or
-                $summary -isnot [System.Collections.IDictionary] -or $summary.FileBytes -isnot [long] -or
-                $summary.FileSha256 -isnot [string] -or $summary.FileSha256 -notmatch '^[0-9a-f]{64}$' -or
-                (Get-Item -LiteralPath $outputPartialPath -Force -ErrorAction Stop).Length -ne $summary.FileBytes -or
-                (Get-FileHash -LiteralPath $outputPartialPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -ne $summary.FileSha256.ToLowerInvariant()) {
+            if ($manifest.State -ne 'Publishing' -or
+                -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
                 throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
             }
         }
@@ -272,10 +289,10 @@
                 throw $unsafeParts
             }
             if ($Force) {
-                Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $plan
+                Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts
                 $partsExist = $false
             } else {
-                $null = @(Test-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $plan)
+                $null = @(Test-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts:$publicationState)
             }
         }
         if ($Force) {
@@ -283,24 +300,26 @@
             $manifest = $null
         }
 
-        if ($manifest -and [string]$manifest.State -in @('Publishing', 'Complete')) {
+        if ($manifest -and $publicationState) {
             $expectedBytes = [long]$manifest.Summary.FileBytes
             $expectedHash = [string]$manifest.Summary.FileSha256
-            $validOutput = $false
-            if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
-                $validOutput = (Get-Item -LiteralPath $outputPath).Length -eq $expectedBytes
-                if ($validOutput) {
-                    $validOutput = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedHash
-                }
-            }
+            $validOutput = (Test-XdrTimelineRegularSidecar -FilePath $outputPath) -and
+                (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)
 
             if ($hasPartial) {
                 if ($validOutput) {
                     [System.IO.File]::Delete($outputPartialPath)
                 } else {
+                    if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath) -or
+                        -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
+                        throw 'The recovery partial failed completed chunk validation before publication.'
+                    }
                     $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
-                    $null = Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath
                     [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+                    if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPath) -or
+                        -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
+                        throw 'The recovered export failed validation after publication. Completed parts were preserved.'
+                    }
                     $validOutput = $true
                 }
             }
@@ -308,7 +327,7 @@
             if ($validOutput) {
                 $partsRetained = $false
                 if ($partsExist) {
-                    try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $chunks }
+                    try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
                     catch { $partsRetained = $true }
                 }
                 $manifest.State = 'Complete'
@@ -689,12 +708,19 @@
             CompletedUtc                 = [datetime]::UtcNow.ToString('o')
         }
         Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
+        if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath) -or
+            -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
+            throw 'The export partial failed completed chunk validation before publication.'
+        }
         $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
-        $null = Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
+        if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPath) -or
+            -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
+            throw 'The export failed validation after publication. Completed parts were preserved.'
+        }
 
         $partsRetained = $false
-        try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $chunks }
+        try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
         catch {
             $partsRetained = $true
             Write-Warning "The export completed, but temporary parts could not be removed from '$partsPath': $($_.Exception.Message)"

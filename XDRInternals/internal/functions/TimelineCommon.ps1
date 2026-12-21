@@ -72,6 +72,12 @@ function Wait-XdrTimelineDelay {
     .PARAMETER CancellationToken
         Optional CancellationToken that interrupts the wait immediately when signaled.
 
+    .PARAMETER StatusMap
+        Optional worker progress map used to publish and clear the scheduled wait.
+
+    .PARAMETER ChunkIndex
+        Worker index in StatusMap.
+
     .EXAMPLE
         Wait-XdrTimelineDelay -Seconds 2 -CancellationToken $token
     #>
@@ -80,24 +86,84 @@ function Wait-XdrTimelineDelay {
         [Parameter(Mandatory)]
         [double]$Seconds,
 
-        [Parameter()]
+        [System.Collections.Concurrent.ConcurrentDictionary[int, object]]$StatusMap,
+
+        [int]$ChunkIndex,
+
         [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None
     )
 
-    if ($Seconds -le 0) {
-        $CancellationToken.ThrowIfCancellationRequested()
-        return
-    }
-
-    if ($CancellationToken.CanBeCanceled) {
-        $signaled = $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($Seconds))
-        if ($signaled) {
-            $CancellationToken.ThrowIfCancellationRequested()
+    $previous = $null
+    if ($null -ne $StatusMap) {
+        [void]$StatusMap.TryGetValue($ChunkIndex, [ref]$previous)
+        $now = [datetime]::UtcNow
+        $StatusMap[$ChunkIndex] = [PSCustomObject]@{
+            Events          = [long]$previous.Events
+            UpdatedUtc      = $now
+            WaitingUntilUtc = $now.AddSeconds($Seconds)
         }
-        return
     }
+    try {
+        if ($Seconds -le 0) {
+            $CancellationToken.ThrowIfCancellationRequested()
+            return
+        }
 
-    Start-Sleep -Milliseconds ([int][math]::Ceiling($Seconds * 1000))
+        if ($CancellationToken.CanBeCanceled) {
+            $signaled = $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($Seconds))
+            if ($signaled) {
+                $CancellationToken.ThrowIfCancellationRequested()
+            }
+            return
+        }
+
+        Start-Sleep -Milliseconds ([int][math]::Ceiling($Seconds * 1000))
+    } finally {
+        if ($null -ne $StatusMap) {
+            $StatusMap[$ChunkIndex] = [PSCustomObject]@{
+                Events     = [long]$previous.Events
+                UpdatedUtc = [datetime]::UtcNow
+            }
+        }
+    }
+}
+
+function Test-XdrTimelineRecentWorkerProgress {
+    <#
+    .SYNOPSIS
+        Tests whether a worker recently progressed or has a scheduled retry.
+
+    .PARAMETER Status
+        Snapshots of active worker status.
+
+    .PARAMETER UtcNow
+        UTC time at which to evaluate the snapshots.
+
+    .PARAMETER RecentProgressSeconds
+        Grace period after a progress update or a scheduled retry.
+
+    .EXAMPLE
+        Test-XdrTimelineRecentWorkerProgress -Status $statusMap.Values -UtcNow ([datetime]::UtcNow) -RecentProgressSeconds 30
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param (
+        [object[]]$Status,
+
+        [datetime]$UtcNow,
+
+        [int]$RecentProgressSeconds
+    )
+
+    foreach ($worker in $Status) {
+        if ($null -ne $worker -and (
+            ($UtcNow - $worker.UpdatedUtc).TotalSeconds -lt $RecentProgressSeconds -or
+            ($null -ne $worker.WaitingUntilUtc -and $UtcNow -lt $worker.WaitingUntilUtc.AddSeconds($RecentProgressSeconds))
+        )) {
+            return $true
+        }
+    }
+    return $false
 }
 
 function Invoke-XdrTimelineJsonPost {
@@ -147,6 +213,9 @@ function Invoke-XdrTimelineJsonPost {
     .PARAMETER MaxJsonDepth
         Maximum JSON nesting depth enforced during parsing.
 
+    .PARAMETER StatusMap
+        Optional worker progress map used to publish scheduled backoff.
+
     .PARAMETER CancellationToken
         Optional outer cancellation token (for overall operation timeout or auth abort).
 
@@ -184,6 +253,8 @@ function Invoke-XdrTimelineJsonPost {
         [int]$MaxRetryAfterSeconds = 300,
 
         [int]$MaxJsonDepth = 100,
+
+        [System.Collections.Concurrent.ConcurrentDictionary[int, object]]$StatusMap,
 
         [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None
     )
@@ -259,7 +330,7 @@ function Invoke-XdrTimelineJsonPost {
                             [math]::Min($MaxBackoffSeconds, $RetryDelaySeconds * [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3))
                         )
                     }
-                    Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken
+                    Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken -StatusMap $StatusMap -ChunkIndex $ChunkIndex
                     continue
                 }
 
@@ -289,7 +360,7 @@ function Invoke-XdrTimelineJsonPost {
             if ($ex -is [System.InvalidOperationException] -and $ex.Message -match '^(Authentication|TransientHttp|PermanentHttp|Protocol|PartialResponse|Transport|Cancelled)\|') {
                 throw
             }
-            if ($CancellationToken.IsCancellationRequested -or $ex -is [System.OperationCanceledException] -and $CancellationToken.IsCancellationRequested) {
+            if ($CancellationToken.IsCancellationRequested) {
                 throw [System.InvalidOperationException]::new("Cancelled|$retryCount|Chunk $ChunkIndex $TimelineName request cancelled.")
             }
 
@@ -317,7 +388,14 @@ function Invoke-XdrTimelineJsonPost {
                 0,
                 [math]::Min($MaxBackoffSeconds, $RetryDelaySeconds * [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3))
             )
-            Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken
+            try {
+                Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken -StatusMap $StatusMap -ChunkIndex $ChunkIndex
+            } catch {
+                if ($CancellationToken.IsCancellationRequested) {
+                    throw [System.InvalidOperationException]::new("Cancelled|$retryCount|Chunk $ChunkIndex $TimelineName request cancelled.")
+                }
+                throw
+            }
         } finally {
             if ($null -ne $responseStream) { $responseStream.Dispose() }
             if ($null -ne $httpResponse) { $httpResponse.Dispose() }
@@ -364,7 +442,7 @@ function Write-XdrTimelineCanonicalJsonElement {
         [System.Collections.Generic.HashSet[string]]$ExcludeRootProperties,
 
         [Parameter()]
-        [hashtable]$OverrideRootStringProperties
+        [System.Collections.Generic.Dictionary[string, string]]$OverrideRootStringProperties
     )
 
     switch ($Element.ValueKind) {
@@ -438,7 +516,7 @@ function Get-XdrTimelineCanonicalJsonHash {
         [System.Collections.Generic.HashSet[string]]$ExcludeRootProperties,
 
         [Parameter()]
-        [hashtable]$OverrideRootStringProperties,
+        [System.Collections.Generic.Dictionary[string, string]]$OverrideRootStringProperties,
 
         [Parameter()]
         [System.IO.MemoryStream]$BufferStream
@@ -777,7 +855,7 @@ function Test-XdrTimelineRegularSidecar {
     .DESCRIPTION
         Inspects the directory entry itself (including dangling symlinks) via File.GetAttributes.
         Returns $false when absent, $true when a regular file exists, and throws if the path is
-        a directory or reparse point.
+        a directory, reparse point, or Unix special file.
 
     .PARAMETER FilePath
         Filesystem path to inspect.
@@ -802,6 +880,17 @@ function Test-XdrTimelineRegularSidecar {
 
     if ($attributes -band ([System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReparsePoint)) {
         throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
+    }
+
+    if (-not $IsWindows) {
+        # File.GetAttributes reports Unix FIFOs and sockets as Normal. POSIX test -f
+        # checks the mode of the directory entry without opening the file.
+        $testFileType = Get-Command test -CommandType Application -TotalCount 1 -ErrorAction Stop
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $testFileType -f $FilePath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
+        }
     }
 
     return $true
@@ -1035,8 +1124,12 @@ function Test-XdrTimelinePartsDirectory {
     }
 
     foreach ($entry in $directory.GetFileSystemInfos()) {
-        if (-not $allowed.ContainsKey($entry.Name) -or
-            ($entry.Attributes -band ([System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReparsePoint))) {
+        try {
+            $regular = Test-XdrTimelineRegularSidecar -FilePath $entry.FullName
+        } catch {
+            throw $unsafeMessage
+        }
+        if (-not $allowed.ContainsKey($entry.Name) -or -not $regular) {
             throw $unsafeMessage
         }
         if ($VerifyCompletedParts) {
@@ -1197,212 +1290,5 @@ function Read-XdrTimelineVerifiedChunk {
         if ($null -ne $cryptoStream) { $cryptoStream.Dispose() }
         if ($null -ne $hasher) { $hasher.Dispose() }
         if ($null -ne $stream) { $stream.Dispose() }
-    }
-}
-
-function Write-XdrTimelineJsonArrayFromPart {
-    <#
-    .SYNOPSIS
-        Streams verified NDJSON chunk files directly into a single UTF-8 JSON array file.
-
-    .DESCRIPTION
-        Writes to an exclusive temporary file in the destination directory and atomically moves it
-        to DestinationPath only after every chunk's in-flight SHA-256 digest and line count are
-        verified. Runs in O(1) memory without buffering events in RAM.
-
-    .PARAMETER Parts
-        Ordered part metadata objects containing FilePath, FileSha256, and EventCount.
-
-    .PARAMETER DestinationPath
-        Final JSON file path.
-
-    .PARAMETER ExtraJsonLines
-        Optional pre-serialized compact JSON strings to append after all parts (for example Sentinel anomalies).
-
-    .PARAMETER DefaultRootProperties
-        Optional hashtable of default string root properties to inject when missing or empty (for example @{ SourceTable = 'MDI' }).
-
-    .EXAMPLE
-        Write-XdrTimelineJsonArrayFromPart -Parts $orderedParts -DestinationPath $ExportPath
-    #>
-    [OutputType([long])]
-    [CmdletBinding()]
-    param (
-        [Parameter()]
-        [object[]]$Parts,
-
-        [Parameter(Mandatory)]
-        [string]$DestinationPath,
-
-        [Parameter()]
-        [string[]]$ExtraJsonLines,
-
-        [Parameter()]
-        [hashtable]$DefaultRootProperties
-    )
-
-    $parentDir = Split-Path -Path $DestinationPath -Parent
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -Path $parentDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-    }
-
-    $tempDir = if ([string]::IsNullOrWhiteSpace($parentDir)) { (Get-Location).ProviderPath } else { $parentDir }
-    $tempPath = Join-Path $tempDir ([System.IO.Path]::GetRandomFileName())
-    $outStream = $null
-    $writer = $null
-    $writtenCount = 0L
-    $hasDefaults = $null -ne $DefaultRootProperties -and $DefaultRootProperties.Count -gt 0
-    $jsonDocOpts = [System.Text.Json.JsonDocumentOptions]::new()
-    $jsonDocOpts.MaxDepth = 100
-    $jsonWriterOpts = [System.Text.Json.JsonWriterOptions]::new()
-    $jsonWriterOpts.Indented = $false
-    $jsonWriterOpts.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
-    $rewriteMem = if ($hasDefaults) { [System.IO.MemoryStream]::new(4096) } else { $null }
-    try {
-        $outStream = [System.IO.FileStream]::new(
-            $tempPath,
-            [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::None,
-            1MB,
-            [System.IO.FileOptions]::SequentialScan
-        )
-        $writer = [System.IO.StreamWriter]::new($outStream, [System.Text.UTF8Encoding]::new($false), 1MB, $true)
-        $writer.Write('[')
-
-        foreach ($part in @($Parts)) {
-            if ($null -eq $part) { continue }
-            $inStream = $null
-            $hasher = $null
-            $cryptoStream = $null
-            $reader = $null
-            $partLineCount = 0L
-            try {
-                $inStream = [System.IO.FileStream]::new(
-                    [string]$part.FilePath,
-                    [System.IO.FileMode]::Open,
-                    [System.IO.FileAccess]::Read,
-                    [System.IO.FileShare]::Read,
-                    1MB,
-                    [System.IO.FileOptions]::SequentialScan
-                )
-                $hasher = [System.Security.Cryptography.SHA256]::Create()
-                $cryptoStream = [System.Security.Cryptography.CryptoStream]::new(
-                    $inStream,
-                    $hasher,
-                    [System.Security.Cryptography.CryptoStreamMode]::Read,
-                    $true
-                )
-                $reader = [System.IO.StreamReader]::new($cryptoStream, [System.Text.Encoding]::UTF8, $false, 1MB, $true)
-                while ($null -ne ($line = $reader.ReadLine())) {
-                    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-                    if ($writtenCount -gt 0) {
-                        $writer.Write(',')
-                    }
-                    if ($hasDefaults) {
-                        $doc = [System.Text.Json.JsonDocument]::Parse($line, $jsonDocOpts)
-                        try {
-                            $rootEl = $doc.RootElement
-                            $needsRewrite = $false
-                            if ($rootEl.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
-                                foreach ($dk in $DefaultRootProperties.Keys) {
-                                    $existing = [System.Text.Json.JsonElement]::new()
-                                    if (-not $rootEl.TryGetProperty([string]$dk, [ref]$existing) -or
-                                        $existing.ValueKind -eq [System.Text.Json.JsonValueKind]::Null -or
-                                        ($existing.ValueKind -eq [System.Text.Json.JsonValueKind]::String -and [string]::IsNullOrEmpty($existing.GetString()))) {
-                                        $needsRewrite = $true
-                                        break
-                                    }
-                                }
-                            }
-                            if ($needsRewrite) {
-                                $rewriteMem.SetLength(0)
-                                $jw = [System.Text.Json.Utf8JsonWriter]::new($rewriteMem, $jsonWriterOpts)
-                                try {
-                                    $jw.WriteStartObject()
-                                    $presentKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                                    foreach ($prop in $rootEl.EnumerateObject()) {
-                                        if ($DefaultRootProperties.ContainsKey($prop.Name) -and
-                                            ($prop.Value.ValueKind -eq [System.Text.Json.JsonValueKind]::Null -or
-                                            ($prop.Value.ValueKind -eq [System.Text.Json.JsonValueKind]::String -and [string]::IsNullOrEmpty($prop.Value.GetString())))) {
-                                            $jw.WritePropertyName($prop.Name)
-                                            $jw.WriteStringValue([string]$DefaultRootProperties[$prop.Name])
-                                            [void]$presentKeys.Add($prop.Name)
-                                        } else {
-                                            $jw.WritePropertyName($prop.Name)
-                                            $prop.Value.WriteTo($jw)
-                                            [void]$presentKeys.Add($prop.Name)
-                                        }
-                                    }
-                                    foreach ($dk in $DefaultRootProperties.Keys) {
-                                        if (-not $presentKeys.Contains([string]$dk)) {
-                                            $jw.WritePropertyName([string]$dk)
-                                            $jw.WriteStringValue([string]$DefaultRootProperties[$dk])
-                                        }
-                                    }
-                                    $jw.WriteEndObject()
-                                    $jw.Flush()
-                                } finally {
-                                    $jw.Dispose()
-                                }
-                                $writer.Write([System.Text.Encoding]::UTF8.GetString($rewriteMem.GetBuffer(), 0, [int]$rewriteMem.Length))
-                            } else {
-                                $writer.Write($line)
-                            }
-                        } finally {
-                            $doc.Dispose()
-                        }
-                    } else {
-                        $writer.Write($line)
-                    }
-                    $writtenCount++
-                    $partLineCount++
-                }
-                $drainBuffer = [byte[]]::new(4096)
-                while ($cryptoStream.Read($drainBuffer, 0, $drainBuffer.Length) -gt 0) { }
-
-                $actualHash = [Convert]::ToHexString($hasher.Hash).ToLowerInvariant()
-                if ($actualHash -ne ([string]$part.FileSha256).ToLowerInvariant()) {
-                    throw "Timeline chunk '$($part.FilePath)' failed SHA-256 integrity verification during export."
-                }
-                if ($partLineCount -ne [long]$part.EventCount) {
-                    throw "Timeline chunk '$($part.FilePath)' event count mismatch during export."
-                }
-            } finally {
-                if ($null -ne $reader) { $reader.Dispose() }
-                if ($null -ne $cryptoStream) { $cryptoStream.Dispose() }
-                if ($null -ne $hasher) { $hasher.Dispose() }
-                if ($null -ne $inStream) { $inStream.Dispose() }
-            }
-        }
-
-        foreach ($extraLine in @($ExtraJsonLines)) {
-            if ([string]::IsNullOrWhiteSpace($extraLine)) { continue }
-            if ($writtenCount -gt 0) {
-                $writer.Write(',')
-            }
-            $writer.Write($extraLine)
-            $writtenCount++
-        }
-
-        $writer.Write(']')
-        $writer.Flush()
-        $writer.Dispose()
-        $writer = $null
-        $outStream.Flush()
-        $outStream.Dispose()
-        $outStream = $null
-
-        [System.IO.File]::Move($tempPath, $DestinationPath, $true)
-        return $writtenCount
-    } catch {
-        if ($null -ne $writer) { $writer.Dispose() }
-        if ($null -ne $outStream) { $outStream.Dispose() }
-        if (Test-Path -LiteralPath $tempPath) {
-            try { [System.IO.File]::Delete($tempPath) } catch { Write-Verbose "Could not delete temporary export '$tempPath': $_" }
-        }
-        throw
-    } finally {
-        if ($null -ne $rewriteMem) { $rewriteMem.Dispose() }
     }
 }

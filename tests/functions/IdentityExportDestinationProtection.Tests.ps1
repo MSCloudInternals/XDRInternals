@@ -1,6 +1,9 @@
 ﻿Describe 'Identity export destination protection' {
     BeforeAll {
         function New-IdentityDestinationFixture {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Creates only Pester TestDrive fixtures.')]
+            [OutputType([hashtable])]
+            [CmdletBinding()]
             param([string]$Root, [string]$State, [bool]$Replacement = $true, [string]$Destination = 'A')
             $root = Join-Path $Root ([guid]::NewGuid().ToString('N'))
             $null = New-Item $root -ItemType Directory
@@ -230,34 +233,93 @@
         [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.New
         (Get-Content "$($fixture.Output).manifest.json" -Raw | ConvertFrom-Json).State | Should -Be 'Complete'
     }
-    It 'rechecks the destination after merging before normal publication' {
-        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Failed
-        Mock Merge-XdrTimelineNdjsonPart {
-            param($Part, $DestinationPath)
-            InModuleScope XDRInternals -Parameters @{ Part = $Part; DestinationPath = $DestinationPath } {
-                $result = & $script:DestinationRealMerge -Part $Part -DestinationPath $DestinationPath
-                [IO.File]::WriteAllText(($DestinationPath -replace '\.partial$', ''), "{`"id`":`"C`"}`n")
-                $result
-            }
-        } -ModuleName XDRInternals
+    It 'rejects a Publishing partial whose new hash no longer matches the completed part' {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
+        $partial = "$($fixture.Output).partial"
+        [IO.File]::WriteAllText($partial, $fixture.Changed)
+        $fixture.Manifest.Summary.FileSha256 = (Get-FileHash -LiteralPath $partial).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$($fixture.Output).manifest.json", ($fixture.Manifest | ConvertTo-Json -Depth 20))
         $arguments = $fixture.Arguments
-        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*destination*'
-        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Changed
+
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*sidecar*'
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
         [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
-        [IO.File]::ReadAllText("$($fixture.Output).partial") | Should -BeExactly $fixture.New
+        [IO.File]::ReadAllText($partial) | Should -BeExactly $fixture.Changed
     }
+
+    It 'rejects a false summary event count in <State>' -ForEach @(
+        @{ State = 'Publishing' }
+        @{ State = 'Complete' }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
+        if ($State -eq 'Complete') {
+            [IO.File]::Move("$($fixture.Output).partial", $fixture.Output, $true)
+        }
+        $fixture.Manifest.State = $State
+        $fixture.Manifest.Summary.EventCount = 99
+        [IO.File]::WriteAllText("$($fixture.Output).manifest.json", ($fixture.Manifest | ConvertTo-Json -Depth 20))
+        $arguments = $fixture.Arguments
+
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*summary does not match*'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+    }
+
+    It 'preserves an altered completed part during <State> validation (Force=<Forced>)' -ForEach @(
+        @{ State = 'Publishing'; Forced = $false }
+        @{ State = 'Publishing'; Forced = $true }
+        @{ State = 'Failed'; Forced = $true }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State $State
+        [IO.File]::WriteAllText($fixture.Part, $fixture.Changed)
+        $arguments = $fixture.Arguments
+
+        { Export-XdrIdentityUserTimeline @arguments -Force:$Forced } | Should -Throw '*parts directory*'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.Changed
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
+    }
+
+    It 'preserves verified parts when the normal publication fails its post-move check' {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State InProgress
+        Mock Test-XdrTimelineMergedNdjsonFile { $true } -ModuleName XDRInternals
+        $publishedPath = $fixture.Output
+        Mock Test-XdrTimelineMergedNdjsonFile {
+            [IO.File]::WriteAllText($FilePath, "{`"id`":`"C`"}`n")
+            return $false
+        } -ModuleName XDRInternals -ParameterFilter { $FilePath -eq $publishedPath }
+
+        $arguments = $fixture.Arguments
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*failed validation after publication*'
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        ([IO.File]::ReadAllText("$publishedPath.manifest.json") | ConvertFrom-Json).State | Should -BeExactly 'Publishing'
+        Should -Invoke Test-XdrTimelineMergedNdjsonFile -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $FilePath -eq $publishedPath
+        }
+    }
+
+    It 'rejects a FIFO sidecar without opening it' -Skip:$IsWindows {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
+        $path = "$($fixture.Output).partial"
+        [IO.File]::Delete($path)
+        & mkfifo $path
+        $LASTEXITCODE | Should -Be 0
+        try {
+            $arguments = $fixture.Arguments
+            { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*non-file sidecar*'
+            [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        } finally {
+            [IO.File]::Delete($path)
+        }
+    }
+
     It 'rechecks the destination after validating a Publishing partial' {
         $fixture = New-IdentityDestinationFixture -Root $TestDrive -State Publishing
-        $script:PartialHash = (Get-FileHash "$($fixture.Output).partial").Hash
-        Mock Get-FileHash {
-            param($LiteralPath, $Algorithm)
-            Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
+        Mock Test-XdrTimelineMergedNdjsonFile {
+            (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash -eq $Summary.FileSha256
         } -ModuleName XDRInternals
-        Mock Get-FileHash {
-            param($LiteralPath)
-            [IO.File]::WriteAllText(($LiteralPath -replace '\.partial$', ''), "{`"id`":`"C`"}`n")
-            [pscustomobject]@{ Hash = $script:PartialHash }
-        } -ModuleName XDRInternals -ParameterFilter { $LiteralPath -like '*.partial' }
+        Mock Test-XdrTimelineMergedNdjsonFile {
+            [IO.File]::WriteAllText(($FilePath -replace '\.partial$', ''), "{`"id`":`"C`"}`n")
+            return $true
+        } -ModuleName XDRInternals -ParameterFilter { $FilePath -like '*.partial' }
         $arguments = $fixture.Arguments
         { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*destination*'
         [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Changed
@@ -272,6 +334,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $part = Join-Path $sharedParameters.PartsPath $chunk.FileName
                 [IO.File]::WriteAllText($part, "{`"id`":`"B`"}`n")
                 [pscustomobject]@{ Success = $true; ChunkIndex = $chunk.Index; EventCount = 1; PageCount = 1; RetryCount = 0; RewindCount = 0; FileBytes = (Get-Item $part).Length; FileSha256 = (Get-FileHash $part).Hash.ToLowerInvariant(); MissingTimestampCount = 0; BoundaryTimestampCount = 0; DuplicateRepresentationCount = 0; ElapsedSeconds = 0 }
@@ -303,6 +366,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 if ($chunk.Index -eq 1) {
                     return [pscustomobject]@{ Success = $false; ChunkIndex = 1; EventCount = 0; PageCount = 0; RetryCount = 0; RewindCount = 0; DuplicateRepresentationCount = 0; ElapsedSeconds = 0; Error = 'synthetic interruption'; FailureClass = 'PermanentHttp' }
                 }
@@ -324,6 +388,7 @@
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 if ($chunk.Index -eq 0) { throw 'Completed replacement part was recollected' }
                 $part = Join-Path $sharedParameters.PartsPath $chunk.FileName
                 [IO.File]::WriteAllText($part, "{`"id`":`"B`"}`n")

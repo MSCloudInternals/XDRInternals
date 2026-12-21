@@ -46,7 +46,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'uses exclusive API bounds to implement a logical half-open interval' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{
                 StatusCode = 200
                 Body       = '{"count":1,"data":[{"EventId":"lower","Timestamp":"2026-01-01T00:00:00Z","Id":"raw"}],"errors":{}}'
@@ -82,10 +81,14 @@ Describe 'Export-XdrIdentityUserTimeline' {
         }
     }
 
-    It 'fails closed on nonempty service errors' {
-        $server = Open-XdrTimelineLoopbackServer -Handler {
+    It 'fails closed on <Scenario>' -ForEach @(
+        @{ Scenario = 'nonempty service errors'; Body = '{"count":0,"data":[],"errors":{"backend":"partial"}}'; Message = '*service errors*' }
+        @{ Scenario = 'duplicate envelope keys'; Body = '{"errors":{"message":"partial"},"count":0,"data":[],"errors":{}}'; Message = '*duplicate envelope property*' }
+    ) {
+        $server = Open-XdrTimelineLoopbackServer -State @{ Body = $Body } -Handler {
             param($req, $st)
-            return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{"backend":"partial"}}' }
+            [void]$req
+            return @{ StatusCode = 200; Body = $st.Body }
         }
         try {
             $result = InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; BaseUrl = $server.BaseUrl } {
@@ -95,7 +98,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
             }
             $result.Success | Should -BeFalse
             $result.FailureClass | Should -Be 'PartialResponse'
-            $result.Error | Should -BeLike '*service errors*'
+            $result.Error | Should -BeLike $Message
             Test-Path -LiteralPath (Join-Path $TestDrive 'errors.ndjson') | Should -BeFalse
         } finally {
             Close-XdrTimelineLoopbackServer $server
@@ -108,6 +111,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     ) {
         $server = Open-XdrTimelineLoopbackServer -State @{ Reported = $Reported; Rows = $Rows } -Handler {
             param($req, $st)
+            [void]$req
             $events = @(1..$st.Rows | ForEach-Object { @{ EventId = $_; Timestamp = '2026-01-01T12:00:00Z' } })
             return @{ StatusCode = 200; Body = (@{ count = $st.Reported; data = $events; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
         }
@@ -130,6 +134,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'fails closed when a required response field is absent' -ForEach @('count', 'data', 'errors') {
         $server = Open-XdrTimelineLoopbackServer -State @{ MissingField = $_ } -Handler {
             param($req, $st)
+            [void]$req
             $resp = [ordered]@{ count = 0; data = @(); errors = @{} }
             $resp.Remove($st.MissingField)
             return @{ StatusCode = 200; Body = ($resp | ConvertTo-Json -Depth 10 -Compress) }
@@ -150,7 +155,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'rejects ascending events' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{
                 StatusCode = 200
                 Body       = '{"count":2,"data":[{"EventId":"a","Timestamp":"2026-01-01T01:00:00Z"},{"EventId":"b","Timestamp":"2026-01-01T02:00:00Z"}],"errors":{}}'
@@ -171,7 +175,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'retains a reused EventId when its timestamp differs' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{
                 StatusCode = 200
                 Body       = '{"count":2,"data":[{"EventId":"repeat","Timestamp":"2026-01-01T02:00:00Z"},{"EventId":"repeat","Timestamp":"2026-01-01T01:00:00Z"}],"errors":{}}'
@@ -192,7 +195,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'suppresses only request-volatile duplicate representations and retains the first raw object' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{
                 StatusCode = 200
                 Body       = '{"count":2,"data":[{"EventId":"same","Timestamp":"2026-01-01T00:20:00Z","Id":"first","RowNumber":1,"Description":"first description","Title":"Stable"},{"EventId":"same","Timestamp":"2026-01-01T00:20:00Z","Id":"second","RowNumber":9,"Description":"second description","Title":"Stable"}],"errors":{}}'
@@ -266,7 +268,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'fails rather than dropping an unpageable timestamp' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{
                 StatusCode = 200
                 Body       = '{"count":2,"data":[{"EventId":"first-a","Timestamp":"2026-01-01T00:20:00Z"},{"EventId":"first-b","Timestamp":"2026-01-01T00:20:00Z"}],"errors":{}}'
@@ -289,7 +290,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'withholds the complete oldest API second when fractional timestamps share it' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
+            param($req)
             $to = [long](($req.Body | ConvertFrom-Json).filters.Timeframe.between[1])
             $events = if ($to -eq 1767229200) {
                 @(
@@ -324,6 +325,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 $line = [string]::Format('{{"chunk":{0}}}{1}', [int]$chunk.Index, "`n")
                 [System.IO.File]::WriteAllText($filePath, $line, [System.Text.UTF8Encoding]::new($false))
@@ -361,6 +363,8 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$sharedParameters
+                [void]$statusMap
                 [PSCustomObject]@{
                     Success = $false; ChunkIndex = [int]$chunk.Index; EventCount = 0L; PageCount = 0
                     RetryCount = 0; RewindCount = 0; FileBytes = 0L; FileSha256 = $null
@@ -383,6 +387,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -405,7 +410,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'rounds subsecond logical bounds outward for the exclusive API' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"inside","Timestamp":"2026-01-01T00:00:01Z"}],"errors":{}}' }
         }
         try {
@@ -429,6 +433,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'retries transient transport failures but fails authentication without retrying' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Mode = 'transport'; Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $st.Calls++
             if ($st.Mode -eq 'transport') {
                 if ($st.Calls -eq 1) { return @{ AbortConnection = $true } }
@@ -465,6 +470,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'honors Retry-After when retrying a throttled request' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $st.Calls++
             if ($st.Calls -eq 1) {
                 return @{ StatusCode = 429; Body = '{"error":"throttled"}'; Headers = @{ 'Retry-After' = '7' } }
@@ -490,6 +496,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'retries a server failure but does not retry a permanent HTTP failure' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Mode = '503'; Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $st.Calls++
             if ($st.Mode -eq '503') {
                 if ($st.Calls -eq 1) { return @{ StatusCode = 503; Body = '{"error":"unavailable"}' } }
@@ -527,6 +534,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'discards an interval when service errors follow an earlier valid page' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $st.Calls++
             if ($st.Calls -eq 1) {
                 return @{
@@ -554,7 +562,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'rejects an out-of-range timestamp' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"outside","Timestamp":"2026-01-02T00:00:00Z"}],"errors":{}}' }
         }
         try {
@@ -574,6 +581,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'rejects an ordering reversal on a continuation page' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $st.Calls++
             if ($st.Calls -eq 1) {
                 return @{
@@ -603,7 +611,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
 
     It 'fails closed on a missing timestamp' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
             return @{ StatusCode = 200; Body = '{"count":1,"data":[{"EventId":"missing"}],"errors":{}}' }
         }
         try {
@@ -624,6 +631,8 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$sharedParameters
+                [void]$statusMap
                 [PSCustomObject]@{
                     Success = $false; ChunkIndex = [int]$chunk.Index; EventCount = 0L; PageCount = 0
                     RetryCount = 0; RewindCount = 0; FileBytes = 0L; FileSha256 = $null
@@ -680,6 +689,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
             if ($script:ResumePhase -eq 1) {
                 return {
                     param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
                     if ([int]$chunk.Index -eq 1) {
                         return [PSCustomObject]@{
                             Success = $false; ChunkIndex = 1; EventCount = 0L; PageCount = 0; RetryCount = 0
@@ -698,6 +708,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
             }
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"chunk`":$([int]$chunk.Index)}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -730,6 +741,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
             if ($script:AuthenticationPhase -eq 1) {
                 return {
                     param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
                     if ([int]$chunk.Index -eq 0) {
                         return [PSCustomObject]@{
                             Success = $false; ChunkIndex = 0; EventCount = 0L; PageCount = 0; RetryCount = 0
@@ -750,6 +762,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
             }
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"chunk`":$([int]$chunk.Index)}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -783,6 +796,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"recovered`":true}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -812,6 +826,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{`"valid`":true}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -833,6 +848,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Mock New-XdrIdentityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                [void]$statusMap
                 $filePath = Join-Path $sharedParameters.PartsPath ([string]$chunk.FileName)
                 [System.IO.File]::WriteAllText($filePath, "{}`n", [System.Text.UTF8Encoding]::new($false))
                 [PSCustomObject]@{
@@ -854,6 +870,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     It 'cancels sibling in-flight workers promptly when any chunk hits HTTP 401' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
             param($req, $st)
+            [void]$req
             $call = ++$st.Calls
             if ($call -eq 1) {
                 return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
@@ -877,7 +894,25 @@ Describe 'Export-XdrIdentityUserTimeline' {
         }
     }
 
-    It 'detects tampered chunk files in Read-XdrTimelineVerifiedChunk and Write-XdrTimelineJsonArrayFromPart' {
+    It 'distinguishes differently cased timestamp properties when hashing timeline events' {
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":2,"data":[{"EventId":"x","Timestamp":"2026-01-01T00:00:01Z","timestamp":"first"},{"EventId":"x","Timestamp":"2026-01-01T00:00:01Z","timestamp":"second"}],"errors":{}}' }
+        }
+        try {
+            $result = InModuleScope XDRInternals -Parameters @{ Root = $TestDrive; BaseUrl = $server.BaseUrl } {
+                $chunk = [pscustomobject]@{ Index = 0; FromDate = [datetime]'2026-01-01T00:00:00Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = 'case.ndjson' }
+                $shared = @{ PartsPath = $Root; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'fixture' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 10 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
+            $result.Success | Should -BeTrue -Because $result.Error
+            $result.EventCount | Should -Be 2
+            $result.DuplicateRepresentationCount | Should -Be 0
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
+    It 'rejects a verified chunk whose bytes changed after collection' {
         InModuleScope XDRInternals -Parameters @{ Root = $TestDrive } {
             $partFile = Join-Path $Root 'tampered.ndjson'
             $content = '{"EventId":"a","Timestamp":"2026-01-01T00:00:01Z"}' + "`n"
@@ -893,12 +928,6 @@ Describe 'Export-XdrIdentityUserTimeline' {
             [System.IO.File]::WriteAllText($partFile, $tampered, [System.Text.UTF8Encoding]::new($false))
             { Read-XdrTimelineVerifiedChunk -FilePath $partFile -ExpectedSha256 $goodHash -ExpectedEventCount 1 } |
                 Should -Throw -ExpectedMessage '*SHA-256 integrity verification*'
-
-            $destFile = Join-Path $Root 'dest-untouched.json'
-            [System.IO.File]::WriteAllText($destFile, 'original', [System.Text.UTF8Encoding]::new($false))
-            { Write-XdrTimelineJsonArrayFromPart -Parts @([PSCustomObject]@{ FilePath = $partFile; FileSha256 = $goodHash; EventCount = 1 }) -DestinationPath $destFile } |
-                Should -Throw -ExpectedMessage '*SHA-256 integrity verification*'
-            [System.IO.File]::ReadAllText($destFile) | Should -BeExactly 'original'
         }
     }
 }

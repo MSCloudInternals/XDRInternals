@@ -22,8 +22,16 @@ Describe 'Identity export exact lower-bound tolerance' {
             @{ Case = 'echo colliding with logical range fails'; From = '02.0'; To = '04.0'; Pages = @('02.0'); Size = 10; Expected = @(); Success = $false; Error = '*exclusive interval*'; Collision = $true }
         )) { $case }
     ) {
+        if ($Collision) {
+            Mock Get-XdrIdentityTimelineCeilingUnixSecond {
+                $second = [datetimeoffset]::new($Value.ToUniversalTime()).ToUnixTimeSeconds()
+                if ($second -eq 1767225602L) { return 1767225603L }
+                return $second
+            } -ModuleName XDRInternals
+        }
         $server = Open-XdrTimelineLoopbackServer -State @{ Pages = $Pages; PageIndex = 0 } -Handler {
             param($req, $st)
+            [void]$req
             if ($st.PageIndex -ge $st.Pages.Count) {
                 return @{ StatusCode = 500; Body = '{"error":"Unexpected extra page"}' }
             }
@@ -33,13 +41,12 @@ Describe 'Identity export exact lower-bound tolerance' {
             return @{ StatusCode = 200; Body = (@{ count = $rows.Count; data = $rows; errors = @{} } | ConvertTo-Json -Depth 10 -Compress) }
         }
         try {
-            $result = InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; BaseUrl = $server.BaseUrl; From = $From; To = $To; Size = $Size; Collision = [bool]$Collision } {
+            $result = InModuleScope XDRInternals -Parameters @{ Root = $caseRoot; BaseUrl = $server.BaseUrl; From = $From; To = $To; Size = $Size } {
                 $chunk = [pscustomobject]@{ Index = 0; FromDate = [datetime]"2026-01-01T00:00:${From}Z"; ToDate = [datetime]"2026-01-01T00:00:${To}Z"; FileName = 'part.ndjson' }
                 $shared = @{
                     PartsPath = $Root; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'synthetic' }
                     CookieData = @(); HeadersData = @{}; PageSize = $Size; MaxRetries = 1; RequestTimeoutSeconds = 10
                 }
-                if ($Collision) { $shared.RequestFromUnixOverride = 1767225602L }
                 $run = New-XdrIdentityTimelineExportWorker
                 & $run $chunk $shared ([Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
             }
@@ -67,7 +74,7 @@ Describe 'Identity export exact lower-bound tolerance' {
 
     It 'keeps adjacent half-open sets exact with lower-bound echoes' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
-            param($req, $st)
+            param($req)
             $bounds = ($req.Body | ConvertFrom-Json).filters.Timeframe.between
             $from = [datetimeoffset]::FromUnixTimeSeconds($bounds[0]).UtcDateTime
             $to = [datetimeoffset]::FromUnixTimeSeconds($bounds[1]).UtcDateTime

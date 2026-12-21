@@ -335,15 +335,16 @@
             throw 'Bounded Cloud Apps activity retrieval requires PowerShell 7.1 or later.'
         }
 
-        foreach ($pathName in @('TempPath', 'ExportPath')) {
-            $pathValue = Get-Variable -Name $pathName -ValueOnly
-            if ($pathValue) {
-                $provider = $drive = $null
-                $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($pathValue, [ref]$provider, [ref]$drive)
-                if ($provider.Name -ne 'FileSystem') { throw "$pathName must use the FileSystem provider." }
-                Set-Variable -Name $pathName -Value $resolved
-            }
+        $resolveFileSystemPath = {
+            param([string]$Value, [string]$ParameterName)
+
+            $provider = $drive = $null
+            $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Value, [ref]$provider, [ref]$drive)
+            if ($provider.Name -ne 'FileSystem') { throw "$ParameterName must use the FileSystem provider." }
+            return $resolved
         }
+        if ($TempPath) { $TempPath = & $resolveFileSystemPath $TempPath 'TempPath' }
+        if ($ExportPath) { $ExportPath = & $resolveFileSystemPath $ExportPath 'ExportPath' }
 
         $baseTempPath = if ($TempPath) { $TempPath } else { Join-Path ([IO.Path]::GetTempPath()) 'XdrCloudAppsTimeline' }
         $runTempPath = Join-Path $baseTempPath ([guid]::NewGuid().ToString('N'))

@@ -371,15 +371,24 @@
                 userIdentifiers    = if ($null -ne $userIdentifiers -and $userIdentifiers.Count -gt 0) { $userIdentifiers } else { @{} }
             }
 
-            try {
-                $filterResponse = Invoke-XdrPortalRequest `
-                    -Uri $filterOptionsUri `
-                    -Method Post `
-                    -Body ($filterBody | ConvertTo-Json -Depth 10) `
-                    -WebSession $script:session `
-                    -Headers $mdiHeaders `
-                    -ErrorAction Stop
+            # Keep terminating transport errors out of the caller's pipeline and ErrorVariable.
+            $filterRequest = {
+                try {
+                    $response = Invoke-XdrPortalRequest `
+                        -Uri $filterOptionsUri `
+                        -Method Post `
+                        -Body ($filterBody | ConvertTo-Json -Depth 10) `
+                        -WebSession $script:session `
+                        -Headers $mdiHeaders `
+                        -ErrorAction Stop
+                    @{ Succeeded = $true; Response = $response }
+                } catch {
+                    @{ Succeeded = $false }
+                }
+            }.InvokeReturnAsIs()
 
+            if ($filterRequest.Succeeded) {
+                $filterResponse = $filterRequest.Response
                 $scopeLabel = if ($isGlobalListEventTypes) { 'Global' } else { 'User' }
                 if ($isGlobalListEventTypes) {
                     Write-Information 'Available global event types for the selected time range:' -InformationAction Continue
@@ -416,8 +425,8 @@
                     $item
                 }
                 return
-            } catch {
-                Write-Error -Message 'Failed to retrieve identity timeline filter options.' `
+            } else {
+                Write-Error -Exception ([System.InvalidOperationException]::new('Failed to retrieve identity timeline filter options.')) `
                     -ErrorId 'XdrIdentityTimelineFilterOptionsFailed' -Category ConnectionError
                 return
             }

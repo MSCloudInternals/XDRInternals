@@ -9,11 +9,6 @@ Describe 'Identity timeline event type listing' {
         Mock Get-XdrIdentityUser {
             [pscustomobject]@{ displayName = 'fixture'; ids = [pscustomobject]@{ upn = 'fixture@example.invalid' } }
         } -ModuleName XDRInternals
-        Mock Invoke-XdrPortalRequest {
-            $request = $Body | ConvertFrom-Json -AsHashtable
-            if ($request.userIdentifiers.Count -eq 0) { return @{ data = @() } }
-            @{ data = @(@{ Type = 'UserActivity' }, @{ Type = 'Alerts' }) }
-        } -ModuleName XDRInternals
     }
 
     It 'lists <Scope> event types with <Range>' -ForEach @(
@@ -24,6 +19,11 @@ Describe 'Identity timeline event type listing' {
         @{ Scope = 'Global'; Range = 'last N days' }
         @{ Scope = 'Global'; Range = 'default dates' }
     ) {
+        Mock Invoke-XdrPortalRequest {
+            $request = $Body | ConvertFrom-Json -AsHashtable
+            if ($request.userIdentifiers.Count -eq 0) { return @{ data = @() } }
+            @{ data = @(@{ Type = 'UserActivity' }, @{ Type = 'Alerts' }) }
+        } -ModuleName XDRInternals
         $parameters = if ($Range -eq 'fixed dates') {
             @{ FromDate = [datetime]'2026-01-01T00:00:00Z'; ToDate = [datetime]'2026-01-02T00:00:00Z' }
         } elseif ($Range -eq 'last N days') {
@@ -50,17 +50,44 @@ Describe 'Identity timeline event type listing' {
         }
     }
 
-    It 'reports a sanitized error when the filter options API rejects the request' {
-        Mock Invoke-XdrPortalRequest { throw 'HTTP 400 with sensitive fixture details' } -ModuleName XDRInternals
+    It 'reports only the sanitized error after <Failure>' -ForEach @(
+        @{ Failure = 'a mocked exception'; Loopback = $false }
+        @{ Failure = 'an HTTP 400 response'; Loopback = $true }
+    ) {
+        $server = $null
+        try {
+            if ($Loopback) {
+                $server = Open-XdrTimelineLoopbackServer -Handler {
+                    @{ StatusCode = 400; Body = '{"message":"sensitive fixture details"}' }
+                }
+                $loopbackUri = "$($server.BaseUrl)/timeline/FilterOptions/mtp"
+                Mock Invoke-RestMethod {
+                    Microsoft.PowerShell.Utility\Invoke-RestMethod -Uri $loopbackUri -Method $Method -Body $Body -ContentType $ContentType -ErrorAction Stop
+                } -ModuleName XDRInternals
+            } else {
+                Mock Invoke-XdrPortalRequest {
+                    throw [System.InvalidOperationException]::new('sensitive fixture details')
+                } -ModuleName XDRInternals
+            }
 
-        $errors = @()
-        $result = @(Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction SilentlyContinue -ErrorVariable errors)
-        $result | Should -HaveCount 0
-        $reported = @($errors | Where-Object FullyQualifiedErrorId -Like 'XdrIdentityTimelineFilterOptionsFailed,*')
-        $reported | Should -HaveCount 1
-        $reported[0].Exception.Message | Should -BeExactly 'Failed to retrieve identity timeline filter options.'
-        { Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction Stop } |
-            Should -Throw -ExpectedMessage 'Failed to retrieve identity timeline filter options.'
+            $errors = @()
+            $result = @(Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction SilentlyContinue -ErrorVariable errors)
+            $result | Should -HaveCount 0
+            $errors | Should -HaveCount 1
+            $errors[0].FullyQualifiedErrorId | Should -BeExactly 'XdrIdentityTimelineFilterOptionsFailed,Get-XdrIdentityUserTimeline'
+            $errors[0].Exception.Message | Should -BeExactly 'Failed to retrieve identity timeline filter options.'
+            $errors[0].Exception.InnerException | Should -BeNullOrEmpty
+            $errors[0].ErrorDetails | Should -BeNullOrEmpty
+            foreach ($record in $errors) {
+                $record.Exception.Message | Should -Not -Match 'sensitive fixture details'
+                $record.ErrorDetails.Message | Should -Not -Match 'sensitive fixture details'
+            }
+            if ($Loopback) { $server.Requests.Count | Should -Be 1 }
+            { Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -ListEventTypes -ErrorAction Stop } |
+                Should -Throw -ExpectedMessage 'Failed to retrieve identity timeline filter options.'
+        } finally {
+            if ($null -ne $server) { Close-XdrTimelineLoopbackServer $server }
+        }
     }
 }
 

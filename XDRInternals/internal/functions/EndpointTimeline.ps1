@@ -74,7 +74,7 @@ function Write-XdrCanonicalJsonElement {
                 if ($ExcludeRootPageMergeFields -and ($p.Name -ceq 'MergedItemsReportIds' -or $p.Name -ceq 'MergedItemsReportIdsToTimes')) {
                     continue
                 }
-                if ($ExcludeRootEphemeralReportId -and $p.Name -ceq 'ReportId') {
+                if ($ExcludeRootEphemeralReportId -and ($p.Name -ceq 'ReportId' -or $p.Name -ceq 'CyberActionType')) {
                     continue
                 }
                 $props.Add($p)
@@ -1192,8 +1192,9 @@ function Invoke-XdrEndpointTimelineChunk {
                         }
                     }
 
-                    # Pass 1B: OneCyber rows (ActionType=OneCyber & JSON bool IsCyberData=true) receive a fresh
-                    # ephemeral ReportId/MergedItemsReportIds per HTTP query while all other payload fields stay identical.
+                    # Pass 1B: OneCyber rows (ActionType=OneCyber & JSON bool IsCyberData=true) receive ephemeral
+                    # ReportId/MergedItemsReportIds/CyberActionType per HTTP query while all other payload fields stay
+                    # identical; Defender's 1-tick probe may also return a strict subset of already-emitted OneCyber rows.
                     if ($unmatchedSeen.Count -gt 0 -and $unmatchedProbe.Count -gt 0) {
                         $oneCyberSeen = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[System.Text.Json.JsonElement]]]::new([System.StringComparer]::Ordinal)
                         $stillUnmatchedSeen = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
@@ -1211,6 +1212,7 @@ function Invoke-XdrEndpointTimelineChunk {
 
                         if ($oneCyberSeen.Count -gt 0) {
                             $stillUnmatchedProbe = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
+                            $unmatchedProbeOneCyberCount = 0
                             foreach ($probeEl in $unmatchedProbe) {
                                 if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $probeEl) {
                                     $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $probeEl -ExcludePageMergeFields -ExcludeEphemeralReportId
@@ -1218,17 +1220,31 @@ function Invoke-XdrEndpointTimelineChunk {
                                         $oneCyberSeen[$cyberKey].RemoveAt($oneCyberSeen[$cyberKey].Count - 1)
                                         continue
                                     }
+                                    $unmatchedProbeOneCyberCount++
                                 }
                                 $stillUnmatchedProbe.Add($probeEl)
                             }
-                            foreach ($remList in $oneCyberSeen.Values) {
-                                foreach ($el in $remList) {
-                                    $stillUnmatchedSeen.Add($el)
+                            # If Defender's 1-tick probe returned a strict subset of already-emitted OneCyber rows
+                            # (zero unexplained probe OneCyber rows), do not fail the chunk for rows already emitted.
+                            if ($unmatchedProbeOneCyberCount -gt 0) {
+                                foreach ($remList in $oneCyberSeen.Values) {
+                                    foreach ($el in $remList) {
+                                        $stillUnmatchedSeen.Add($el)
+                                    }
                                 }
                             }
                             $unmatchedSeen = $stillUnmatchedSeen
                             $unmatchedProbe = $stillUnmatchedProbe
                         }
+                    } elseif ($unmatchedSeen.Count -gt 0 -and $unmatchedProbe.Count -eq 0) {
+                        # Strict subset where probe omitted already-emitted OneCyber row(s) and returned zero unmatched probe rows.
+                        $stillUnmatchedSeen = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
+                        foreach ($seenEl in $unmatchedSeen) {
+                            if (-not (Test-XdrEndpointTimelineIsOneCyberEvent -Element $seenEl)) {
+                                $stillUnmatchedSeen.Add($seenEl)
+                            }
+                        }
+                        $unmatchedSeen = $stillUnmatchedSeen
                     }
 
                     # Pass 2: order-independent maximum bipartite matching (residual first, with per-ReportId full-graph fallback)
@@ -1298,12 +1314,14 @@ function Invoke-XdrEndpointTimelineChunk {
                             }
 
                             $probeById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
+                            $unmatchedProbeOneCyberFull = 0
                             foreach ($el in $probeExactElements) {
                                 if (Test-XdrEndpointTimelineIsOneCyberEvent -Element $el) {
                                     $cyberKey = Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields -ExcludeEphemeralReportId
                                     if ($seenOneCyber.ContainsKey($cyberKey) -and $seenOneCyber[$cyberKey] -gt 0) {
                                         $seenOneCyber[$cyberKey] = $seenOneCyber[$cyberKey] - 1
                                     } else {
+                                        $unmatchedProbeOneCyberFull++
                                         $missingToEmit.Add($el)
                                     }
                                     continue
@@ -1330,7 +1348,9 @@ function Invoke-XdrEndpointTimelineChunk {
 
                             $unmatchedTotal = 0
                             foreach ($remCount in $seenNoId.Values) { $unmatchedTotal += $remCount }
-                            foreach ($remCount in $seenOneCyber.Values) { $unmatchedTotal += $remCount }
+                            if ($unmatchedProbeOneCyberFull -gt 0) {
+                                foreach ($remCount in $seenOneCyber.Values) { $unmatchedTotal += $remCount }
+                            }
                             foreach ($kv in $seenById.GetEnumerator()) {
                                 $rid = $kv.Key
                                 $sList = $kv.Value

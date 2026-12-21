@@ -162,6 +162,22 @@ function Get-XdrPortalPageCount {
         throw "Invalid inventory response for $DisplayName (page $PageIndex)."
     }
 
+    foreach ($field in 'error', 'errors') {
+        $failureDetail = $Response.$field
+        $baseDetail = $failureDetail
+        if ($failureDetail -is [psobject]) { $baseDetail = $failureDetail.PSObject.BaseObject }
+        if ($null -eq $baseDetail -or
+            ($baseDetail -is [string] -and [string]::IsNullOrWhiteSpace($baseDetail)) -or
+            ($baseDetail -is [array] -and $baseDetail.Length -eq 0) -or
+            ($baseDetail -is [System.Collections.IDictionary] -and $baseDetail.get_Count() -eq 0) -or
+            ($baseDetail -is [System.Management.Automation.PSCustomObject] -and
+                $null -eq ($failureDetail.PSObject.Properties | Select-Object -First 1))) {
+            continue
+        }
+
+        throw "Invalid inventory response for $DisplayName (page $PageIndex). The portal reported an error."
+    }
+
     $count = $Response.$CountProperty
     if (($count -is [int] -or $count -is [long]) -and $count -ge 0) {
         return [long]$count

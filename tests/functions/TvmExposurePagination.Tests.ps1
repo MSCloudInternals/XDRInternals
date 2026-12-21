@@ -267,6 +267,49 @@ Describe 'Migrated TVM and Exposure requests' {
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
+    It 'rejects <Name> on page one without disclosing details or writing cache' -ForEach @(
+        @{ Name = 'an error with null results'; Payload = '{"error":{"code":"ServiceUnavailable"},"results":null}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'an error with a zero count'; Payload = '{"error":{"code":"ServiceUnavailable"},"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'an error with an empty inventory'; Payload = '{"error":{"code":"ServiceUnavailable"},"results":[],"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'an errors array with an empty inventory'; Payload = '{"errors":[{"code":"ServiceUnavailable"}],"results":[],"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'a string error with an empty inventory'; Payload = '{"error":"ServiceUnavailable","results":[],"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'a boolean error with an empty inventory'; Payload = '{"error":false,"results":[],"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+        @{ Name = 'an error on a Change Events count read'; Payload = '{"error":{"code":"ServiceUnavailable"},"numOfResults":0}'; Cmdlet = 'Get-XdrVulnerabilityManagementChangeEvents' }
+        @{ Name = 'an error on a strict count read'; Payload = '{"error":{"code":"ServiceUnavailable"},"numOfResults":0}'; Cmdlet = 'Get-XdrVulnerabilityManagementVulnerabilities' }
+        @{ Name = 'a false success flag with an empty inventory'; Payload = '{"success":false,"results":[],"numOfResults":0}'; Cmdlet = 'Get-XdrExposureManagementRecommendations' }
+    ) {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest { ConvertFrom-Json -InputObject $Payload } -ModuleName XDRInternals
+
+        $options = if ($Cmdlet -eq 'Get-XdrExposureManagementRecommendations') { @{} } else { @{ CountOnly = $true } }
+        $failure = { & $Cmdlet @options -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage '*Invalid inventory response*page 1*' -PassThru
+        ($failure | Out-String) | Should -Not -Match 'ServiceUnavailable'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'accepts and caches a valid empty inventory with <Name>' -ForEach @(
+        @{ Name = 'a null error'; Payload = '{"error":null,"results":[],"numOfResults":0}' }
+        @{ Name = 'an empty error string'; Payload = '{"error":"","results":[],"numOfResults":0}' }
+        @{ Name = 'a whitespace error string'; Payload = '{"error":"  ","results":[],"numOfResults":0}' }
+        @{ Name = 'an empty errors array'; Payload = '{"errors":[],"results":[],"numOfResults":0}' }
+        @{ Name = 'an empty error object'; Payload = '{"error":{},"results":[],"numOfResults":0}' }
+        @{ Name = 'an empty error hashtable'; Payload = $null }
+    ) {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            if ($null -eq $Payload) { return @{ error = @{}; results = @(); numOfResults = 0 } }
+            ConvertFrom-Json -InputObject $Payload
+        }
+
+        Get-XdrExposureManagementRecommendations -CountOnly -ErrorAction Stop | Should -Be 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Value.numOfResults -eq 0 -and $Value.results.Count -eq 0
+        }
+    }
+
     It 'rejects a <Name> total when rows are present without writing cache' -ForEach @(
         @{ Name = 'missing'; Response = @{ results = @(@{ id = 'fixture' }) } }
         @{ Name = 'null'; Response = @{ results = @(@{ id = 'fixture' }); numOfResults = $null } }

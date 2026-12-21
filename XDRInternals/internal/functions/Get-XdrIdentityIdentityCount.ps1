@@ -51,9 +51,9 @@
         }
 
         try {
-            $uri = 'https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities/count'
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/identities/count"
             Write-Verbose "Retrieving XDR identity count (SearchText: '$SearchText')"
-            $response = Invoke-RestMethod -Uri $uri -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10) -WebSession $WebSession -Headers $Headers -ErrorAction Stop
+            $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10) -WebSession $WebSession -Headers $Headers -ErrorAction Stop
         } catch {
             Write-Error -Exception $_.Exception `
                 -ErrorId 'XdrIdentityIdentityCountRequestFailed' `

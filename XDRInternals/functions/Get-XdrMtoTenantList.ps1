@@ -67,8 +67,6 @@
             Write-Verbose "Added mtoproxyurl header: MTO"
             $XdrTenants = Invoke-XdrPortalRequest -Method Get -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtoapi/tenants/TenantPicker" -ContentType "application/json" -WebSession $script:session -Headers $customHeaders | Select-Object -ExpandProperty tenantInfoList
             Set-XdrCache -CacheKey "XdrTenants" -Value $XdrTenants -TTLMinutes 30
-            # Reset web session to avoid issues with custom headers in subsequent calls
-            Set-XdrConnectionSettings -ResetWebSession
             return $XdrTenants
         } catch {
             throw "Failed to retrieve XDR Tenants: $($_.Exception.Message)"

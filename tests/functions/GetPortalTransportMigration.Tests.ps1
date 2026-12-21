@@ -153,6 +153,148 @@ Describe 'Migrated Get cmdlets on a configured portal' {
             }
         }
 
+        It 'routes the identity inventory count and pages through the same isolated portal session' {
+            Mock Invoke-RestMethod {
+                foreach ($key in $Headers.Keys) { $WebSession.Headers[$key] = $Headers[$key] }
+                if ($Uri.AbsolutePath.EndsWith('/count')) { return 1 }
+                if (($Body | ConvertFrom-Json).Skip -eq 0) {
+                    return [pscustomobject]@{ data = @([pscustomobject]@{ ids = @{ aad = 'fixture' } }) }
+                }
+                [pscustomobject]@{ data = @() }
+            }
+
+            $items = @(Get-XdrIdentityIdentity -All -Force -ErrorAction Stop)
+            $items | Should -HaveCount 1
+            Should -Invoke Invoke-RestMethod -Exactly -Times 3
+            Should -Invoke Invoke-RestMethod -Exactly -Times 3 -ParameterFilter {
+                $Uri.Host -eq 'security.microsoft.us' -and $MaximumRedirection -eq 0 -and
+                    $MaximumRetryCount -eq 0 -and $Method -eq 'Post' -and $Headers['m-package']
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri.AbsolutePath -eq '/apiproxy/mdi/identity/userapiservice/identities/count'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
+                $Uri.AbsolutePath -eq '/apiproxy/mdi/identity/userapiservice/identities'
+            }
+            [object]::ReferenceEquals($script:session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            foreach ($key in 'm-package', 'm-name', 'm-type', 'x-clientpage') {
+                $script:headers.ContainsKey($key) | Should -BeFalse
+                $script:session.Headers.ContainsKey($key) | Should -BeFalse
+            }
+        }
+
+        It 'routes stream discovery, category statistics, and both activity count segments to the configured portal' {
+            Mock Invoke-RestMethod {
+                foreach ($key in $Headers.Keys) { $WebSession.Headers[$key] = $Headers[$key] }
+                switch -Wildcard ($Uri.AbsolutePath) {
+                    '*/discovery/streams/' { [pscustomobject]@{ streams = @([pscustomobject]@{ _id = 'fixture'; displayName = 'Fixture' }) } }
+                    '*/discovery/category_stats/' { @{ data = [pscustomobject]@{ total = 2 } } }
+                    '*/count/' { [pscustomobject]@{ count = 1 } }
+                    default { throw 'Unexpected Cloud Apps request.' }
+                }
+            }
+            (Get-XdrCloudAppsDiscovery -Type CategoryStat -Force -ErrorAction Stop).total | Should -Be 2
+            $now = [datetime]::UtcNow
+            @(Get-XdrCloudAppsActivityTimeline -FromDate ($now.AddDays(-40)) -ToDate ($now.AddDays(-1)) -CountOnly -Force -ErrorAction Stop) |
+                Should -HaveCount 2
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4 -ParameterFilter {
+                $Uri.Host -eq 'security.microsoft.us' -and $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Uri.AbsolutePath -like '*/discovery/streams/'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Uri.AbsolutePath -like '*/discovery/category_stats/' -and $Uri.Query -like '*streamId=fixture&*'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
+                $Method -eq 'Post' -and $Uri.AbsolutePath -match '/(?:archived_)?activities/count/$' -and
+                    ($Body | ConvertFrom-Json).filters.date
+            }
+            [object]::ReferenceEquals($script:session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            $script:session.Headers['X-Fixture'] | Should -BeExactly 'original'
+        }
+
+        It 'routes Device Health, Antivirus Health, and Device Control report requests and restores report headers' {
+            Mock Invoke-RestMethod {
+                foreach ($key in $Headers.Keys) { $WebSession.Headers[$key] = $Headers[$key] }
+                [pscustomobject]@{ value = @('fixture') }
+            }
+            (Get-XdrReport -Name 'DeviceHealth.healthStatus' -Force -ErrorAction Stop).value | Should -Be 'fixture'
+            (Get-XdrReport -Name 'AntivirusHealth.avsignature' -Force -ErrorAction Stop).value | Should -Be 'fixture'
+            (Get-XdrEndpointDeviceControlReport -Force -ErrorAction Stop).value | Should -Be 'fixture'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 3
+            Should -Invoke Invoke-RestMethod -Exactly -Times 3 -ParameterFilter {
+                ([uri]$Uri).Host -eq 'security.microsoft.us' -and $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0 -and
+                    $TimeoutSec -eq 120 -and $StatusCodeVariable -eq 'httpStatus' -and $ResponseHeadersVariable -eq 'responseHeaders'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri -like '*/deviceHealth/avsignature*' -and $Headers['api-version'] -eq '1.0'
+            }
+            [object]::ReferenceEquals($script:session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            $script:session.Headers['X-Fixture'] | Should -BeExactly 'original'
+            $script:session.Headers.ContainsKey('api-version') | Should -BeFalse
+            $script:headers.ContainsKey('api-version') | Should -BeFalse
+        }
+
+        It 'scopes the report cache to the configured portal cookie and rejects cross-origin report requests and continuations' {
+            $path = '/apiproxy/mtp/tvm/analytics/deviceHealth/avsignature'
+            $uri = "https://security.microsoft.us$path"
+            $keys = [System.Collections.Generic.List[string]]::new()
+            Mock Set-XdrCache { $keys.Add($CacheKey) }
+            Mock Invoke-RestMethod { [pscustomobject]@{ value = @('fixture') } }
+            $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'sovereign-first', '/', 'security.microsoft.us'))
+            $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'public-first', '/', 'security.microsoft.com'))
+            $null = Invoke-XdrReportRequest -Uri $uri
+            $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'public-second', '/', 'security.microsoft.com'))
+            $null = Invoke-XdrReportRequest -Uri $uri
+            $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'sovereign-second', '/', 'security.microsoft.us'))
+            $null = Invoke-XdrReportRequest -Uri $uri
+            $keys[0] | Should -BeExactly $keys[1]
+            $keys[2] | Should -Not -Be $keys[1]
+
+            foreach ($origin in 'https://security.microsoft.com', 'https://security.microsoft.us.example.invalid',
+                'http://security.microsoft.us', 'https://security.microsoft.us:444', 'https://fixture@security.microsoft.us') {
+                { Invoke-XdrReportRequest -Uri "$origin$path" } | Should -Throw '*Defender portal API*'
+            }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 3
+            Mock Invoke-RestMethod {
+                $WebSession.Headers['api-version'] = $Headers['api-version']
+                [pscustomobject]@{ value = @('fixture'); '@odata.nextLink' = "https://security.microsoft.com${path}?`$skip=1" }
+            }
+            { Invoke-XdrReportRequest -Uri $uri -All } | Should -Throw '*unsafe continuation link*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 4
+            Should -Invoke Set-XdrCache -Exactly -Times 3
+            [object]::ReferenceEquals($script:session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            $script:session.Headers.ContainsKey('api-version') | Should -BeFalse
+        }
+
+        It 'keeps the exact connection and sovereign cookies after an MTO tenant lookup' {
+            $session = $script:session
+            $headers = $script:headers
+            $session.Cookies.Add([Net.Cookie]::new('sccauth', 'sovereign-fixture', '/', 'security.microsoft.us'))
+            Mock Set-XdrConnectionSettings { throw 'Unexpected connection reset.' }
+            Mock Invoke-RestMethod {
+                foreach ($key in $Headers.Keys) { $WebSession.Headers[$key] = $Headers[$key] }
+                [pscustomobject]@{ tenantInfoList = @([pscustomobject]@{ tenantId = 'fixture' }) }
+            }
+            (Get-XdrMtoTenantList -Force -ErrorAction Stop).tenantId | Should -Be 'fixture'
+            Should -Invoke Set-XdrConnectionSettings -Exactly -Times 0
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $Uri.Host -eq 'security.microsoft.us' -and $Uri.AbsolutePath -like '*/tenants/TenantPicker' -and
+                    $Headers['mtoproxyurl'] -eq 'MTO' -and $Headers['X-Fixture'] -eq 'request' -and
+                    $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+            }
+            [object]::ReferenceEquals($script:session, $session) | Should -BeTrue
+            [object]::ReferenceEquals($script:headers, $headers) | Should -BeTrue
+            [object]::ReferenceEquals($session.Headers, $script:getTransportTestState.OriginalSessionHeaders) | Should -BeTrue
+            $headers.ContainsKey('mtoproxyurl') | Should -BeFalse
+            $session.Headers.ContainsKey('mtoproxyurl') | Should -BeFalse
+            $session.Headers['X-Fixture'] | Should -BeExactly 'original'
+            $headers['X-Fixture'] | Should -BeExactly 'request'
+            $session.Cookies.GetCookies([uri]'https://security.microsoft.us/')['sccauth'].Value | Should -BeExactly 'sovereign-fixture'
+        }
+
         It 'rejects an actual HTTP 302 on a forced tenant read without requesting the login path' {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $server = [powershell]::Create()
@@ -199,6 +341,54 @@ Describe 'Migrated Get cmdlets on a configured portal' {
                 $server.Dispose()
                 $listener.Stop()
                 $finished.Dispose()
+            }
+        }
+    }
+}
+
+Describe 'Tenant context refresh on a configured portal' {
+    InModuleScope XDRInternals {
+        It 'refreshes the <Freshness> public-cloud cache entry on the sovereign host' -ForEach @(
+            @{ Freshness = 'expired'; Lifetime = -1 }
+            @{ Freshness = 'fresh'; Lifetime = 5 }
+        ) {
+            $originalSession = $script:session
+            $originalHeaders = $script:headers
+            $originalCache = $script:XdrCacheStore
+            $originalBase = Get-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue
+            $originalBaseValue = $originalBase.Value
+            try {
+                $script:XdrBaseUrl = 'https://security.microsoft.us/'
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:headers = @{ 'x-tid' = 'fixture'; 'tenant-id' = 'fixture'; 'X-XSRF-TOKEN' = 'public-fixture'; 'X-Custom' = 'fixture' }
+                $script:XdrCacheStore = @{}
+                Set-XdrCache -CacheKey XdrTenantId -Value 'fixture' -TTLMinutes 30
+                Set-XdrCache -CacheKey XsrfToken -TenantId 'fixture' -Value 'public-fixture' -TTLMinutes 5
+                (Get-XdrCache -CacheKey XsrfToken -TenantId 'fixture').NotValidAfter = (Get-Date).AddMinutes($Lifetime)
+                $script:session.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'public-fixture', '/', 'security.microsoft.com'))
+                Mock Invoke-WebRequest {
+                    $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'sovereign%2Bfixture', '/', $Uri.Host))
+                }
+                Mock Invoke-RestMethod { [pscustomobject]@{ AuthInfo = @{ TenantId = 'fixture' } } }
+
+                (Get-XdrTenantContext -Force -ErrorAction Stop).AuthInfo.TenantId | Should -Be 'fixture'
+                Should -Invoke Invoke-WebRequest -Exactly -Times 1
+                Should -Invoke Invoke-WebRequest -Exactly -Times 1 -ParameterFilter {
+                    $Uri.AbsoluteUri -eq 'https://security.microsoft.us/?tid=fixture' -and
+                        $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
+                }
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                    $Uri.AbsoluteUri -eq 'https://security.microsoft.us/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
+                        $Headers['X-XSRF-TOKEN'] -eq 'sovereign+fixture' -and $Headers['X-Custom'] -eq 'fixture'
+                }
+                (Get-XdrCache -CacheKey XsrfToken -TenantId 'fixture').Value | Should -BeExactly 'sovereign+fixture'
+                $script:session.Cookies.GetCookies([uri]'https://security.microsoft.com/')['XSRF-TOKEN'].Value | Should -BeExactly 'public-fixture'
+            } finally {
+                $script:session = $originalSession
+                $script:headers = $originalHeaders
+                $script:XdrCacheStore = $originalCache
+                if ($originalBase) { $script:XdrBaseUrl = $originalBaseValue }
+                else { Remove-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue }
             }
         }
     }

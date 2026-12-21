@@ -357,7 +357,9 @@ function Invoke-XdrReportRequest {
         [switch]$All
     )
 
-    if ($Uri.Scheme -ne 'https' -or $Uri.Host -ne 'security.microsoft.com' -or $Uri.Port -ne 443 -or
+    $portalUri = [uri](Get-XdrPortalBaseUrl)
+    if (-not $Uri.IsAbsoluteUri -or -not $portalUri.IsAbsoluteUri -or $portalUri.Scheme -ne 'https' -or $portalUri.UserInfo -or
+        $Uri.Scheme -ne 'https' -or $Uri.Host -ne $portalUri.Host -or $Uri.Port -ne $portalUri.Port -or
         -not ($Uri.AbsolutePath.StartsWith('/apiproxy/') -or $Uri.AbsolutePath -match '^/api/(Report(V2)?/GetReport(Definition|SummaryData|DetailData)/?|historicalsearch/GetList|reportschedule/GetList)$') -or $Uri.UserInfo) {
         throw 'Report requests must target the Defender portal API.'
     }
@@ -369,7 +371,7 @@ function Invoke-XdrReportRequest {
     }
     if ($Uri.AbsolutePath.StartsWith('/apiproxy/mtp/webThreatProtection/')) { $requestHeaders['X-ServiceType'] = 'MATP' }
     $cacheIdentity = [ordered]@{
-        Authentication = if ($script:session) { $script:session.Cookies.GetCookies('https://security.microsoft.com')['sccauth'].Value } else { $null }
+        Authentication = if ($script:session) { $script:session.Cookies.GetCookies($portalUri)['sccauth'].Value } else { $null }
         Headers = [ordered]@{}
         Method = $Method
         Uri = $Uri.AbsoluteUri
@@ -408,6 +410,7 @@ function Invoke-XdrReportRequest {
         ErrorAction        = 'Stop'
         TimeoutSec         = 120
         MaximumRedirection = 0
+        MaximumRetryCount  = 0
     }
     if ($Body) {
         $request.Body = $Body
@@ -448,7 +451,27 @@ function Invoke-XdrReportRequest {
         if (-not $visited.Add($pageIdentity)) { throw 'The report API returned a repeated continuation link.' }
         $httpStatus = $null
         $responseHeaders = $null
-        $result = Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders
+        # Keep native JSON parsing and HTTP metadata in this scope. The web cmdlet
+        # merges report headers into the session, so use a temporary header dictionary.
+        $session = $request.WebSession
+        $originalHeaders = $session.Headers
+        $originalRetryLimit = $session.MaximumRetryCount
+        $originalRedirectLimit = $session.MaximumRedirection
+        try {
+            if ($session) {
+                $session.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
+                    $originalHeaders, $originalHeaders.get_Comparer()
+                )
+                $session.MaximumRetryCount = 0
+            }
+            $result = Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders
+        } finally {
+            if ($session) {
+                $session.Headers = $originalHeaders
+                $session.MaximumRetryCount = $originalRetryLimit
+                $session.MaximumRedirection = $originalRedirectLimit
+            }
+        }
         $nextLink = $null
         $nextContext = $null
         if ($null -eq $result -and $httpStatus -ne 204) { throw 'The report API returned no response body.' }
@@ -538,7 +561,7 @@ function Invoke-XdrReportRequest {
                 $nextLink -cmatch '\A[^/\\:?#\p{Cc}][^\\:?#\p{Cc}]{0,4095}\z' -and
                 $nextLink -cnotmatch '%|//|(?:\A|/)\.{1,2}(?:/|\z)' -and
                 $resolved -and $nextUri.Scheme -eq 'https' -and $nextUri.Host -ceq $Uri.Host -and
-                $nextUri.Port -eq 443 -and -not $nextUri.UserInfo -and -not $nextUri.Query -and -not $nextUri.Fragment -and
+                $nextUri.Port -eq $Uri.Port -and -not $nextUri.UserInfo -and -not $nextUri.Query -and -not $nextUri.Fragment -and
                 -not [string]::Equals($nextUri.AbsolutePath, $Uri.AbsolutePath, [StringComparison]::OrdinalIgnoreCase)) {
                 $result.'@odata.nextLink' = $null
                 Write-Warning 'The ASR detection report returned only the requested first page. The service continuation is unsupported and this page was not cached.'
@@ -546,7 +569,7 @@ function Invoke-XdrReportRequest {
             }
             if ($Method -ne 'Get' -or $continuation -eq 'device-control' -or
                 -not $resolved -or
-                $nextUri.Scheme -ne 'https' -or $nextUri.Host -ne $Uri.Host -or $nextUri.Port -ne 443 -or
+                $nextUri.Scheme -ne 'https' -or $nextUri.Host -ne $Uri.Host -or $nextUri.Port -ne $Uri.Port -or
                 -not [string]::Equals($nextUri.AbsolutePath, $Uri.AbsolutePath, [StringComparison]::Ordinal) -or
                 $nextUri.UserInfo -or $nextUri.Fragment) {
                 throw 'The report API returned an unsafe continuation link.'

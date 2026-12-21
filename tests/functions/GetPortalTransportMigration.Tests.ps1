@@ -30,7 +30,7 @@
 Describe 'Migrated Get cmdlets on a configured portal' {
     InModuleScope XDRInternals {
         BeforeEach {
-            $savedBaseUrl = Get-Variable XdrBaseUrl -Scope Script -ErrorAction SilentlyContinue
+            $savedBaseUrl = Get-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue
             $script:getTransportTestState = @{
                 Session = $script:session
                 Headers = $script:headers
@@ -54,8 +54,8 @@ Describe 'Migrated Get cmdlets on a configured portal' {
             $script:session = $script:getTransportTestState.Session
             $script:headers = $script:getTransportTestState.Headers
             if ($script:getTransportTestState.HasBaseUrl) { $script:XdrBaseUrl = $script:getTransportTestState.BaseUrl }
-            else { Remove-Variable XdrBaseUrl -Scope Script -ErrorAction SilentlyContinue }
-            Remove-Variable getTransportTestState -Scope Script
+            else { Remove-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath Variable:script:getTransportTestState
         }
 
         It 'routes <Name> through the native request with scoped headers' -ForEach @(

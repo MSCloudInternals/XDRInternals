@@ -49,9 +49,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
             Write-Verbose "Retrieving GetXdrEndpointLicenseReport data"
-            $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             if ($null -eq $response -or $null -eq $response.PSObject.Properties['sums']) {
                 throw "The response is missing the sums field."
             }

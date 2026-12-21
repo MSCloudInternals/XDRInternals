@@ -63,8 +63,8 @@
             $result = $cached.Value
         } else {
             try {
-                $requestUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
-                $result = Invoke-RestMethod -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                $requestUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
+                $result = Invoke-XdrPortalRequest -Uri $requestUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
                 if ($result -isnot [array]) {
                     throw 'Invalid response. Expected an array of isolation allow rules.'
                 }

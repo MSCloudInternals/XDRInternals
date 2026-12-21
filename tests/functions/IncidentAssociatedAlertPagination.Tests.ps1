@@ -1,5 +1,6 @@
 ﻿Describe 'Incident Associated Alerts pagination' {
     BeforeEach {
+        Mock Get-XdrPortalBaseUrl -ModuleName XDRInternals { 'https://security.microsoft.com' }
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         InModuleScope XDRInternals {
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()

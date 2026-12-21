@@ -55,7 +55,7 @@
         $subscription = [uri]::EscapeDataString($SubscriptionId)
         $resourceGroup = [uri]::EscapeDataString($ResourceGroupName)
         $workspace = [uri]::EscapeDataString($WorkspaceName)
-        $workspacePath = "https://security.microsoft.com/apiproxy/arm/subscriptions/$subscription/resourceGroups/$resourceGroup/providers/Microsoft.OperationalInsights/workspaces/$workspace"
+        $workspacePath = "$(Get-XdrPortalBaseUrl)/apiproxy/arm/subscriptions/$subscription/resourceGroups/$resourceGroup/providers/Microsoft.OperationalInsights/workspaces/$workspace"
         if ($Setting -like '*CollectionConfiguration') {
             $uri = "$workspacePath/datasources/$Setting`?api-version=2015-11-01-preview"
         } else {
@@ -64,7 +64,7 @@
         }
 
         try {
-            Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
+            Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error -ErrorRecord $_
         }

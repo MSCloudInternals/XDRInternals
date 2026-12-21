@@ -51,7 +51,7 @@
     $total = $null
     do {
         Assert-XdrPortalConnection -Connection $connection
-        $uri = 'https://security.microsoft.com/apiproxy/aatp/odata/SearchSecurityPrincipals?$count=true&$top={0}&$skip={1}' -f $pageSize, $items.Count
+        $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/SearchSecurityPrincipals?`$count=true&`$top={0}&`$skip={1}" -f $pageSize, $items.Count
         $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -Body $body -WebSession $connection.Session -Headers $connection.Headers -TimeoutSeconds 30 -ErrorAction Stop
         Assert-XdrPortalConnection -Connection $connection
         Assert-XdrIdentityExclusionPage -Page $response

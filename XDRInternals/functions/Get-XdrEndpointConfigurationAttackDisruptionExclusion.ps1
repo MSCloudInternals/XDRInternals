@@ -66,10 +66,10 @@
         $expectedExclusionType = $canonicalType
         $collection = 'Exclusions'
         switch ($canonicalType) {
-            'IP' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP' }
-            'DeviceTag' { $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag' }
+            'IP' { $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/IP" }
+            'DeviceTag' { $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/DeviceTag" }
             'DefaultDeviceTag' {
-                $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default'
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/deviceTag/default"
                 $expectedExclusionType = 'DeviceTag'
                 $collection = 'DefaultIdentifiers'
             }
@@ -79,7 +79,7 @@
             if ($useCached) {
                 $result = $cached.Value
             } else {
-                $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+                $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
                 Assert-XdrPortalConnection -Connection $connection
             }
 

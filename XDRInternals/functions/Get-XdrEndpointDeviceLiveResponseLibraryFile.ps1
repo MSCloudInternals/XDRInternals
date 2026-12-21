@@ -49,9 +49,9 @@
 
     process {
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/download_file?file_name=$([System.Uri]::EscapeDataString($FileName))"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/library/download_file?file_name=$([System.Uri]::EscapeDataString($FileName))"
             Write-Verbose "Downloading '$FileName' from Live Response library"
-            $response = Invoke-WebRequest -Uri $Uri -Method Get -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -RawResponse -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             if ($OutputPath) {
                 $provider = $drive = $null
                 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(

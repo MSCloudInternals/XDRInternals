@@ -42,7 +42,7 @@
         }
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion"
     Assert-XdrPortalConnection -Connection $connection
     $exclusion = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'OAuth app exclusions' -RejectPartialResponse
     if ('ExclusionType' -cnotin $exclusion.PSObject.Properties.Name -or $exclusion.ExclusionType -isnot [string] -or

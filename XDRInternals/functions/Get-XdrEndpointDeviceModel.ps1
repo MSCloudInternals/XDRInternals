@@ -45,9 +45,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/allModels"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/allModels"
             Write-Verbose "Retrieving XDR Endpoint device models"
-            $XdrEndpointDeviceModels = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $XdrEndpointDeviceModels = Invoke-XdrPortalRequest -Method Get -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrEndpointDeviceModels" -Value $XdrEndpointDeviceModels -TTLMinutes 30
             return $XdrEndpointDeviceModels
         } catch {

@@ -280,7 +280,7 @@
         $StallTimeoutSeconds = 120
         $RecentProgressSeconds = 30
         $mdiHeaders = Get-XdrIdentityHeaders
-        $script:XdrBaseUrl = 'https://security.microsoft.com'
+        $xdrBaseUrl = Get-XdrPortalBaseUrl
     }
 
     process {
@@ -356,7 +356,7 @@
         }
 
         if ($ListEventTypes) {
-            $filterOptionsUri = "$script:XdrBaseUrl/apiproxy/mdi/identity/userapiservice/timeline/FilterOptions/mtp"
+            $filterOptionsUri = "$xdrBaseUrl/apiproxy/mdi/identity/userapiservice/timeline/FilterOptions/mtp"
             $fromUnix = [long][math]::Floor(($rangeStart - $UnixEpoch).TotalSeconds)
             $toUnix = [long][math]::Floor(($rangeEnd - $UnixEpoch).TotalSeconds)
 
@@ -482,7 +482,7 @@
             Write-Information "Split $([math]::Round($totalDays, 1)) days into $($dateChunks.Count) chunks ($chunkHours hours each, $chunkModeLabel)" -InformationAction Continue
 
             $cookieData = @(
-                foreach ($cookie in $script:session.Cookies.GetCookies([uri]$script:XdrBaseUrl)) {
+                foreach ($cookie in $script:session.Cookies.GetCookies([uri]$xdrBaseUrl)) {
                     [PSCustomObject]@{
                         Name   = $cookie.Name
                         Value  = $cookie.Value
@@ -510,7 +510,7 @@
                 $runCts.CancelAfter([timespan]::FromSeconds($TimeoutSeconds))
 
                 $sharedParameters = @{
-                    BaseUrl                       = $script:XdrBaseUrl
+                    BaseUrl                       = $xdrBaseUrl
                     UserIdentifiers               = $userIdentifiers
                     PageSize                      = $PageSize
                     MaxRetries                    = $MaxRetries
@@ -690,7 +690,7 @@
                     Write-Verbose 'Fetching Sentinel UEBA anomaly events...'
                     $armId = [string]$resolvedUser.ids.armId
                     if ($armId -match '/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft.OperationalInsights/workspaces/([^/]+)/providers/Microsoft.SecurityInsights/entities/([^/]+)') {
-                        $sentinelUri = "$script:XdrBaseUrl/apiproxy/arm/subscriptions/$($Matches[1])/resourceGroups/$($Matches[2])/providers/Microsoft.OperationalInsights/workspaces/$($Matches[3])/providers/Microsoft.SecurityInsights/entities/$($Matches[4])/gettimeline?api-version=2022-10-01-preview"
+                        $sentinelUri = "$xdrBaseUrl/apiproxy/arm/subscriptions/$($Matches[1])/resourceGroups/$($Matches[2])/providers/Microsoft.OperationalInsights/workspaces/$($Matches[3])/providers/Microsoft.SecurityInsights/entities/$($Matches[4])/gettimeline?api-version=2022-10-01-preview"
                         $sentinelBody = @{
                             kinds          = @('Anomaly')
                             startTime      = $rangeStart.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')

@@ -67,11 +67,11 @@
                 }
             }
 
-            $DeviceTagUri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/machineTags?senseMachineId=$DeviceId&tenantIds="
+            $DeviceTagUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/machineTags?senseMachineId=$DeviceId&tenantIds="
             Write-Verbose "Retrieving tags for DeviceId: $DeviceId"
 
             try {
-                $result = Invoke-RestMethod -Uri $DeviceTagUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $DeviceTagUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
                 if ($result -is [string] -and $result -match '<!DOCTYPE html>') {
                     throw "machineTags endpoint returned auth redirect"
@@ -104,9 +104,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/allMachinesTags"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/allMachinesTags"
             Write-Verbose "Retrieving XDR Endpoint Device Tags"
-            $XdrEndpointDeviceTags = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $XdrEndpointDeviceTags = Invoke-XdrPortalRequest -Method Get -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrEndpointDeviceTags" -Value $XdrEndpointDeviceTags -TTLMinutes 30
             return $XdrEndpointDeviceTags
         } catch {

@@ -87,11 +87,11 @@
             "useMtpApi=$($UseMtpApi.ToString().ToLower())"
         )
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/actionCenter/actioncenterui/pending-actions/?$($queryParams -join '&')"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/actionCenter/actioncenterui/pending-actions/?$($queryParams -join '&')"
 
         Write-Verbose "Retrieving XDR Action Center pending actions (Page: $PageIndex, Size: $PageSize, Sort: $SortByField $SortOrder)"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             if ($result -isnot [pscustomobject] -or $result.Results -isnot [array]) { throw 'invalid_response' }
             foreach ($item in $result.Results) {
                 if ($item -isnot [pscustomobject]) { throw 'invalid_response' }

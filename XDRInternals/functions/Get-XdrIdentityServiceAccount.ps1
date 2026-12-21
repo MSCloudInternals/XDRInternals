@@ -115,9 +115,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/serviceAccounts"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/serviceAccounts"
             Write-Verbose "Retrieving XDR identity service accounts"
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
 
             # Return only the ServiceAccounts property
             $serviceAccounts = $result.ServiceAccounts

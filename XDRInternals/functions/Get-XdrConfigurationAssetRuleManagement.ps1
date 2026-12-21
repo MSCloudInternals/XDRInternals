@@ -45,10 +45,10 @@
             Write-Verbose "XDR asset rule management configuration cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/rulesengine/rules"
         Write-Verbose "Retrieving XDR asset rule management configuration"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             # Return only the rules property
             $assetRules = $result.rules

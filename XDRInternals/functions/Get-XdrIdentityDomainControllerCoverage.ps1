@@ -2,22 +2,22 @@
     <#
     .SYNOPSIS
         Retrieves domain controller coverage from Microsoft Defender for Identity.
-    
+
     .DESCRIPTION
         Gets the domain controller coverage information from Microsoft Defender for Identity.
         This function includes caching support with a 30-minute TTL to reduce API calls.
-    
+
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
-    
+
     .EXAMPLE
         Get-XdrIdentityDomainControllerCoverage
         Retrieves the domain controller coverage using cached data if available.
-    
+
     .EXAMPLE
         Get-XdrIdentityDomainControllerCoverage -Force
         Forces a fresh retrieval of the domain controller coverage, bypassing the cache.
-    
+
     .OUTPUTS
         Object
         Returns the domain controller coverage information from Defender for Identity.
@@ -27,11 +27,11 @@
         [Parameter()]
         [switch]$Force
     )
-    
+
     begin {
         Update-XdrConnectionSettings
     }
-    
+
     process {
         # Check if Microsoft Defender for Identity is active
         $mdiStatus = Get-XdrTenantWorkloadStatus -Workload "IsMdiActive"
@@ -52,17 +52,17 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/aatp/api/sensors/domainControllerCoverage"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/sensors/domainControllerCoverage"
             Write-Verbose "Retrieving XDR Identity domain controller coverage"
-            $XdrIdentityDomainControllerCoverage = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $XdrIdentityDomainControllerCoverage = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrIdentityDomainControllerCoverage" -Value $XdrIdentityDomainControllerCoverage -TTLMinutes 30
             return $XdrIdentityDomainControllerCoverage
         } catch {
             Write-Error "Failed to retrieve Identity domain controller coverage: $_"
         }
     }
-    
+
     end {
-        
+
     }
 }

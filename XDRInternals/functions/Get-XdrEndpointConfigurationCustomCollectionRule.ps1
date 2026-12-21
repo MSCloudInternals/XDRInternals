@@ -132,10 +132,10 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
             Write-Verbose "Retrieving XDR Endpoint custom collection rules"
             Assert-XdrPortalConnection -Connection $connection
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
         } catch {
             Write-Error "Failed to retrieve custom collection rules: $_"
             return

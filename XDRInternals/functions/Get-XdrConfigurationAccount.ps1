@@ -46,7 +46,7 @@
         }
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/GetUserSettings'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetUserSettings"
     $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
     if ($null -eq $settings) {
         throw 'Expected a Defender XDR Account settings object.'

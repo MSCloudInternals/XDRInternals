@@ -256,9 +256,9 @@
                 }
 
                 try {
-                    $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/identities"
                     Assert-XdrPortalConnection -Connection $connection
-                    $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
+                    $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
                     Assert-XdrPortalConnection -Connection $connection
                     Assert-IdentityInventoryPage $result $requestSize
                     $pageData = $result.data
@@ -389,10 +389,10 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/identities"
             Write-Verbose "Retrieving XDR identities (SortBy: $SortByField $SortDirection, PageSize: $PageSize, Skip: $Skip, SearchText: '$SearchText', IdentityProvider: '$identityProviderKey', IdentityEnvironment: '$primaryIdentityProviderKey')"
             Assert-XdrPortalConnection -Connection $connection
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $connection.Session -Headers $mdiHeaders -ErrorAction Stop
             Assert-XdrPortalConnection -Connection $connection
             Assert-IdentityInventoryPage $result $PageSize
             $result = $result.data

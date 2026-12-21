@@ -78,10 +78,10 @@
                 Write-Verbose "Outbreak change count cache is missing or expired"
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/threatAnalytics/outbreaks/changeCount"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/threatAnalytics/outbreaks/changeCount"
             Write-Verbose "Retrieving outbreak change count"
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
                 return $result
             } catch {
@@ -105,10 +105,10 @@
                 Write-Verbose "Threat analytics top threats cache is missing or expired"
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/threatAnalytics/outbreaks/topThreats"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/threatAnalytics/outbreaks/topThreats"
             Write-Verbose "Retrieving threat analytics top threats"
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
                 return $result
             } catch {
@@ -129,10 +129,10 @@
             Write-Verbose "Threat analytics outbreaks cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/threatAnalytics/outbreaks"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/threatAnalytics/outbreaks"
         Write-Verbose "Retrieving threat analytics outbreaks"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrThreatAnalyticsOutbreaks" -Value $result -TTLMinutes 30
             return $result
         } catch {

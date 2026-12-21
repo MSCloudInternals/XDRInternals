@@ -45,10 +45,10 @@
             Write-Verbose "XDR Unified RBAC workload configuration cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/"
         Write-Verbose "Retrieving XDR Unified RBAC workload configuration"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to retrieve Unified RBAC workload configuration: $_"
             return

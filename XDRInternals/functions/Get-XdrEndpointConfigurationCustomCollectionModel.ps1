@@ -36,8 +36,8 @@
         }
 
         try {
-            $uri = 'https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/model'
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/model"
+            $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             if ($result -is [array] -or $result.platforms -isnot [System.Collections.IList]) {
                 throw 'Invalid response. Expected a platforms array.'
             }

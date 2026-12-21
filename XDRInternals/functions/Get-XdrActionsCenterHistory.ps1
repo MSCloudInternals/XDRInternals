@@ -127,11 +127,11 @@
             "useMtpApi=$($UseMtpApi.ToString().ToLower())"
         )
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/actionCenter/actioncenterui/history-actions/?$($queryParams -join '&')"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/actionCenter/actioncenterui/history-actions/?$($queryParams -join '&')"
 
         Write-Verbose "Retrieving XDR Action Center history (From: $fromDateString, To: $toDateString, Page: $PageIndex, Size: $PageSize)"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             if ($result -isnot [pscustomobject] -or $result.Results -isnot [array]) { throw 'invalid_response' }
             foreach ($item in $result.Results) {
                 if ($item -isnot [pscustomobject]) { throw 'invalid_response' }

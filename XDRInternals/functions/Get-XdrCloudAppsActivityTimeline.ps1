@@ -211,7 +211,7 @@
         $archivedApiPath = '/mcas/cas/api/v1/archived_activities/'
         $maxDaysTotal = 180
         $regularBoundaryUtc = [datetime]::UtcNow.AddDays(-30)
-        $xdrBaseUrl = 'https://security.microsoft.com'
+        $xdrBaseUrl = Get-XdrPortalBaseUrl
     }
 
     process {

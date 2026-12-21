@@ -37,8 +37,8 @@
         }
 
         try {
-            $uri = 'https://security.microsoft.com/apiproxy/mtp/userRequests/webcategory/policies'
-            $result = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/userRequests/webcategory/policies"
+            $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
             return $result
         } catch {

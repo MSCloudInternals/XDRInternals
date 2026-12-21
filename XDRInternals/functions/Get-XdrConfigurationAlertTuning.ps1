@@ -45,10 +45,10 @@
             Write-Verbose "XDR alert tuning configuration cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/suppressionRulesService/suppressionRules"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/suppressionRulesService/suppressionRules"
         Write-Verbose "Retrieving XDR alert tuning configuration"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrConfigurationAlertTuning" -Value $result -TTLMinutes 30
             return $result
         } catch {

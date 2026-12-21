@@ -369,5 +369,134 @@
                 Close-GetTimelineLoopbackServer -Server $server
             }
         }
+
+        It 'propagates downstream pipeline exceptions without swallowing them under AllowPartial' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","ActionType":"ProcessCreated"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                {
+                    Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T01:00:00Z') -TempPath $script:testDir -AllowPartial 6>$null |
+                        ForEach-Object { throw 'consumer failed' }
+                } | Should -Throw 'consumer failed'
+
+                {
+                    Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T01:00:00Z') -TempPath $script:testDir 6>$null |
+                        ForEach-Object { throw 'consumer failed' }
+                } | Should -Throw 'consumer failed'
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'does not leak partial rows or miscount when a chunk fails ConvertFrom-Json (duplicate-case keys)' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                param($req)
+                if ($req.Url.Query -match 'fromDate=2026-01-01T01%3A00%3A00\.000Z') {
+                    return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T01:50:00.0000000Z","Id":"leak","ActionType":"ProcessCreated"},{"ActionTimeIsoString":"2026-01-01T01:40:00.0000000Z","Id":"dup","ActionType":"ProcessCreated","details":{"a":1,"A":2}},{"ActionTimeIsoString":"2026-01-01T01:30:00.0000000Z","Id":"after","ActionType":"ProcessCreated"}],"Prev":null}' }
+                }
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","Id":"good","ActionType":"ProcessCreated"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $emittedBeforeThrow = [System.Collections.Generic.List[object]]::new()
+                {
+                    Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T02:00:00Z') -ChunkHours 1 -ThrottleLimit 1 -TempPath $script:testDir 6>$null |
+                        ForEach-Object { $emittedBeforeThrow.Add($_) }
+                } | Should -Throw '*could not be read*'
+                $emittedBeforeThrow.Count | Should -Be 0
+
+                $infoRecords = @()
+                $partial = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T02:00:00Z') -ChunkHours 1 -ThrottleLimit 1 -TempPath $script:testDir -EventType '*' -AllowPartial -WarningAction SilentlyContinue -InformationVariable infoRecords 6>$null)
+                @($partial.Id) | Should -Be @('good')
+                $infoText = @($infoRecords | ForEach-Object { $_.MessageData.ToString() })
+                ($infoText -contains "Filtered from 1 to 1 events matching '*'") | Should -BeTrue
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'handles empty EventType, case-insensitive property names, numeric truthiness, invalid wildcards, and empty-chunk summary suppression' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                param($req)
+                if ($req.Headers['x-empty-mode'] -eq 'true') {
+                    return @{ StatusCode = 200; Body = '{"Items":[],"Prev":null}' }
+                }
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:40:00.0000000Z","Id":"ci","actionType":"ProcessCreated","Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","Id":"num","ActionType":1,"Type":"Network"},{"ActionTimeIsoString":"2026-01-01T00:20:00.0000000Z","Id":"zero","ActionType":0,"Type":"Network"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $from = [datetime]'2026-01-01T00:00:00Z'
+                $to = [datetime]'2026-01-01T01:00:00Z'
+
+                # Invalid wildcard fails immediately even with -AllowPartial
+                { Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType '[oops' -AllowPartial 6>$null } | Should -Throw
+
+                # Empty EventType returns 0 matches without binding exception
+                $emptyPatternRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType '' 6>$null)
+                $emptyPatternRows.Count | Should -Be 0
+
+                # Case-insensitive actionType='ProcessCreated' and truthy ActionType=1 both shadow Type='Network'; falsy ActionType=0 falls through
+                $netRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType 'Network*' 6>$null)
+                @($netRows.Id) | Should -Be @('zero')
+
+                # Empty chunks suppress "Filtered from *" summary
+                & $script:module { $script:headers['x-empty-mode'] = 'true' }
+                $infoRecords = @()
+                $noRows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir -EventType 'Process*' -InformationVariable infoRecords 6>$null)
+                $noRows.Count | Should -Be 0
+                @($infoRecords | ForEach-Object { $_.MessageData.ToString() } | Where-Object { $_ -like 'Filtered from *' }) | Should -HaveCount 0
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'cancels in-flight HTTP retries promptly when CancellationToken fires' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                Start-Sleep -Seconds 5
+                return @{ StatusCode = 503; Body = '{"error":"slow"}' }
+            }
+            try {
+                InModuleScope XDRInternals -Parameters @{ FetchUri = $server.BaseUrl } {
+                    param($FetchUri)
+                    $targetUri = [string]$FetchUri
+                    $client = New-XdrEndpointTimelineHttpClient
+                    $cts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds(1))
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    try {
+                        {
+                            Invoke-XdrEndpointTimelinePageFetch -Uri $targetUri -HttpClient $client -Headers @{} `
+                                -ChunkIndex 0 -MaxRetries 3 -RequestTimeoutSeconds 30 -CancellationToken $cts.Token
+                        } | Should -Throw '*cancelled by overall timeout*'
+                        $sw.Stop()
+                        $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+                    } finally {
+                        $cts.Dispose()
+                        $client.Dispose()
+                    }
+                }
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
     }
 }

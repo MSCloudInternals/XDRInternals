@@ -235,8 +235,15 @@
             if ($LastNDays -le 0) {
                 throw 'LastNDays must be greater than 0.'
             }
-            $effectiveToDate = Get-Date
+            $effectiveToDate = [datetime]::UtcNow
             $effectiveFromDate = $effectiveToDate.AddDays(-$LastNDays)
+        }
+
+        $filterByEventType = $PSBoundParameters.ContainsKey('EventType')
+        if ($filterByEventType) {
+            # Validate wildcard pattern syntax up front so invalid patterns fail as parameter errors
+            # rather than being caught by -AllowPartial chunk recovery.
+            $null = '' -like $EventType
         }
 
         $rangeStart = $effectiveFromDate.ToUniversalTime()
@@ -332,13 +339,13 @@
         }
 
         $sharedHttpClient = $null
+        $overallCts = $null
         $runspacePool = $null
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $completedByIndex = @{}
         $failureMessages = [System.Collections.Generic.List[string]]::new()
         $maxChunkRestarts = 3
         $maxPagesPerChunk = 10000
-        $filterByEventType = $PSBoundParameters.ContainsKey('EventType')
         $createdRunTempPath = $false
 
         try {
@@ -347,6 +354,8 @@
                 $createdRunTempPath = $true
             }
             Write-Verbose "Temporary chunk files will be stored in: $runTempPath"
+
+            $overallCts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds($TimeoutSeconds))
 
             try {
                 $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
@@ -411,6 +420,7 @@
                     CookieData            = $cookieData
                     HeadersData           = $headersData
                     HttpClient            = $sharedHttpClient
+                    CancellationToken     = $overallCts.Token
                 }
 
                 $ps = [powershell]::Create()
@@ -441,10 +451,12 @@
             }
 
             while ($activeJobs.Count -gt 0 -or (-not $stopScheduling -and ($chunkQueue.Count -gt 0 -or $deferredPartialQueue.Count -gt 0))) {
-                if ([datetime]::UtcNow -ge $deadlineUtc) {
+                if ($overallCts.IsCancellationRequested -or [datetime]::UtcNow -ge $deadlineUtc) {
                     $timedOut = $true
                     $stopScheduling = $true
                     $abortWorkers = $true
+                    $overallCts.Cancel()
+                    if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
                     break
                 }
 
@@ -503,6 +515,8 @@
                             $stopScheduling = $true
                             if ([string]$result.FailureClass -eq 'Authentication') {
                                 $abortWorkers = $true
+                                $overallCts.Cancel()
+                                if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
                             }
                         }
                     }
@@ -529,10 +543,12 @@
                     }
                     $cooldownSeconds = [math]::Min([math]::Min(8, $RetryDelaySeconds), 2 * [int]$deferredChunk.Attempt)
                     $cooldownSeconds = [math]::Min($cooldownSeconds, $remainingSec)
-                    if ($cooldownSeconds -gt 0) {
-                        Start-Sleep -Seconds $cooldownSeconds
+                    if ($cooldownSeconds -gt 0 -and $overallCts.Token.WaitHandle.WaitOne([timespan]::FromSeconds($cooldownSeconds))) {
+                        $timedOut = $true
+                        $stopScheduling = $true
+                        break
                     }
-                    if ([datetime]::UtcNow -ge $deadlineUtc) {
+                    if ($overallCts.IsCancellationRequested -or [datetime]::UtcNow -ge $deadlineUtc) {
                         $timedOut = $true
                         $stopScheduling = $true
                         break
@@ -561,6 +577,10 @@
                 }
             }
 
+            if ($activeJobs.Count -gt 0) {
+                $overallCts.Cancel()
+                if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
+            }
             foreach ($remainingJob in @($activeJobs)) {
                 try { $remainingJob.PowerShell.Stop() } catch { $null = $_ }
                 try { $remainingJob.PowerShell.Dispose() } catch { $null = $_ }
@@ -603,22 +623,77 @@
             }
 
             $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-            $verifyChunkFile = {
-                param($ChunkResult)
+
+            # Reads a chunk NDJSON file through a single open FileStream + in-flight SHA-256 CryptoStream
+            # (zero hash-then-reopen TOCTOU), invoking OnLine for each non-empty line and verifying exact
+            # byte length and SHA-256 digest before returning.
+            $readVerifiedChunkStream = {
+                param(
+                    $ChunkResult,
+                    [scriptblock]$OnLine
+                )
 
                 $partPath = [string]$ChunkResult.FilePath
                 if (-not (Test-Path -LiteralPath $partPath -PathType Leaf)) {
                     throw "Chunk file '$partPath' does not exist."
                 }
-                $partItem = Get-Item -LiteralPath $partPath -ErrorAction Stop
-                if ($partItem.Length -ne [long]$ChunkResult.FileBytes) {
-                    throw 'The completed chunk file changed length.'
+                $expectedBytes = [long]$ChunkResult.FileBytes
+                $expectedHash = [string]$ChunkResult.FileSha256
+
+                $srcStream = $null
+                $sha = $null
+                $cryptoStream = $null
+                $reader = $null
+                try {
+                    $srcStream = [System.IO.FileStream]::new(
+                        $partPath,
+                        [System.IO.FileMode]::Open,
+                        [System.IO.FileAccess]::Read,
+                        [System.IO.FileShare]::Read,
+                        65536,
+                        [System.IO.FileOptions]::SequentialScan
+                    )
+                    if ($srcStream.Length -ne $expectedBytes) {
+                        throw 'The completed chunk file changed length.'
+                    }
+                    $sha = [System.Security.Cryptography.SHA256]::Create()
+                    $cryptoStream = [System.Security.Cryptography.CryptoStream]::new(
+                        $srcStream,
+                        $sha,
+                        [System.Security.Cryptography.CryptoStreamMode]::Read,
+                        $true
+                    )
+                    $reader = [System.IO.StreamReader]::new($cryptoStream, $utf8NoBom, $true, 65536, $true)
+
+                    while ($null -ne ($line = $reader.ReadLine())) {
+                        if ([string]::IsNullOrWhiteSpace($line)) {
+                            continue
+                        }
+                        & $OnLine $line
+                    }
+
+                    # Drain any remaining bytes so CryptoStream finalizes SHA-256 over the full file.
+                    $drainBuf = [byte[]]::new(4096)
+                    while ($cryptoStream.Read($drainBuf, 0, $drainBuf.Length) -gt 0) { }
+
+                    $actualBytesRead = $srcStream.Position
+                    $actualFileLength = $srcStream.Length
+                    $reader.Dispose(); $reader = $null
+                    $cryptoStream.Dispose(); $cryptoStream = $null
+
+                    if ($actualBytesRead -ne $expectedBytes -or $actualFileLength -ne $expectedBytes) {
+                        throw 'The completed chunk file changed length while being read.'
+                    }
+                    $actualHash = [System.BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant()
+                    if (-not $actualHash.Equals($expectedHash, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw 'The completed chunk file failed SHA-256 integrity validation.'
+                    }
+                } finally {
+                    if ($reader) { try { $reader.Dispose() } catch { $null = $_ } }
+                    if ($cryptoStream) { try { $cryptoStream.Dispose() } catch { $null = $_ } }
+                    if ($sha) { try { $sha.Dispose() } catch { $null = $_ } }
+                    if ($srcStream) { try { $srcStream.Dispose() } catch { $null = $_ } }
                 }
-                $actualHash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-                if (-not $actualHash.Equals([string]$ChunkResult.FileSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    throw 'The completed chunk file failed SHA-256 integrity validation.'
-                }
-                return $partPath
             }
 
             if ($null -ne $exportDestination) {
@@ -665,25 +740,23 @@
                     foreach ($chunkRes in $orderedCompleted) {
                         $chunkPos++
                         $stageStartPos = $stage.Position
-                        $stageWriteFailed = $false
                         $chunkReadFailed = $false
                         $chunkReadError = $null
-                        $chunkEmitted = 0L
                         $chunkFirstState = $isFirstEvent
-                        $reader = $null
+                        $exportState = @{
+                            IsFirst          = $isFirstEvent
+                            Emitted          = 0L
+                            StageWriteFailed = $false
+                        }
 
                         try {
-                            $partPath = & $verifyChunkFile $chunkRes
-                            $reader = [System.IO.StreamReader]::new($partPath, $utf8NoBom, $true, 65536)
-                            while ($null -ne ($line = $reader.ReadLine())) {
-                                if ([string]::IsNullOrWhiteSpace($line)) {
-                                    continue
-                                }
+                            & $readVerifiedChunkStream $chunkRes {
+                                param($line)
                                 if ($filterByEventType) {
                                     $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
                                     try {
                                         if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
-                                            continue
+                                            return
                                         }
                                     } finally {
                                         $lineDoc.Dispose()
@@ -691,25 +764,20 @@
                                 }
                                 $lineBytes = $utf8NoBom.GetBytes($line)
                                 try {
-                                    if (-not $isFirstEvent) {
+                                    if (-not $exportState.IsFirst) {
                                         $stage.WriteByte(0x2C) # ','
                                     }
                                     $stage.Write($lineBytes, 0, $lineBytes.Length)
                                 } catch {
-                                    $stageWriteFailed = $true
+                                    $exportState.StageWriteFailed = $true
                                     throw
                                 }
-                                $isFirstEvent = $false
-                                $chunkEmitted++
+                                $exportState.IsFirst = $false
+                                $exportState.Emitted++
                             }
-                            $reader.Dispose()
-                            $reader = $null
+                            $isFirstEvent = $exportState.IsFirst
                         } catch {
-                            if ($reader) {
-                                try { $reader.Dispose() } catch { $null = $_ }
-                                $reader = $null
-                            }
-                            if ($stageWriteFailed) {
+                            if ($exportState.StageWriteFailed) {
                                 throw
                             }
                             $chunkReadFailed = $true
@@ -729,7 +797,7 @@
                             continue
                         }
 
-                        $exportedEventCount += $chunkEmitted
+                        $exportedEventCount += [long]$exportState.Emitted
                         $pct = [int][math]::Round(($chunkPos / [math]::Max(1, $orderedCompleted.Count)) * 100)
                         Write-Progress -Activity 'Processing Results' -Status "Merged chunk $chunkPos of $($orderedCompleted.Count) to export" -PercentComplete $pct -Id 2
                     }
@@ -784,22 +852,77 @@
                 }
             }
 
-            # Pipeline streaming output (newest-first chunk order, API event order preserved, O(1) memory for filtered streams).
+            # Pipeline streaming output:
+            # 1) O(1)-memory pre-validation pass verifies in-flight SHA-256/length and ConvertFrom-Json deserialization
+            #    so skipped or failing chunks NEVER leak partial rows or corrupt counts.
+            # 2) Emission pass emits converted objects OUTSIDE the chunk-read catch block so downstream consumer
+            #    exceptions always propagate cleanly even with -AllowPartial.
             $scannedEvents = 0L
             $emittedEvents = 0L
             $chunkPos = 0
 
             foreach ($chunkRes in $orderedCompleted) {
                 $chunkPos++
-                $reader = $null
+                $passState = @{ Scanned = 0L }
+                $chunkValidated = $false
+                $chunkReadError = $null
+
                 try {
-                    $partPath = & $verifyChunkFile $chunkRes
-                    $reader = [System.IO.StreamReader]::new($partPath, $utf8NoBom, $true, 65536)
-                    while ($null -ne ($line = $reader.ReadLine())) {
+                    & $readVerifiedChunkStream $chunkRes {
+                        param($line)
+                        $passState.Scanned++
+                        if ($filterByEventType) {
+                            $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
+                            try {
+                                if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
+                                    return
+                                }
+                            } finally {
+                                $lineDoc.Dispose()
+                            }
+                        }
+                        $null = ($line | ConvertFrom-Json -Depth 100 -ErrorAction Stop)
+                    }
+                    $chunkValidated = $true
+                } catch {
+                    $chunkReadError = $_.Exception.Message
+                }
+
+                if (-not $chunkValidated) {
+                    if (-not $AllowPartial) {
+                        throw "Device timeline chunk $($chunkRes.ChunkIndex) file could not be read: $chunkReadError. Re-run with -AllowPartial to skip unreadable completed chunks."
+                    }
+                    Write-Warning "Skipping unreadable device timeline chunk $($chunkRes.ChunkIndex) file: $chunkReadError"
+                    continue
+                }
+
+                # Pass 2: stream converted objects from the validated chunk; downstream pipeline errors propagate directly.
+                $emitStream = $null
+                $emitSha = $null
+                $emitCrypto = $null
+                $emitReader = $null
+                try {
+                    $emitStream = [System.IO.FileStream]::new(
+                        [string]$chunkRes.FilePath,
+                        [System.IO.FileMode]::Open,
+                        [System.IO.FileAccess]::Read,
+                        [System.IO.FileShare]::Read,
+                        65536,
+                        [System.IO.FileOptions]::SequentialScan
+                    )
+                    $emitSha = [System.Security.Cryptography.SHA256]::Create()
+                    $emitCrypto = [System.Security.Cryptography.CryptoStream]::new(
+                        $emitStream,
+                        $emitSha,
+                        [System.Security.Cryptography.CryptoStreamMode]::Read,
+                        $true
+                    )
+                    $emitReader = [System.IO.StreamReader]::new($emitCrypto, $utf8NoBom, $true, 65536, $true)
+
+                    while ($null -ne ($line = $emitReader.ReadLine())) {
                         if ([string]::IsNullOrWhiteSpace($line)) {
                             continue
                         }
-                        $scannedEvents++
                         if ($filterByEventType) {
                             $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
                             try {
@@ -810,23 +933,29 @@
                                 $lineDoc.Dispose()
                             }
                         }
+                        $converted = $line | ConvertFrom-Json -Depth 100 -ErrorAction Stop
                         $emittedEvents++
-                        $line | ConvertFrom-Json -Depth 100
+                        # Emit directly to the pipeline outside any recoverable chunk-read catch block.
+                        $converted
                     }
-                    $reader.Dispose()
-                    $reader = $null
-                } catch {
-                    if ($reader) {
-                        try { $reader.Dispose() } catch { $null = $_ }
-                        $reader = $null
+
+                    $drainBuf = [byte[]]::new(4096)
+                    while ($emitCrypto.Read($drainBuf, 0, $drainBuf.Length) -gt 0) { }
+                    $emitLen = $emitStream.Position
+                    $emitReader.Dispose(); $emitReader = $null
+                    $emitCrypto.Dispose(); $emitCrypto = $null
+                    $emitHash = [System.BitConverter]::ToString($emitSha.Hash).Replace('-', '').ToLowerInvariant()
+                    if ($emitLen -ne [long]$chunkRes.FileBytes -or -not $emitHash.Equals([string]$chunkRes.FileSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw "Device timeline chunk $($chunkRes.ChunkIndex) file changed during pipeline streaming."
                     }
-                    if (-not $AllowPartial) {
-                        throw "Device timeline chunk $($chunkRes.ChunkIndex) file could not be read: $($_.Exception.Message). Re-run with -AllowPartial to skip unreadable completed chunks."
-                    }
-                    Write-Warning "Skipping unreadable device timeline chunk $($chunkRes.ChunkIndex) file: $($_.Exception.Message)"
-                    continue
+                } finally {
+                    if ($emitReader) { try { $emitReader.Dispose() } catch { $null = $_ } }
+                    if ($emitCrypto) { try { $emitCrypto.Dispose() } catch { $null = $_ } }
+                    if ($emitSha) { try { $emitSha.Dispose() } catch { $null = $_ } }
+                    if ($emitStream) { try { $emitStream.Dispose() } catch { $null = $_ } }
                 }
 
+                $scannedEvents += [long]$passState.Scanned
                 $pct = [int][math]::Round(($chunkPos / [math]::Max(1, $orderedCompleted.Count)) * 100)
                 Write-Progress -Activity 'Processing Results' -Status "Streamed chunk $chunkPos of $($orderedCompleted.Count)" -PercentComplete $pct -Id 2
             }
@@ -840,6 +969,12 @@
         } finally {
             Write-Progress -Activity 'Retrieving Device Timeline' -Completed -Id 1
             Write-Progress -Activity 'Processing Results' -Completed -Id 2
+            if ($overallCts) {
+                try { $overallCts.Cancel() } catch { $null = $_ }
+            }
+            if ($sharedHttpClient) {
+                try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ }
+            }
             foreach ($remainingJob in @($activeJobs)) {
                 try { $remainingJob.PowerShell.Stop() } catch { $null = $_ }
                 try { $remainingJob.PowerShell.Dispose() } catch { $null = $_ }
@@ -850,6 +985,9 @@
             }
             if ($sharedHttpClient) {
                 try { $sharedHttpClient.Dispose() } catch { $null = $_ }
+            }
+            if ($overallCts) {
+                try { $overallCts.Dispose() } catch { $null = $_ }
             }
             if ($createdRunTempPath -and -not $KeepTempFiles -and (Test-Path -LiteralPath $runTempPath)) {
                 Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue

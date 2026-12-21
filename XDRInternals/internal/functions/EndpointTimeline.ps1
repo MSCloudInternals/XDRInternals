@@ -169,7 +169,7 @@ function Test-XdrEndpointTimelineIsOneCyberEvent {
 function Test-XdrEndpointTimelineEventTypeMatch {
     <#
     .SYNOPSIS
-        Evaluates wildcard EventType matching against a timeline JsonElement using ActionType -> Type -> EventType precedence.
+        Evaluates wildcard EventType matching against a timeline JsonElement using case-insensitive ActionType -> Type -> EventType precedence and PowerShell truthiness.
     #>
     [OutputType([bool])]
     [CmdletBinding()]
@@ -178,6 +178,7 @@ function Test-XdrEndpointTimelineEventTypeMatch {
         [System.Text.Json.JsonElement]$Element,
 
         [Parameter(Mandatory)]
+        [AllowEmptyString()]
         [string]$Pattern
     )
 
@@ -185,13 +186,63 @@ function Test-XdrEndpointTimelineEventTypeMatch {
         return $false
     }
 
-    foreach ($field in @('ActionType', 'Type', 'EventType')) {
-        $prop = [System.Text.Json.JsonElement]::new()
-        if ($Element.TryGetProperty($field, [ref]$prop) -and $prop.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
-            $value = $prop.GetString()
-            if (-not [string]::IsNullOrEmpty($value)) {
-                return ($value -like $Pattern)
+    $matchedValues = @{}
+    foreach ($p in $Element.EnumerateObject()) {
+        foreach ($field in @('ActionType', 'Type', 'EventType')) {
+            if (-not $matchedValues.ContainsKey($field) -and $p.Name.Equals($field, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $matchedValues[$field] = $p.Value
+                break
             }
+        }
+    }
+
+    foreach ($field in @('ActionType', 'Type', 'EventType')) {
+        if (-not $matchedValues.ContainsKey($field)) {
+            continue
+        }
+        $prop = $matchedValues[$field]
+        $isTruthy = $false
+        $stringValue = ''
+
+        switch ($prop.ValueKind) {
+            ([System.Text.Json.JsonValueKind]::String) {
+                $s = $prop.GetString()
+                if (-not [string]::IsNullOrEmpty($s)) {
+                    $isTruthy = $true
+                    $stringValue = $s
+                }
+            }
+            ([System.Text.Json.JsonValueKind]::Number) {
+                $dVal = [double]0
+                $raw = $prop.GetRawText()
+                if ([double]::TryParse($raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dVal)) {
+                    if ($dVal -ne 0) {
+                        $isTruthy = $true
+                        $stringValue = $raw
+                    }
+                } elseif (-not [string]::IsNullOrEmpty($raw)) {
+                    $isTruthy = $true
+                    $stringValue = $raw
+                }
+            }
+            ([System.Text.Json.JsonValueKind]::True) {
+                $isTruthy = $true
+                $stringValue = 'True'
+            }
+            ([System.Text.Json.JsonValueKind]::Array) {
+                if ($prop.GetArrayLength() -gt 0) {
+                    $isTruthy = $true
+                    $stringValue = $prop.GetRawText()
+                }
+            }
+            ([System.Text.Json.JsonValueKind]::Object) {
+                $isTruthy = $true
+                $stringValue = $prop.GetRawText()
+            }
+        }
+
+        if ($isTruthy) {
+            return ($stringValue -like $Pattern)
         }
     }
 
@@ -856,12 +907,17 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
         [int]$MaxRetryAfterSeconds = 300,
 
-        [int]$MaxBackoffSeconds = 30
+        [int]$MaxBackoffSeconds = 30,
+
+        [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None
     )
 
     $retryCount = 0
 
     for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
+        if ($CancellationToken.IsCancellationRequested) {
+            throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+        }
         $jsonDoc = $null
         $httpRequest = $null
         $httpResponse = $null
@@ -878,7 +934,8 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 $null = $httpRequest.Headers.TryAddWithoutValidation($key, [string]$kv.Value)
             }
 
-            $cts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds($RequestTimeoutSeconds))
+            $cts = [System.Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken)
+            $cts.CancelAfter([timespan]::FromSeconds($RequestTimeoutSeconds))
             $httpResponse = $HttpClient.SendAsync(
                 $httpRequest,
                 [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,
@@ -912,7 +969,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
                     if ($null -eq $delaySeconds) {
                         $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
                     }
-                    Start-Sleep -Seconds $delaySeconds
+                    if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                        throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                    }
                     continue
                 }
 
@@ -978,7 +1037,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 } else {
                     [math]::Min([math]::Min(15, $MaxBackoffSeconds), [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
                 }
-                Start-Sleep -Seconds $delaySeconds
+                if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                    throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+                }
                 continue
             }
 
@@ -995,6 +1056,10 @@ function Invoke-XdrEndpointTimelinePageFetch {
             }
             if ($_.Exception -and $_.Exception.Message -match '^(Authentication|PermanentHttp|TransientHttp|Transport|PartialResponse|Protocol|BoundaryOverflow)\|\d+\|') {
                 throw
+            }
+
+            if ($CancellationToken.IsCancellationRequested) {
+                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.", $_.Exception)
             }
 
             $isMalformedJson = $false
@@ -1034,7 +1099,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
             $retryCount++
             $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
-            Start-Sleep -Seconds $delaySeconds
+            if ($delaySeconds -gt 0 -and $CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
+                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+            }
         } finally {
             if ($responseStream) { try { $responseStream.Dispose() } catch { $null = $_ } }
             if ($httpResponse) { try { $httpResponse.Dispose() } catch { $null = $_ } }
@@ -1123,6 +1190,11 @@ function Invoke-XdrEndpointTimelineChunk {
         $maxPagesPerChunk = [int]$SharedParameters['MaxPagesPerChunk']
         $maxRetryAfterSeconds = if ($SharedParameters.Contains('MaxRetryAfterSeconds') -and $null -ne $SharedParameters['MaxRetryAfterSeconds']) { [int]$SharedParameters['MaxRetryAfterSeconds'] } else { 300 }
         $maxBackoffSeconds = if ($SharedParameters.Contains('MaxBackoffSeconds') -and $null -ne $SharedParameters['MaxBackoffSeconds']) { [int]$SharedParameters['MaxBackoffSeconds'] } else { 30 }
+        $cancellationToken = if ($SharedParameters.Contains('CancellationToken') -and $SharedParameters['CancellationToken'] -is [System.Threading.CancellationToken]) {
+            $SharedParameters['CancellationToken']
+        } else {
+            [System.Threading.CancellationToken]::None
+        }
         $maxExactTickEvents = 1000
         $requestOptions = if ($SharedParameters.Contains('RequestOptions') -and $SharedParameters['RequestOptions']) {
             $SharedParameters['RequestOptions']
@@ -1141,14 +1213,25 @@ function Invoke-XdrEndpointTimelineChunk {
         $seenUris = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $currentRequestToUtc = $serviceToDate
 
-        $fileStream = [System.IO.FileStream]::new(
-            $partialPath,
-            [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::None,
-            1MB,
-            [System.IO.FileOptions]::SequentialScan
-        )
+        if (-not $IsWindows -and ('System.IO.UnixFileMode' -as [type])) {
+            $chunkStreamOpts = [System.IO.FileStreamOptions]::new()
+            $chunkStreamOpts.Mode = [System.IO.FileMode]::CreateNew
+            $chunkStreamOpts.Access = [System.IO.FileAccess]::Write
+            $chunkStreamOpts.Share = [System.IO.FileShare]::None
+            $chunkStreamOpts.BufferSize = 1MB
+            $chunkStreamOpts.Options = [System.IO.FileOptions]::SequentialScan
+            $chunkStreamOpts.UnixCreateMode = [System.IO.UnixFileMode]::UserRead -bor [System.IO.UnixFileMode]::UserWrite
+            $fileStream = [System.IO.FileStream]::new($partialPath, $chunkStreamOpts)
+        } else {
+            $fileStream = [System.IO.FileStream]::new(
+                $partialPath,
+                [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::None,
+                1MB,
+                [System.IO.FileOptions]::SequentialScan
+            )
+        }
         $fileHasher = [System.Security.Cryptography.SHA256]::Create()
         $hashingStream = [System.Security.Cryptography.CryptoStream]::new(
             $fileStream,
@@ -1168,6 +1251,9 @@ function Invoke-XdrEndpointTimelineChunk {
         $lastReconciledTimestampUtc = $null
 
         while ($requestUri) {
+            if ($cancellationToken.IsCancellationRequested) {
+                throw [System.InvalidOperationException]::new("Transport|0|Chunk $chunkIndex endpoint timeline request cancelled by overall timeout.")
+            }
             if (-not $seenUris.Add($requestUri)) {
                 throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex encountered a repeated pagination URI.")
             }
@@ -1184,7 +1270,8 @@ function Invoke-XdrEndpointTimelineChunk {
                 -RequestTimeoutSeconds $requestTimeoutSeconds `
                 -PartialResponseAttempts $partialResponseAttempts `
                 -MaxRetryAfterSeconds $maxRetryAfterSeconds `
-                -MaxBackoffSeconds $maxBackoffSeconds
+                -MaxBackoffSeconds $maxBackoffSeconds `
+                -CancellationToken $cancellationToken
 
             $retryCount += [int]$fetchResult.RetryCount
             $pageDoc = $fetchResult.Document
@@ -1292,7 +1379,8 @@ function Invoke-XdrEndpointTimelineChunk {
                     -RequestTimeoutSeconds $requestTimeoutSeconds `
                     -PartialResponseAttempts $partialResponseAttempts `
                     -MaxRetryAfterSeconds $maxRetryAfterSeconds `
-                    -MaxBackoffSeconds $maxBackoffSeconds
+                    -MaxBackoffSeconds $maxBackoffSeconds `
+                    -CancellationToken $cancellationToken
 
                 $retryCount += [int]$probeFetch.RetryCount
                 $boundaryProbeCount++

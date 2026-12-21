@@ -166,6 +166,117 @@ function Test-XdrEndpointTimelineIsOneCyberEvent {
         $actionProp.GetString() -ceq 'OneCyber')
 }
 
+function Test-XdrEndpointTimelineEventTypeMatch {
+    <#
+    .SYNOPSIS
+        Evaluates wildcard EventType matching against a timeline JsonElement using ActionType -> Type -> EventType precedence.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [System.Text.Json.JsonElement]$Element,
+
+        [Parameter(Mandatory)]
+        [string]$Pattern
+    )
+
+    if ($Element.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+        return $false
+    }
+
+    foreach ($field in @('ActionType', 'Type', 'EventType')) {
+        $prop = [System.Text.Json.JsonElement]::new()
+        if ($Element.TryGetProperty($field, [ref]$prop) -and $prop.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
+            $value = $prop.GetString()
+            if (-not [string]::IsNullOrEmpty($value)) {
+                return ($value -like $Pattern)
+            }
+        }
+    }
+
+    return $false
+}
+
+function Resolve-XdrEndpointTimelineDeviceId {
+    <#
+    .SYNOPSIS
+        Resolves an exact MachineDnsName to a validated 40-character hexadecimal DeviceId via paginated inventory lookup.
+    #>
+    [OutputType([PSCustomObject])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$MachineDnsName
+    )
+
+    Write-Verbose "Looking up device by exact DNS name: $MachineDnsName"
+    $exactMatches = [System.Collections.Generic.List[object]]::new()
+    $pageIdx = 1
+    $lookupPageSize = 100
+    $lookupCompleted = $false
+
+    while ($pageIdx -le 50) {
+        $lookupErrors = @()
+        $pageDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageSize $lookupPageSize -PageIndex $pageIdx -ErrorAction Stop -ErrorVariable lookupErrors)
+        if ($lookupErrors.Count -gt 0) {
+            throw $lookupErrors[0]
+        }
+        foreach ($dev in $pageDevices) {
+            $dnsVal = if ($null -ne $dev.PSObject.Properties['ComputerDnsName'] -and $dev.ComputerDnsName) {
+                [string]$dev.ComputerDnsName
+            } elseif ($null -ne $dev.PSObject.Properties['MachineName'] -and $dev.MachineName) {
+                [string]$dev.MachineName
+            } else {
+                ''
+            }
+            if ($dnsVal.Equals($MachineDnsName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $exactMatches.Add($dev)
+            }
+        }
+        if ($pageDevices.Count -lt $lookupPageSize) {
+            $lookupCompleted = $true
+            break
+        }
+        $pageIdx++
+    }
+
+    if (-not $lookupCompleted) {
+        throw "Device lookup by DNS name '$MachineDnsName' reached the pagination safety limit without completing. Specify -DeviceId explicitly."
+    }
+    if ($exactMatches.Count -eq 0) {
+        throw "Could not find a device with exact DNS name '$MachineDnsName'."
+    }
+    if ($exactMatches.Count -gt 1) {
+        throw "Multiple devices matched exact DNS name '$MachineDnsName' ($($exactMatches.Count) matches). Specify -DeviceId explicitly."
+    }
+
+    $matchedDevice = $exactMatches[0]
+    $candidateId = if ($null -ne $matchedDevice.PSObject.Properties['MachineId'] -and $matchedDevice.MachineId) {
+        [string]$matchedDevice.MachineId
+    } elseif ($null -ne $matchedDevice.PSObject.Properties['SenseMachineId'] -and $matchedDevice.SenseMachineId) {
+        [string]$matchedDevice.SenseMachineId
+    } else {
+        ''
+    }
+    if ($candidateId -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Resolved device identifier for '$MachineDnsName' is not a valid 40-character hexadecimal DeviceId."
+    }
+
+    $resolvedDns = if ($null -ne $matchedDevice.PSObject.Properties['ComputerDnsName'] -and $matchedDevice.ComputerDnsName) {
+        [string]$matchedDevice.ComputerDnsName
+    } elseif ($null -ne $matchedDevice.PSObject.Properties['MachineName'] -and $matchedDevice.MachineName) {
+        [string]$matchedDevice.MachineName
+    } else {
+        $MachineDnsName
+    }
+
+    return [PSCustomObject]@{
+        DeviceId        = $candidateId
+        ComputerDnsName = $resolvedDns
+    }
+}
+
 function Get-XdrJsonStringProperty {
     [OutputType([string])]
     [CmdletBinding()]
@@ -743,7 +854,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
         [int]$PartialResponseAttempts = 4,
 
-        [int]$MaxRetryAfterSeconds = 300
+        [int]$MaxRetryAfterSeconds = 300,
+
+        [int]$MaxBackoffSeconds = 30
     )
 
     $retryCount = 0
@@ -797,7 +910,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
                         }
                     }
                     if ($null -eq $delaySeconds) {
-                        $delaySeconds = [math]::Max(0, [math]::Min(30, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
+                        $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
                     }
                     Start-Sleep -Seconds $delaySeconds
                     continue
@@ -861,9 +974,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 }
                 $retryCount++
                 $delaySeconds = if ($PartialResponseAttempts -le 3) {
-                    $attempt
+                    [math]::Min($MaxBackoffSeconds, $attempt)
                 } else {
-                    [math]::Min(15, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
+                    [math]::Min([math]::Min(15, $MaxBackoffSeconds), [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
                 }
                 Start-Sleep -Seconds $delaySeconds
                 continue
@@ -920,7 +1033,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
             }
 
             $retryCount++
-            $delaySeconds = [math]::Max(0, [math]::Min(30, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
+            $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
             Start-Sleep -Seconds $delaySeconds
         } finally {
             if ($responseStream) { try { $responseStream.Dispose() } catch { $null = $_ } }
@@ -1008,6 +1121,8 @@ function Invoke-XdrEndpointTimelineChunk {
         $maxRetries = [int]$SharedParameters['MaxRetries']
         $requestTimeoutSeconds = [int]$SharedParameters['RequestTimeoutSeconds']
         $maxPagesPerChunk = [int]$SharedParameters['MaxPagesPerChunk']
+        $maxRetryAfterSeconds = if ($SharedParameters.Contains('MaxRetryAfterSeconds') -and $null -ne $SharedParameters['MaxRetryAfterSeconds']) { [int]$SharedParameters['MaxRetryAfterSeconds'] } else { 300 }
+        $maxBackoffSeconds = if ($SharedParameters.Contains('MaxBackoffSeconds') -and $null -ne $SharedParameters['MaxBackoffSeconds']) { [int]$SharedParameters['MaxBackoffSeconds'] } else { 30 }
         $maxExactTickEvents = 1000
         $requestOptions = if ($SharedParameters.Contains('RequestOptions') -and $SharedParameters['RequestOptions']) {
             $SharedParameters['RequestOptions']
@@ -1067,7 +1182,9 @@ function Invoke-XdrEndpointTimelineChunk {
                 -ChunkIndex $chunkIndex `
                 -MaxRetries $maxRetries `
                 -RequestTimeoutSeconds $requestTimeoutSeconds `
-                -PartialResponseAttempts $partialResponseAttempts
+                -PartialResponseAttempts $partialResponseAttempts `
+                -MaxRetryAfterSeconds $maxRetryAfterSeconds `
+                -MaxBackoffSeconds $maxBackoffSeconds
 
             $retryCount += [int]$fetchResult.RetryCount
             $pageDoc = $fetchResult.Document
@@ -1173,7 +1290,9 @@ function Invoke-XdrEndpointTimelineChunk {
                     -ChunkIndex $chunkIndex `
                     -MaxRetries $maxRetries `
                     -RequestTimeoutSeconds $requestTimeoutSeconds `
-                    -PartialResponseAttempts $partialResponseAttempts
+                    -PartialResponseAttempts $partialResponseAttempts `
+                    -MaxRetryAfterSeconds $maxRetryAfterSeconds `
+                    -MaxBackoffSeconds $maxBackoffSeconds
 
                 $retryCount += [int]$probeFetch.RetryCount
                 $boundaryProbeCount++

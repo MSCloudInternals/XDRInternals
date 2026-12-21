@@ -37,32 +37,11 @@
         throw "DestinationPath '$DestinationPath' already exists."
     }
 
-    $destination = $null
-    $outputHasher = $null
-    $hashingDestination = $null
+    $ownsWriter = $null -eq $WriterContext
     $totalEvents = 0L
-    $fileBytes = 0L
-
     try {
-        if ($WriterContext) {
-            $hashingDestination = $WriterContext.CryptoStream
-        }
-        else {
-            $destination = [System.IO.FileStream]::new(
-                $DestinationPath,
-                [System.IO.FileMode]::CreateNew,
-                [System.IO.FileAccess]::Write,
-                [System.IO.FileShare]::None,
-                1MB,
-                [System.IO.FileOptions]::SequentialScan
-            )
-            $outputHasher = [System.Security.Cryptography.SHA256]::Create()
-            $hashingDestination = [System.Security.Cryptography.CryptoStream]::new(
-                $destination,
-                $outputHasher,
-                [System.Security.Cryptography.CryptoStreamMode]::Write,
-                $true
-            )
+        if ($ownsWriter) {
+            $WriterContext = Open-XdrTimelinePrivatePartialFile -PartialPath $DestinationPath -RequireExclusive
         }
 
         foreach ($partItem in $Part) {
@@ -85,7 +64,7 @@
                     [System.Security.Cryptography.CryptoStreamMode]::Read,
                     $true
                 )
-                $hashingSource.CopyTo($hashingDestination, 1MB)
+                $hashingSource.CopyTo($WriterContext.CryptoStream, 1MB)
                 $actualPartHash = [Convert]::ToHexString($partHasher.Hash).ToLowerInvariant()
             }
             finally {
@@ -101,28 +80,16 @@
             $totalEvents += [long]$partItem.EventCount
         }
 
-        if ($WriterContext) {
-            $info = Close-XdrTimelinePrivatePartialFile -WriterContext $WriterContext -Finalize
-            $fileBytes = $info.FileBytes
-            $fileHash = $info.FileSha256
-        }
-        else {
-            $hashingDestination.FlushFinalBlock()
-            $destination.Flush($true)
-            $fileBytes = $destination.Length
-            $fileHash = [Convert]::ToHexString($outputHasher.Hash).ToLowerInvariant()
-        }
+        $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $WriterContext -Finalize -FlushToDisk:$ownsWriter
 
         return [PSCustomObject]@{
             FilePath    = $DestinationPath
-            FileSha256 = $fileHash
-            FileBytes   = $fileBytes
+            FileSha256 = $fileInfo.FileSha256
+            FileBytes   = $fileInfo.FileBytes
             EventCount = $totalEvents
         }
     }
     finally {
-        if ($hashingDestination -and -not $WriterContext) { $hashingDestination.Dispose() }
-        if ($outputHasher) { $outputHasher.Dispose() }
-        if ($destination) { $destination.Dispose() }
+        if ($ownsWriter -and $WriterContext) { Close-XdrTimelinePrivatePartialFile -WriterContext $WriterContext }
     }
 }

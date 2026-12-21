@@ -676,7 +676,7 @@ function Open-XdrTimelinePrivatePartialFile {
     .PARAMETER PartialPath
         Full filesystem path of the temporary partial file.
 
-    .PARAMETER Exclusive
+    .PARAMETER RequireExclusive
         Creates the file only if absent and preserves any existing entry.
 
     .EXAMPLE
@@ -688,10 +688,11 @@ function Open-XdrTimelinePrivatePartialFile {
         [Parameter(Mandatory)]
         [string]$PartialPath,
 
-        [switch]$Exclusive
+        [Alias('Exclusive')]
+        [switch]$RequireExclusive
     )
 
-    if (-not $Exclusive -and (Test-Path -LiteralPath $PartialPath)) {
+    if (-not $RequireExclusive -and (Test-Path -LiteralPath $PartialPath)) {
         [System.IO.File]::Delete($PartialPath)
     }
 
@@ -778,6 +779,9 @@ function Close-XdrTimelinePrivatePartialFile {
     .PARAMETER Finalize
         When specified, flushes the final hash block and returns the finalized FileBytes and FileSha256.
 
+    .PARAMETER FlushToDisk
+        Flushes finalized bytes through to the filesystem before closing the file.
+
     .EXAMPLE
         $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $ctx -Finalize
     #>
@@ -788,7 +792,9 @@ function Close-XdrTimelinePrivatePartialFile {
         [PSCustomObject]$WriterContext,
 
         [Parameter()]
-        [switch]$Finalize
+        [switch]$Finalize,
+
+        [switch]$FlushToDisk
     )
 
     $fileBytes = 0L
@@ -799,7 +805,7 @@ function Close-XdrTimelinePrivatePartialFile {
                 $WriterContext.CryptoStream.FlushFinalBlock()
             }
             if ($null -ne $WriterContext.FileStream) {
-                $WriterContext.FileStream.Flush()
+                $WriterContext.FileStream.Flush([bool]$FlushToDisk)
                 $fileBytes = [long]$WriterContext.FileStream.Length
             }
             if ($null -ne $WriterContext.Hasher) {

@@ -154,6 +154,7 @@
         $maxRetries = 5
         $retryDelaySeconds = 1
         $maxChunkRestarts = 1
+        $maxReplayRestarts = 2
         $maxPagesPerChunk = 10000
         $baseUrl = 'https://security.microsoft.com'
         $archiveBoundary = [datetime]::UtcNow.AddDays(-30)
@@ -270,6 +271,7 @@
         }
         if ($hasPartial) { & $assertPartial }
 
+        $validatedParts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         if ($partsExist) {
             if ($manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete') -or
                 ($manifest.State -eq 'Complete' -and $manifest.Summary.PartsRetained -ne $true)) {
@@ -279,7 +281,11 @@
                 Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts
                 $partsExist = $false
             }
-            else { $null = Test-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
+            else {
+                foreach ($partFile in (Test-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts)) {
+                    $null = $validatedParts.Add($partFile)
+                }
+            }
         }
         if ($Force) {
             if ($hasPartial) { [IO.File]::Delete($outputPartialPath) }
@@ -439,8 +445,11 @@
                 # Discard only this verified pending worker's orphaned writes
                 # before replanning changes its filename.
                 $pendingPath = Join-Path $partsPath $pendingChunk.FileName
-                [IO.File]::Delete("$pendingPath.partial")
-                [IO.File]::Delete($pendingPath)
+                foreach ($orphan in @("$pendingPath.partial", $pendingPath)) {
+                    if ($validatedParts.Contains($orphan) -and (Test-XdrTimelineRegularSidecar -FilePath $orphan)) {
+                        [IO.File]::Delete($orphan)
+                    }
+                }
                 $pendingStart = ([datetime]$pendingChunk.FromDateUtc).ToUniversalTime()
                 $pendingEnd = ([datetime]$pendingChunk.ToDateUtc).ToUniversalTime()
                 $segments = @()
@@ -536,7 +545,19 @@
             $powerShell = [powershell]::Create()
             try {
                 $powerShell.RunspacePool = $runspacePool
-                [void]$powerShell.AddScript($workerScriptText)
+                if ($Chunk.ReplayBackoff) {
+                    $retryWorker = {
+                        param($chunk, $sharedParameters, $statusMap, $WorkerText)
+
+                        Wait-XdrTimelineDelay -Seconds 2 -ChunkIndex $chunk.Index `
+                            -CancellationToken $sharedParameters.CancellationTokenSource.Token -StatusMap $statusMap
+                        & ([scriptblock]::Create($WorkerText)) -Chunk $chunk -SharedParameters $sharedParameters -StatusMap $statusMap
+                    }
+                    [void]$powerShell.AddScript($retryWorker.ToString()).AddParameter('WorkerText', $workerScriptText)
+                }
+                else {
+                    [void]$powerShell.AddScript($workerScriptText)
+                }
                 [void]$powerShell.AddParameter('chunk', $Chunk)
                 [void]$powerShell.AddParameter('sharedParameters', $sharedParameters)
                 [void]$powerShell.AddParameter('statusMap', $statusMap)
@@ -584,6 +605,8 @@
                     $manifestChunk.AttemptCount = [int]$job.Chunk.Attempt
                     $manifestChunk.ElapsedSeconds = [double]$manifestChunk.ElapsedSeconds + [double]$result.ElapsedSeconds
 
+                    $replayLoss = Test-XdrCloudAppsTimelineReplayLoss -Result $result
+                    $retryLimit = if ($replayLoss) { $maxReplayRestarts } else { $maxChunkRestarts }
                     if ($result.Success) {
                         $manifestChunk.Status = 'Completed'; $manifestChunk.EventCount = [long]$result.EventCount
                         $manifestChunk.ExpectedEventCount = [long]$result.ExpectedEventCount
@@ -596,8 +619,8 @@
                         $manifestChunk.Error = $null
                         $completedDuringRunTicks += [long]$manifestChunk.DurationTicks
                     }
-                    elseif ([string]$result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol') -and
-                        [int]$job.Chunk.Attempt -lt $maxChunkRestarts) {
+                    elseif (($replayLoss -or $result.FailureClass -in @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol')) -and
+                        [int]$job.Chunk.Attempt -lt $retryLimit) {
                         $nextAttempt = [int]$job.Chunk.Attempt + 1
                         $manifestChunk.Status = 'Pending'; $manifestChunk.AttemptCount = $nextAttempt
                         $manifestChunk.EventCount = 0L; $manifestChunk.ExpectedEventCount = 0L
@@ -611,7 +634,7 @@
                                 Index = [int]$manifestChunk.Index; FromDate = [datetime]$manifestChunk.FromDateUtc
                                 ToDate = [datetime]$manifestChunk.ToDateUtc; Archived = [bool]$manifestChunk.Archived
                                 DurationTicks = [long]$manifestChunk.DurationTicks; FileName = [string]$manifestChunk.FileName
-                                Attempt = $nextAttempt
+                                Attempt = $nextAttempt; ReplayBackoff = $replayLoss
                             })
                         Write-Information "Restarting Cloud Apps activity window $($manifestChunk.Index) with a fresh request context after $($result.FailureClass)." -InformationAction Continue
                     }
@@ -686,7 +709,7 @@
         )
         $totalPartBytes = [long](($manifest.Chunks | ForEach-Object { [long]$_.FileBytes } | Measure-Object -Sum).Sum)
         $requiredMergeBytes = $totalPartBytes + [long][math]::Max([long]64MB, [long][math]::Ceiling($totalPartBytes * 0.05))
-        $outputDrive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($outputPath))
+        $outputDrive = [System.IO.DriveInfo]::new($outputDirectory)
         if ($outputDrive.AvailableFreeSpace -lt $requiredMergeBytes) {
             $manifest.State = 'Failed'; $manifest.Summary = [ordered]@{ Error = 'Insufficient disk space to finalize the Cloud Apps activity timeline export.' }
             Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath

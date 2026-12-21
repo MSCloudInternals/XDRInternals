@@ -260,9 +260,13 @@
 
     It 'does not collapse distinct payloads that reuse an activity identifier' {
         InModuleScope XDRInternals {
-            $first = Get-XdrCloudAppsActivityStableKey -Payload ([Text.Encoding]::UTF8.GetBytes('{"_id":"shared","detail":"first"}'))
-            $second = Get-XdrCloudAppsActivityStableKey -Payload ([Text.Encoding]::UTF8.GetBytes('{"_id":"shared","detail":"second"}'))
-            $first | Should -Not -Be $second
+            $first = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"first"}')
+            $second = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"second"}')
+            try {
+                $firstKey = Get-XdrCloudAppsActivityStableKey -Element $first.RootElement
+                $firstKey | Should -Not -Be (Get-XdrCloudAppsActivityStableKey -Element $second.RootElement)
+            }
+            finally { $first.Dispose(); $second.Dispose() }
         }
     }
 
@@ -407,6 +411,26 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 if ($State.Calls -eq 1) { return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '25' } } }
                 return @{ StatusCode = [int]$State.Mode }
             }
+            if ($State.Mode -in @('transient replay', 'persistent replay')) {
+                if ($Request.Path -like '*/count/') {
+                    $State.Generation = [int]$State.Generation + 1
+                    $State.Page = 0
+                    return @{ Body = '{"total":250,"moreThanTotal":false}' }
+                }
+                $bounds = (ConvertFrom-Json -InputObject $Request.Body).filters.date
+                $State.Page++
+                if ($State.Page -eq 1) {
+                    $State.Boundary = [long]$bounds.lte - 249L
+                    $events = @(for ($i = 0; $i -lt 250; $i++) {
+                        @{ _id = "fixture-$i"; timestamp = [long]$bounds.lte - $i; created = 1 }
+                    })
+                    return @{ Body = (ConvertTo-Json -InputObject @{ data = $events; hasNext = $true } -Compress) }
+                }
+                $created = if ($State.Generation -eq 1 -or $State.Mode -eq 'persistent replay') { 2 } else { 1 }
+                return @{ Body = (ConvertTo-Json -InputObject @{
+                    data = @(@{ _id = 'fixture-249'; timestamp = $State.Boundary; created = $created }); hasNext = $false
+                } -Compress) }
+            }
             if ($Request.Path -like '*/count/') {
                 if ($State.Mode -eq 'duplicate count') { return @{ Body = '{"total":1,"total":2,"moreThanTotal":false}' } }
                 return @{ Body = '{"total":1,"moreThanTotal":false}' }
@@ -417,6 +441,14 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
             $requestBody = ConvertFrom-Json -InputObject $Request.Body
             $timestamp = $requestBody.filters.date.lte
             if ($State.Mode -eq 'null row') { return @{ Body = '{"hasNext":false,"data":[null]}' } }
+            if ($State.Mode -eq 'large integer' -or
+                ($State.Mode -eq 'partial duplicate' -and $timestamp -lt $State.Newest)) {
+                return @{ Body = ('{"hasNext":false,"data":[{"timestamp":' + $timestamp + ',"value":' + ('9' * 400) + '}]}') }
+            }
+            if ($State.Mode -in @('duplicate property', 'partial duplicate')) {
+                return @{ Body = ('{"hasNext":false,"data":[{"timestamp":' + $timestamp + ',"foo":1,"foo":2}]}') }
+            }
+
             $nested = ('{"deep":' * 25) + '"retained"' + ('}' * 25)
             return @{ Body = ('{"hasNext":false,"data":[{"_id":"fixture","timestamp":' + $timestamp + ',"level":"low","Level":"High","payload":' + $nested + '}]}') }
         }
@@ -477,6 +509,77 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         $deep = $persisted[0].payload
         for ($i = 0; $i -lt 25; $i++) { $deep = $deep.deep }
         $deep | Should -Be 'retained'
+    }
+
+    It 'preserves an existing NDJSON destination when PassThru parsing fails' {
+        $script:cloudAppsServer.State.Mode = 'large integer'
+        $destination = Join-Path $TestDrive 'pass-through-existing.ndjson'
+        [IO.File]::WriteAllText($destination, 'existing file')
+        {
+            Get-XdrCloudAppsActivityTimeline @activityWindow -TempPath $TestDrive -ExportPath $destination -ExportFormat Ndjson -PassThru
+        } | Should -Throw '*integer*'
+        [IO.File]::ReadAllText($destination) | Should -BeExactly 'existing file'
+        @(Get-ChildItem -LiteralPath $TestDrive -Filter '*.partial' -Force) | Should -HaveCount 0
+    }
+
+    It 'writes the same accepted <Format> records it emits for <Mode>' -ForEach @(
+        @{ Format = 'Ndjson'; Mode = 'duplicate property'; Expected = 2 }
+        @{ Format = 'Json'; Mode = 'duplicate property'; Expected = 2 }
+        @{ Format = 'Ndjson'; Mode = 'partial duplicate'; Expected = 1 }
+        @{ Format = 'Json'; Mode = 'partial duplicate'; Expected = 1 }
+    ) {
+        $script:cloudAppsServer.State.Mode = $Mode
+        $script:cloudAppsServer.State.Newest = [datetimeoffset]::new($script:activityWindow.ToDate.AddMinutes(-30)).ToUnixTimeMilliseconds()
+        $destination = Join-Path $TestDrive "pass-through-$Format-$Mode.json"
+        $events = @(Get-XdrCloudAppsActivityTimeline @activityWindow -ChunkHours 1 -TempPath $TestDrive -ExportPath $destination -ExportFormat $Format -PassThru -AllowPartial:($Mode -eq 'partial duplicate') -WarningAction SilentlyContinue)
+        $events | Should -HaveCount $Expected
+        $json = [IO.File]::ReadAllText($destination)
+        $json | Should -Not -Match '"foo"\s*:\s*1'
+        $published = @(
+            if ($Format -eq 'Json') {
+                ConvertFrom-Json -InputObject $json -AsHashtable
+            }
+            else {
+                foreach ($line in [IO.File]::ReadLines($destination)) { ConvertFrom-Json -InputObject $line -AsHashtable }
+            }
+        )
+        $published | Should -HaveCount $Expected
+        for ($i = 0; $i -lt $Expected; $i++) {
+            $events[$i].foo | Should -Be 2
+            $published[$i].foo | Should -Be $events[$i].foo
+            $published[$i].timestamp | Should -Be $events[$i].timestamp
+        }
+    }
+
+    It 'handles <Mode> for the <Command> coordinator' -ForEach @(
+        @{ Mode = 'transient replay'; Command = 'Get'; ExpectedRequests = 2 }
+        @{ Mode = 'persistent replay'; Command = 'Get'; ExpectedRequests = 3 }
+        @{ Mode = 'transient replay'; Command = 'Export'; ExpectedRequests = 2 }
+        @{ Mode = 'persistent replay'; Command = 'Export'; ExpectedRequests = 3 }
+    ) {
+        $script:cloudAppsServer.State.Mode = $Mode
+        $window = @{ FromDate = $script:activityWindow.ToDate.AddMinutes(-20); ToDate = $script:activityWindow.ToDate }
+        $destination = Join-Path $TestDrive "$Command-$Mode.ndjson"
+        [IO.File]::WriteAllText($destination, 'original')
+        $retrieve = {
+            if ($Command -eq 'Get') {
+                Get-XdrCloudAppsActivityTimeline @window -TempPath $TestDrive -ExportPath $destination -ExportFormat Ndjson
+            }
+            else {
+                Export-XdrCloudAppsActivityTimeline @window -Path $destination -Force
+            }
+        }
+        if ($Mode -eq 'persistent replay') {
+            { & $retrieve } | Should -Throw '*lost previously observed activities during pagination replay*'
+            [IO.File]::ReadAllText($destination) | Should -BeExactly 'original'
+        }
+        else {
+            $result = & $retrieve
+            $result.TotalEvents | Should -Be 250
+            [IO.File]::ReadAllLines($destination) | Should -HaveCount 250
+            if ($Command -eq 'Export') { $result.TotalChunkRestarts | Should -Be 1 }
+        }
+        $script:cloudAppsServer.State.Generation | Should -Be $ExpectedRequests
     }
 
     It 'rejects <_> envelopes' -ForEach @('duplicate count', 'duplicate list', 'null row') {

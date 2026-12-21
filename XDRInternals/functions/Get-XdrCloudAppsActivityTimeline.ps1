@@ -414,6 +414,7 @@
 
         $active = [Collections.Generic.Dictionary[int,object]]::new()
         $parts = [Collections.Generic.List[object]]::new()
+        $acceptedEvents = [Collections.Generic.List[object]]::new()
         $statusMap = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
         $authenticationErrors = [Collections.Concurrent.ConcurrentQueue[string]]::new()
         $cancellation = $httpClient = $pool = $stage = $stagePath = $textWriter = $null
@@ -421,7 +422,7 @@
         $eventCount = 0L
         $failedChunks = 0
         $next = 0
-        $rawNdjson = $ExportPath -and $ExportFormat -eq 'Ndjson' -and -not $IncludeThreatScores
+        $rawNdjson = $ExportPath -and $ExportFormat -eq 'Ndjson' -and -not $IncludeThreatScores -and -not $PassThru
 
         try {
             $null = [IO.Directory]::CreateDirectory($runTempPath)
@@ -435,7 +436,7 @@
             $shared = @{
                 BaseUrl = $xdrBaseUrl; Filters = $Filters; PageSize = $PageSize; MaxRetries = $MaxRetries
                 RetryDelaySeconds = $RetryDelaySeconds; RequestTimeoutSeconds = $RequestTimeoutSeconds
-                MaxPagesPerChunk = 10000; MaxCountMismatchRestarts = 1; PartsPath = $runTempPath
+                MaxPagesPerChunk = 10000; MaxCountMismatchRestarts = 1; MaxReplayRestarts = 2; PartsPath = $runTempPath
                 HeadersData = $requestHeaders; HttpClient = $httpClient; CancellationTokenSource = $cancellation
                 AuthenticationErrors = $authenticationErrors
             }
@@ -448,10 +449,16 @@
                 $invokeWorker = [scriptblock]::Create($WorkerText)
                 do {
                     $result = & $invokeWorker -Chunk $Chunk -SharedParameters $SharedParameters -StatusMap $StatusMap
+                    $replayLoss = Test-XdrCloudAppsTimelineReplayLoss -Result $result
+                    $retryLimit = if ($replayLoss) { $SharedParameters.MaxReplayRestarts } else { $SharedParameters.MaxCountMismatchRestarts }
                     if ($result.Success -or $SharedParameters.CancellationTokenSource.IsCancellationRequested -or
-                        $result.FailureClass -notin @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol') -or
-                        $Chunk.Attempt -ge $SharedParameters.MaxCountMismatchRestarts) {
+                        (-not $replayLoss -and $result.FailureClass -notin @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol')) -or
+                        $Chunk.Attempt -ge $retryLimit) {
                         return $result
+                    }
+                    if ($replayLoss) {
+                        Wait-XdrTimelineDelay -Seconds 2 -CancellationToken $SharedParameters.CancellationTokenSource.Token `
+                            -StatusMap $StatusMap -ChunkIndex $Chunk.Index
                     }
                     $Chunk.Attempt++
                 } while ($true)
@@ -477,11 +484,31 @@
                     }
                 }
                 $stagePath = Join-Path $parent ('.' + [guid]::NewGuid().ToString('N') + '.partial')
-                $stage = Open-XdrTimelinePrivatePartialFile -PartialPath $stagePath -Exclusive
-                if (-not $rawNdjson) {
-                    $textWriter = [IO.StreamWriter]::new($stage.CryptoStream, [Text.UTF8Encoding]::new($false), 65536, $true)
-                    $textWriter.NewLine = "`n"
-                    if ($ExportFormat -eq 'Json') { $textWriter.Write('[') }
+                if (-not $PassThru) {
+                    $stage = Open-XdrTimelinePrivatePartialFile -PartialPath $stagePath -RequireExclusive
+                    if (-not $rawNdjson) {
+                        $textWriter = [IO.StreamWriter]::new($stage.CryptoStream, [Text.UTF8Encoding]::new($false), 65536, $true)
+                        $textWriter.NewLine = "`n"
+                        if ($ExportFormat -eq 'Json') { $textWriter.Write('[') }
+                    }
+                }
+            }
+            $serialization = @{ WroteEvent = $false }
+            $writeExportEvents = {
+                param($Events)
+
+                foreach ($activity in $Events) {
+                    $compact = $ExportFormat -eq 'Ndjson' -or $Compress
+                    $json = ConvertTo-Json -InputObject $activity -Depth 100 -Compress:$compact -WarningAction Stop -ErrorAction Stop
+                    if ($ExportFormat -eq 'Ndjson') {
+                        $textWriter.WriteLine($json)
+                    }
+                    else {
+                        if ($serialization.WroteEvent) { $textWriter.Write(',') }
+                        if (-not $Compress) { $textWriter.WriteLine() }
+                        $textWriter.Write($json)
+                    }
+                    $serialization.WroteEvent = $true
                 }
             }
             if ($IncludeThreatScores -and $FromDate -lt $regularBoundaryUtc) {
@@ -489,7 +516,6 @@
             }
 
             $lastProgress = [datetime]::UtcNow
-            $wroteEvent = $false
             for ($index = 0; $index -lt $dateChunks.Count; $index++) {
                 & $assertRetrievalActive
                 while ($next -lt $dateChunks.Count -and $active.Count -lt $ThrottleLimit) {
@@ -517,6 +543,7 @@
 
                 try { $part = @($job.Pipeline.EndInvoke($job.Handle))[-1] }
                 catch {
+                    & $assertRetrievalActive
                     if (-not $AllowPartial) { throw }
                     $part = @{ Success = $false; Error = 'The worker did not return a result.' }
                 }
@@ -562,50 +589,29 @@
                     continue
                 }
 
-                $enrichedWriter = $null
-                try {
-                    if ($PassThru -and $IncludeThreatScores -and -not $part.Archived) {
-                        $enrichedPath = Join-Path $runTempPath ("enriched_${index}.ndjson")
-                        $enrichedWriter = Open-XdrTimelinePrivatePartialFile -PartialPath $enrichedPath -Exclusive
-                    }
-                    foreach ($activity in $verified.Events) {
-                        $compact = $ExportFormat -eq 'Ndjson' -or $Compress
-                        $json = ConvertTo-Json -InputObject $activity -Depth 100 -Compress:$compact -WarningAction Stop -ErrorAction Stop
-                        if ($ExportFormat -eq 'Ndjson') {
-                            $textWriter.WriteLine($json)
-                        }
-                        else {
-                            if ($wroteEvent) { $textWriter.Write(',') }
-                            if (-not $Compress) { $textWriter.WriteLine() }
-                            $textWriter.Write($json)
-                        }
-                        $wroteEvent = $true
-                        if ($enrichedWriter) {
-                            $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $activity -Depth 100 -Compress -WarningAction Stop) + "`n")
-                            $enrichedWriter.CryptoStream.Write($bytes, 0, $bytes.Length)
-                        }
-                    }
-                    if ($enrichedWriter) {
-                        $info = Close-XdrTimelinePrivatePartialFile -WriterContext $enrichedWriter -Finalize
-                        $part.FilePath = $enrichedPath
-                        $part.FileSha256 = $info.FileSha256
-                        $part.FileBytes = $info.FileBytes
-                    }
+                if ($PassThru) {
+                    $acceptedEvents.AddRange($verified.Events)
                 }
-                finally {
-                    if ($enrichedWriter) { Close-XdrTimelinePrivatePartialFile -WriterContext $enrichedWriter }
+                else {
+                    & $writeExportEvents $verified.Events
                 }
-                if ($PassThru) { $parts.Add($part) }
             }
 
             if ($ExportPath) {
+                if ($PassThru) {
+                    $stage = Open-XdrTimelinePrivatePartialFile -PartialPath $stagePath -RequireExclusive
+                    $textWriter = [IO.StreamWriter]::new($stage.CryptoStream, [Text.UTF8Encoding]::new($false), 65536, $true)
+                    $textWriter.NewLine = "`n"
+                    if ($ExportFormat -eq 'Json') { $textWriter.Write('[') }
+                    & $writeExportEvents $acceptedEvents
+                }
                 if ($rawNdjson -and $parts.Count -gt 0) {
                     $fileInfo = Merge-XdrTimelineNdjsonPart -Part $parts.ToArray() -DestinationPath $stagePath -WriterContext $stage
                 }
                 else {
                     if ($textWriter) {
                         if ($ExportFormat -eq 'Json') {
-                            if ($wroteEvent -and -not $Compress) { $textWriter.WriteLine() }
+                            if ($serialization.WroteEvent -and -not $Compress) { $textWriter.WriteLine() }
                             $textWriter.Write(']')
                         }
                         $textWriter.Dispose()
@@ -623,12 +629,9 @@
                 [IO.File]::Move($stagePath, $ExportPath, $replaceDestination)
                 $stagePath = $null
                 if ($PassThru) {
-                    foreach ($part in $parts) {
-                        $verified = & $readEvents $part
-                        foreach ($activity in $verified.Events) {
-                            $activity.PSObject.TypeNames.Insert(0, 'XdrCloudAppsActivity')
-                            $PSCmdlet.WriteObject($activity)
-                        }
+                    foreach ($activity in $acceptedEvents) {
+                        $activity.PSObject.TypeNames.Insert(0, 'XdrCloudAppsActivity')
+                        $PSCmdlet.WriteObject($activity)
                     }
                 }
                 else {

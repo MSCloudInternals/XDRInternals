@@ -100,10 +100,21 @@ function Get-XdrCloudAppsActivityStableKey {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [byte[]]$Payload
+        [System.Text.Json.JsonElement]$Element,
+
+        [System.IO.MemoryStream]$BufferStream
     )
 
-    return [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($Payload))
+    Get-XdrTimelineCanonicalJsonHash -Element $Element -BufferStream $BufferStream
+}
+
+function Test-XdrCloudAppsTimelineReplayLoss {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param($Result)
+
+    return $Result.FailureClass -eq 'UnpageableBoundary' -and
+        $Result.Error -like '*lost previously observed activities during pagination replay*'
 }
 
 function Get-XdrCloudAppsTimelineWorkerFunctionName {
@@ -114,6 +125,9 @@ function Get-XdrCloudAppsTimelineWorkerFunctionName {
     'Wait-XdrTimelineDelay'
     'Invoke-XdrTimelineJsonPost'
     'Write-XdrTimelineJsonElementLine'
+    'Write-XdrTimelineCanonicalJsonElement'
+    'Get-XdrTimelineCanonicalJsonHash'
+    'Test-XdrCloudAppsTimelineReplayLoss'
     'Open-XdrTimelinePrivatePartialFile'
     'Close-XdrTimelinePrivatePartialFile'
     'Get-XdrCloudAppsActivityStableKey'
@@ -154,6 +168,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
 
     $documents = @{}
     $writerContext = $null
+    $createdPartial = $false
     $buffer = $null
     $cancellationToken = $sharedParameters.CancellationTokenSource.Token
 
@@ -353,7 +368,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
         $expectedEventCount = $countResponse.Item1
         $countIsLowerBound = $countResponse.Item2
 
-        $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath
+        $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath -RequireExclusive
+        $createdPartial = $true
         $partStream = $writerContext.FileStream
         $seenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
@@ -413,7 +429,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 }
                 $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
                 $payload = $buffer.ToArray()
-                $pageRows.Add([ValueTuple[long,string,byte[]]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Payload $payload), $payload))
+                $pageRows.Add([ValueTuple[long,string,byte[]]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
             }
 
             $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
@@ -498,7 +514,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
 
                                 $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
                                 $payload = $buffer.ToArray()
-                                $payloadKey = Get-XdrCloudAppsActivityStableKey -Payload $payload
+                                $payloadKey = Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer
                                 $activityId = & $registerDenseActivity $activity $payloadKey
                                 if ($denseSeenIds.Add($activityId)) {
                                     $null = $seenKeys.Add($payloadKey)
@@ -538,6 +554,26 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 }
 
                 $createdCursorMilliseconds = $null
+                $callerCreated = $sharedParameters.Filters.created
+                $createdFilter = @{}
+                $canRefineCreated = $null -eq $callerCreated -or $callerCreated -is [System.Collections.IDictionary] -or
+                    $callerCreated -is [System.Management.Automation.PSCustomObject]
+                if ($callerCreated -is [System.Collections.IDictionary]) {
+                    foreach ($key in $callerCreated.psbase.Keys) { $createdFilter[$key] = $callerCreated[$key] }
+                }
+                elseif ($callerCreated -is [System.Management.Automation.PSCustomObject]) {
+                    foreach ($property in $callerCreated.PSObject.Properties) { $createdFilter[$property.Name] = $property.Value }
+                }
+                $createdBounds = @{}
+                foreach ($operator in @('gte', 'gt', 'lte', 'lt')) {
+                    if (-not $createdFilter.ContainsKey($operator)) { continue }
+                    $bound = & $parseTimeValue $createdFilter[$operator]
+                    if ($null -eq $bound) {
+                        $state.FailureClass = 'Protocol'
+                        throw "Chunk $chunkIndex cannot parse the caller-supplied created bound '$operator'."
+                    }
+                    $createdBounds[$operator] = $bound.ToUnixTimeMilliseconds()
+                }
 
                 while ($true) {
                     if ($pageCount -ge [int]$sharedParameters.MaxPagesPerChunk) {
@@ -545,34 +581,18 @@ function Invoke-XdrCloudAppsTimelineChunk {
                     }
 
                     $secondaryFilters = $sharedParameters.Filters.Clone()
-                    if ([bool]$chunk.Archived) {
-                        $secondaryFilters.date = @{ range = @(@{ start = $denseTimestampMilliseconds; end = $denseTimestampMilliseconds }) }
-                    }
-                    else {
-                        $secondaryFilters.date = @{ gte = $denseTimestampMilliseconds; lte = $denseTimestampMilliseconds }
-                    }
+                    $secondaryFilters.date = @{ gte = $denseTimestampMilliseconds; lte = $denseTimestampMilliseconds }
+                    $effectiveUpperBound = $createdBounds.lte
                     if ($null -ne $createdCursorMilliseconds) {
-                        $existingCreatedFilter = $secondaryFilters.created
-                        if ($null -ne $existingCreatedFilter -and $existingCreatedFilter -isnot [System.Collections.IDictionary]) {
+                        if (-not $canRefineCreated) {
                             $state.FailureClass = 'UnpageableBoundary'
                             throw "Chunk $chunkIndex cannot refine the caller-supplied created filter for dense timestamp pagination."
                         }
-                        $createdFilter = @{}
-                        if ($existingCreatedFilter -is [System.Collections.IDictionary]) {
-                            foreach ($key in $existingCreatedFilter.psbase.Keys) { $createdFilter[$key] = $existingCreatedFilter[$key] }
+                        $effectiveUpperBound = if ($null -ne $createdBounds.lte) {
+                            [math]::Min($createdBounds.lte, $createdCursorMilliseconds)
                         }
-                        $existingUpperBound = $createdFilter.lte
-                        if ($null -ne $existingUpperBound) {
-                            $parsedUpperBound = & $parseTimeValue $existingUpperBound
-                            if ($null -eq $parsedUpperBound) {
-                                $state.FailureClass = 'UnpageableBoundary'
-                                throw "Chunk $chunkIndex cannot parse the caller-supplied created upper bound."
-                            }
-                            $createdFilter.lte = [math]::Min($parsedUpperBound.ToUnixTimeMilliseconds(), $createdCursorMilliseconds)
-                        }
-                        else {
-                            $createdFilter.lte = $createdCursorMilliseconds
-                        }
+                        else { $createdCursorMilliseconds }
+                        $createdFilter.lte = $effectiveUpperBound
                         $secondaryFilters.created = $createdFilter
                     }
 
@@ -617,15 +637,23 @@ function Invoke-XdrCloudAppsTimelineChunk {
                             $state.FailureClass = 'UnpageableBoundary'
                             throw "Chunk $chunkIndex received a dense timestamp activity without a parseable created value."
                         }
-                        if ($null -ne $secondaryPreviousMilliseconds -and $created.ToUnixTimeMilliseconds() -gt $secondaryPreviousMilliseconds) {
+                        $createdMilliseconds = $created.ToUnixTimeMilliseconds()
+                        if (($null -ne $createdBounds.gte -and $createdMilliseconds -lt $createdBounds.gte) -or
+                            ($null -ne $createdBounds.gt -and $createdMilliseconds -le $createdBounds.gt) -or
+                            ($null -ne $effectiveUpperBound -and $createdMilliseconds -gt $effectiveUpperBound) -or
+                            ($null -ne $createdBounds.lt -and $createdMilliseconds -ge $createdBounds.lt)) {
+                            $state.FailureClass = 'Protocol'
+                            throw "Chunk $chunkIndex received a dense timestamp activity outside its effective created bounds."
+                        }
+                        if ($null -ne $secondaryPreviousMilliseconds -and $createdMilliseconds -gt $secondaryPreviousMilliseconds) {
                             throw "Chunk $chunkIndex received activities outside descending created order."
                         }
-                        $secondaryPreviousMilliseconds = $created.ToUnixTimeMilliseconds()
-                        if ($null -eq $secondaryNewestMilliseconds) { $secondaryNewestMilliseconds = $created.ToUnixTimeMilliseconds() }
-                        $secondaryOldestMilliseconds = $created.ToUnixTimeMilliseconds()
+                        $secondaryPreviousMilliseconds = $createdMilliseconds
+                        if ($null -eq $secondaryNewestMilliseconds) { $secondaryNewestMilliseconds = $createdMilliseconds }
+                        $secondaryOldestMilliseconds = $createdMilliseconds
                         $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
                         $payload = $buffer.ToArray()
-                        $secondaryRows.Add([ValueTuple[long,string,byte[]]]::new($created.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Payload $payload), $payload))
+                        $secondaryRows.Add([ValueTuple[long,string,byte[]]]::new($createdMilliseconds, (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
                     }
 
                     $secondaryPageIsFull = $secondaryData.Count -eq [int]$sharedParameters.PageSize
@@ -716,7 +744,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
         }
 
         $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
-        [System.IO.File]::Move($partialPath, $filePath, $true)
+        [System.IO.File]::Move($partialPath, $filePath, $false)
+        $createdPartial = $false
         $stopwatch.Stop()
 
         return [PSCustomObject]@{
@@ -780,7 +809,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
         foreach ($document in $documents.Values) { $document.Dispose() }
         if ($buffer) { $buffer.Dispose() }
         if ($writerContext) { Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext }
-        if ($writerContext -and (Test-Path -LiteralPath $partialPath)) {
+        if ($createdPartial -and (Test-Path -LiteralPath $partialPath)) {
             Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
         }
         [void]$statusMap.TryRemove($chunkIndex, [ref]$null)

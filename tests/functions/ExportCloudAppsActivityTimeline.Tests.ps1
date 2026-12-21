@@ -87,6 +87,105 @@
         }
     }
 
+    It 'canonicalizes reordered activity properties for <_>' -ForEach @('deduplication', 'withheld replay') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                return @{ total = $State.Total; moreThanTotal = $false }
+            }
+            $State.Page++
+            $wire = '{"_id":"A","timestamp":' + $State.T + ',"details":{"b":2,"a":1},"Level":"High","level":"low"}'
+            $reordered = '{"level":"low","Level":"High","details":{"a":1,"b":2},"timestamp":' + $State.T + ',"_id":"A"}'
+            if ($State.Total -eq 1) { return ('{"data":[' + $wire + ',' + $reordered + '],"hasNext":false}') }
+            if ($State.Page -eq 1) {
+                $newer = '{"_id":"B","timestamp":' + ($State.T + 1) + '}'
+                return ('{"data":[' + $newer + ',' + $wire + '],"hasNext":true}')
+            }
+            return ('{"data":[' + $reordered + '],"hasNext":false}')
+        }
+        $replay = $_ -eq 'withheld replay'
+        $total = if ($replay) { 2 } else { 1 }
+        $pageSize = if ($replay) { 2 } else { 3 }
+        $fixture = @{ Page = 0; T = $t; Total = $total }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = "ordinal-$_.ndjson" }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = $pageSize; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Error | Should -BeNullOrEmpty
+        $result.EventCount | Should -Be $total
+        $result.CountDelta | Should -Be 0
+        $lines = [IO.File]::ReadAllLines($result.FilePath)
+        $lines | Should -HaveCount $total
+        if ($replay) { $lines[-1] | Should -Match '^\{"level":"low","Level":"High","details":\{"a":1,"b":2\}' }
+        else { $lines[0] | Should -Match '^\{"_id":"A".*"details":\{"b":2,"a":1\},"Level":"High","level":"low"\}$' }
+    }
+
+    It 'preserves a foreign <_> arriving during the worker request' -ForEach @('final part', 'partial') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $finalPath = Join-Path $TestDrive "collision-$_.ndjson"
+        $path = if ($_ -eq 'partial') { "$finalPath.partial" } else { $finalPath }
+        $fixture = @{ Path = $path; Timestamp = [datetimeoffset]::new($from).ToUnixTimeMilliseconds(); AtCount = $_ -eq 'partial' }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                if ($State.AtCount) { [IO.File]::WriteAllText($State.Path, 'foreign') }
+                return @{ total = 1; moreThanTotal = $false }
+            }
+            [IO.File]::WriteAllText($State.Path, 'foreign')
+            return @{ data = @(@{ timestamp = $State.Timestamp }); hasNext = $false }
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = [IO.Path]::GetFileName($finalPath) }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'foreign'
+        if ($fixture.AtCount) { [IO.File]::Exists($finalPath) | Should -BeFalse }
+        else { [IO.File]::Exists("$finalPath.partial") | Should -BeFalse }
+    }
+
+    It 'rejects a dense row outside <_> bounds' -ForEach @('refined lte', 'caller gte', 'caller gt', 'caller lt') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $scenario = [string]$_
+        $filter = switch ($scenario) {
+            'caller gte' { [PSCustomObject]@{ gte = $t + 1 } }
+            'caller gt' { @{ gt = $t } }
+            'caller lt' { @{ lt = $t + 3 } }
+            default { @{ lte = $t + 3 } }
+        }
+        $fixture = @{ T = $t; Scenario = $scenario }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return @{ total = 2; moreThanTotal = $false } }
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            $a = @{ _id = 'A'; timestamp = $State.T; created = $State.T + 3 }
+            $b = @{ _id = 'B'; timestamp = $State.T; created = $State.T + 1 }
+            if ($payload.sortField -eq 'date') { return @{ data = @($a, $b); hasNext = $true } }
+            if ($State.Scenario -eq 'refined lte') {
+                if ($payload.filters.created.lte -eq $State.T + 3) {
+                    return @{ data = @($a, $b); hasNext = $true }
+                }
+                if ($payload.filters.created.lte -ne $State.T + 1) { throw 'Unexpected created cursor.' }
+                $a.created = $State.T + 4
+            }
+            elseif ($State.Scenario -ne 'caller lt') { $a.created = $State.T }
+            return @{ data = @($a); hasNext = $false }
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = "bounds-$scenario.ndjson" }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{ created = $filter }; HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'Protocol' -Because $result.Error
+        $result.Error | Should -Match 'outside its effective created bounds'
+    }
+
     It 'uses timestamp keyset pagination and writes every counted activity once' {
         $from = [datetime]'2026-01-01T00:00:00Z'
         $to = $from.AddHours(1)
@@ -583,7 +682,6 @@
         $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
 
         $result.Error | Should -BeNullOrEmpty
-        $result.Error | Should -BeNullOrEmpty
         $result.Success | Should -BeTrue
         $result.EventCount | Should -Be 251
         $result.PageCount | Should -Be 3
@@ -622,7 +720,6 @@
             if ($payload.filters.date.range[0].start -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
             if ($payload.filters.date.range[0].end -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
             if ($payload.skip -eq 0) {
-                if ($payload.skip -ne 0) { throw 'Unexpected Cloud Apps request.' }
                 $page = if ($payload.sortDirection -eq 'asc') { $State.ascendingFirstPage } else { $State.firstPage }
                 return [PSCustomObject]@{ data = $page; hasNext = $true }
             }
@@ -637,7 +734,6 @@
 
         $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
 
-        $result.Error | Should -BeNullOrEmpty
         $result.Error | Should -BeNullOrEmpty
         $result.Success | Should -BeTrue
         $result.EventCount | Should -Be 251
@@ -746,6 +842,50 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
                 }
             }
         } -ModuleName XDRInternals
+    }
+
+    It 'publishes merged NDJSON with owner-only permissions' -Skip:$IsWindows {
+        $path = Join-Path $TestDrive 'private-merge.ndjson'
+        $null = Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-01T01:00:00Z' -Path $path
+        if ([Environment]::Version.Major -ge 7) {
+            [IO.File]::GetUnixFileMode($path) | Should -Be ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
+        }
+        elseif ($IsLinux) { (& stat -c '%a' $path) | Should -Be '600' }
+        else { (& stat -f '%Lp' $path) | Should -Be '600' }
+    }
+
+    It 'checks free space on the destination mount before merging' -Skip:(-not $IsLinux -or -not [IO.Directory]::Exists('/dev/shm')) {
+        $folder = Join-Path '/dev/shm' ('xdr-test-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $null = [IO.Directory]::CreateDirectory($folder)
+            $destinationFree = [IO.DriveInfo]::new($folder).AvailableFreeSpace
+            $rootFree = [IO.DriveInfo]::new('/').AvailableFreeSpace
+            if ([math]::Abs($destinationFree - $rootFree) -lt 128MB) {
+                Set-ItResult -Skipped -Because 'The destination and root have similar available capacity.'
+                return
+            }
+            $minimum = [long](($destinationFree + $rootFree) / 2)
+            $claimed = [long][math]::Min($minimum - 64MB, $minimum / 1.05)
+            Mock New-XdrCloudAppsActivityTimelineExportWorker {
+                {
+                    param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
+                    [PSCustomObject]@{
+                        Success = $true; ChunkIndex = $chunk.Index; FileBytes = [long]$sharedParameters.Filters.testBytes
+                        FileSha256 = ('0' * 64); EventCount = 0
+                    }
+                }
+            } -ModuleName XDRInternals
+            Mock Merge-XdrTimelineNdjsonPart { throw 'destination capacity accepted' } -ModuleName XDRInternals
+            $expected = if ($destinationFree -gt $rootFree) { '*destination capacity accepted*' } else { '*requires at least*GiB free*' }
+            {
+                Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-01T01:00:00Z' `
+                    -Filters @{ testBytes = $claimed } -Path (Join-Path $folder 'mount.ndjson')
+            } | Should -Throw -ExpectedMessage $expected
+        }
+        finally {
+            if ([IO.Directory]::Exists($folder)) { [IO.Directory]::Delete($folder, $true) }
+        }
     }
 
     It 'rejects <_> nested filter levels before connecting or touching export state' -ForEach @(22, 103) {

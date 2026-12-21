@@ -310,11 +310,11 @@
                 if ($validOutput) {
                     [System.IO.File]::Delete($outputPartialPath)
                 } else {
+                    $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
                     if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath) -or
                         -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
                         throw 'The recovery partial failed completed chunk validation before publication.'
                     }
-                    $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
                     [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
                     if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPath) -or
                         -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
@@ -708,11 +708,11 @@
             CompletedUtc                 = [datetime]::UtcNow.ToString('o')
         }
         Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
+        $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
         if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath) -or
             -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
             throw 'The export partial failed completed chunk validation before publication.'
         }
-        $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
         if (-not (Test-XdrTimelineRegularSidecar -FilePath $outputPath) -or
             -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {

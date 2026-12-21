@@ -689,6 +689,12 @@
                             numberOfBucket = 6
                         }
                         try {
+                            $sentinelJsonOptions = [System.Text.Json.JsonDocumentOptions]::new()
+                            $sentinelJsonOptions.MaxDepth = 100
+                            $volatileProperties = [System.Collections.Generic.HashSet[string]]::new(
+                                [string[]]@('Id', 'RowNumber', 'Description'),
+                                [System.StringComparer]::Ordinal
+                            )
                             $sentinelResponse = Invoke-XdrPortalRequest `
                                 -Uri $sentinelUri `
                                 -Method Post `
@@ -718,9 +724,13 @@
                                     if ($null -eq $tsUtc -or $tsUtc -lt $rangeStart -or $tsUtc -ge $rangeEnd) {
                                         continue
                                     }
-                                    $anomalyJson = [System.Text.Json.JsonDocument]::Parse((ConvertTo-Json -InputObject $anomaly -Depth 100 -Compress -ErrorAction Stop -WarningAction Stop))
+                                    $anomalyJson = [System.Text.Json.JsonDocument]::Parse(
+                                        (ConvertTo-Json -InputObject $anomaly -Depth 100 -Compress -ErrorAction Stop -WarningAction Stop),
+                                        $sentinelJsonOptions
+                                    )
                                     try {
-                                        $anomalyKey = Get-XdrTimelineCanonicalJsonHash -Element $anomalyJson.RootElement
+                                        $anomalyKey = Get-XdrIdentityTimelineStableKey -Element $anomalyJson.RootElement `
+                                            -TimestampUtc $tsUtc -VolatileProperties $volatileProperties
                                     } finally {
                                         $anomalyJson.Dispose()
                                     }
@@ -825,8 +835,20 @@
                     $exportWriter.Write(']')
                     $exportWriter.Dispose()
                     $exportWriter = $null
-                    Close-XdrTimelinePrivatePartialFile -WriterContext $exportContext
+                    $exportDigest = Close-XdrTimelinePrivatePartialFile -WriterContext $exportContext -Finalize
                     $exportContext = $null
+                    if (-not (Test-XdrTimelineRegularSidecar -FilePath $exportPartial)) {
+                        throw 'The timeline JSON partial disappeared before publication.'
+                    }
+                    $exportReadStream = [System.IO.File]::OpenRead($exportPartial)
+                    try {
+                        if ($exportReadStream.Length -ne $exportDigest.FileBytes -or
+                            (Get-FileHash -InputStream $exportReadStream -Algorithm SHA256 -ErrorAction Stop).Hash -ne $exportDigest.FileSha256) {
+                            throw 'The timeline JSON partial failed integrity verification before publication.'
+                        }
+                    } finally {
+                        $exportReadStream.Dispose()
+                    }
                     [System.IO.File]::Move($exportPartial, $resolvedExportPath, $true)
                     Write-Information "Exported $totalEvents events to $resolvedExportPath" -InformationAction Continue
                 }
@@ -837,7 +859,10 @@
             } finally {
                 try {
                     if ($null -ne $exportContext) { Close-XdrTimelinePrivatePartialFile -WriterContext $exportContext }
-                    if ($null -ne $exportPartial) { [System.IO.File]::Delete($exportPartial) }
+                    if ($null -ne $exportPartial) {
+                        try { [System.IO.File]::Delete($exportPartial) }
+                        catch [System.IO.IOException], [System.UnauthorizedAccessException] { Write-Verbose $_.Exception.Message }
+                    }
                 } finally {
                     if ($KeepTempFiles -and $collectionStarted) {
                         Write-Information "Temporary files preserved in: $runTempPath" -InformationAction Continue

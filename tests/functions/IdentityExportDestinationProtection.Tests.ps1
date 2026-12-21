@@ -278,6 +278,25 @@
         [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
     }
 
+    It 'validates the publication partial after authorizing the destination in <State>' -ForEach @(
+        @{ State = 'Publishing' }
+        @{ State = 'InProgress' }
+    ) {
+        $fixture = New-IdentityDestinationFixture -Root $TestDrive -State $State
+        Mock Assert-XdrTimelinePublicationDestination { $true } -ModuleName XDRInternals
+        Mock Assert-XdrTimelinePublicationDestination {
+            [IO.File]::WriteAllText("$OutputPath.partial", "{`"id`":`"C`"}`n")
+            return $true
+        } -ModuleName XDRInternals -ParameterFilter { $Manifest.State -eq 'Publishing' }
+
+        $arguments = $fixture.Arguments
+        { Export-XdrIdentityUserTimeline @arguments } | Should -Throw '*before publication*'
+        [IO.File]::ReadAllText($fixture.Output) | Should -BeExactly $fixture.Old
+        [IO.File]::ReadAllText($fixture.Part) | Should -BeExactly $fixture.New
+        [IO.File]::ReadAllText("$($fixture.Output).partial") | Should -BeExactly $fixture.Changed
+        ([IO.File]::ReadAllText("$($fixture.Output).manifest.json") | ConvertFrom-Json).State | Should -BeExactly 'Publishing'
+    }
+
     It 'preserves verified parts when the normal publication fails its post-move check' {
         $fixture = New-IdentityDestinationFixture -Root $TestDrive -State InProgress
         Mock Test-XdrTimelineMergedNdjsonFile { $true } -ModuleName XDRInternals

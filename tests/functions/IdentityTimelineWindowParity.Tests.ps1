@@ -50,7 +50,13 @@ Describe 'Identity timeline single and disjoint window consistency' {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrIdentityUser {
-            [pscustomobject]@{ displayName = 'fixture'; ids = [pscustomobject]@{ upn = 'fixture@example.invalid' } }
+            [pscustomobject]@{
+                displayName = 'fixture'
+                ids = [pscustomobject]@{
+                    upn = 'fixture@example.invalid'
+                    armId = '/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/providers/Microsoft.SecurityInsights/entities/e'
+                }
+            }
         } -ModuleName XDRInternals
         InModuleScope XDRInternals {
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
@@ -205,21 +211,15 @@ Describe 'Identity timeline single and disjoint window consistency' {
         $script:server.Requests.Count | Should -Be 0
     }
 
-    It 'interleaves and deduplicates Sentinel events and preserves explicit SourceTable values in both outputs' {
-        Mock Get-XdrIdentityUser {
-            [pscustomobject]@{
-                displayName = 'fixture'
-                ids = [pscustomobject]@{
-                    upn = 'fixture@example.invalid'
-                    armId = '/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/providers/Microsoft.SecurityInsights/entities/e'
-                }
-            }
-        } -ModuleName XDRInternals
+    It 'interleaves and deduplicates Sentinel <Case> and preserves SourceTable in both outputs' -ForEach @(
+        @{ Case = 'property-order variants'; SecondRow = 1; SecondDescription = 'first' }
+        @{ Case = 'regenerated representations'; SecondRow = 2; SecondDescription = 'regenerated' }
+    ) {
         Mock Invoke-XdrPortalRequest {
             $time = '2026-01-01T00:00:40Z'
             @{ value = @(
-                [pscustomobject][ordered]@{ Timestamp = $time; EventId = 'S' }
-                [pscustomobject][ordered]@{ EventId = 'S'; Timestamp = $time }
+                [pscustomobject][ordered]@{ Timestamp = $time; EventId = 'S'; RowNumber = 1; Description = 'first' }
+                [pscustomobject][ordered]@{ EventId = 'S'; Timestamp = $time; RowNumber = $SecondRow; Description = $SecondDescription }
             ) }
         } -ModuleName XDRInternals -ParameterFilter { $Uri -like '*gettimeline*' }
         @{ Events = @(
@@ -238,6 +238,65 @@ Describe 'Identity timeline single and disjoint window consistency' {
             $events[1].SourceTable | Should -BeExactly 'SentinelAnomaly'
             $events[2].SourceTable | Should -BeOfType ([bool])
             $events[2].SourceTable | Should -BeFalse
+        }
+    }
+
+    It 'streams a 65-level Sentinel anomaly and the ordinary anomaly that follows it' {
+        Mock Invoke-XdrPortalRequest {
+            $nested = 'leaf'
+            for ($level = 0; $level -lt 65; $level++) {
+                $nested = [pscustomobject]@{ Next = $nested }
+            }
+            @{ value = @(
+                [pscustomobject]@{ Timestamp = '2026-01-01T00:00:40Z'; EventId = 'deep'; Payload = $nested }
+                [pscustomobject]@{ Timestamp = '2026-01-01T00:00:30Z'; EventId = 'ordinary' }
+            ) }
+        } -ModuleName XDRInternals -ParameterFilter { $Uri -like '*gettimeline*' }
+        @{ Events = @() } | ConvertTo-Json | Set-Content -LiteralPath $script:fixtureFile
+        $exportPath = Join-Path $TestDrive 'deep-sentinel.json'
+
+        $result = @(Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -IncludeSentinelEvents -ExportPath $exportPath -TempPath $TestDrive -ErrorAction Stop -WarningAction Stop 6>$null)
+        $exported = [IO.File]::ReadAllText($exportPath) | ConvertFrom-Json -Depth 100
+        foreach ($events in @($result, $exported)) {
+            $events.EventId | Should -Be @('deep', 'ordinary')
+            $payload = $events[0].Payload
+            for ($level = 0; $level -lt 65; $level++) { $payload = $payload.Next }
+            $payload | Should -BeExactly 'leaf'
+        }
+    }
+
+    It 'rejects a <Case> staged JSON export substituted by the downstream pipeline' -Skip:$IsWindows -ForEach @(
+        @{ Case = 'same-length'; Expected = '*partial failed integrity verification*' }
+        @{ Case = 'different-length'; Expected = '*partial failed integrity verification*' }
+        @{ Case = 'symbolic-link'; Expected = '*linked or non-file sidecar*' }
+    ) {
+        @{ Events = @(@{ Timestamp = $script:epoch.AddSeconds(20); EventId = 'A' }) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:fixtureFile
+        $exportPath = Join-Path $TestDrive 'substituted.json'
+        [IO.File]::WriteAllText($exportPath, 'original')
+        $detached = Join-Path $TestDrive 'detached-export'
+        try {
+            {
+                Get-XdrIdentityUserTimeline -Upn fixture@example.invalid -FromDate $script:epoch -ToDate $script:epoch.AddMinutes(1) -ExportPath $exportPath -TempPath $TestDrive -ErrorAction Stop 6>$null |
+                    ForEach-Object {
+                        $partial = @(Get-ChildItem -LiteralPath $TestDrive -Filter '*.partial')
+                        $partial | Should -HaveCount 1
+                        [IO.File]::Move($partial[0].FullName, $detached)
+                        if ($Case -eq 'symbolic-link') {
+                            $null = New-Item -ItemType SymbolicLink -Path $partial[0].FullName -Target $detached -ErrorAction Stop
+                        } else {
+                            $genuine = "[$(ConvertTo-Json -InputObject $_ -Depth 100 -Compress)]"
+                            $replacement = $genuine.Replace('"EventId":"A"', '"EventId":"B"')
+                            $replacement | Should -Not -BeExactly $genuine
+                            if ($Case -eq 'different-length') { $replacement += ' ' }
+                            [IO.File]::WriteAllText($partial[0].FullName, $replacement)
+                        }
+                    }
+            } | Should -Throw $Expected
+            [IO.File]::ReadAllText($exportPath) | Should -BeExactly 'original'
+            @(Get-ChildItem -LiteralPath $TestDrive -Filter '*.partial') | Should -HaveCount 0
+        } finally {
+            [IO.File]::Delete($detached)
         }
     }
 

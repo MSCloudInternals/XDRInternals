@@ -432,7 +432,7 @@ function Invoke-XdrIdentityTimelineChunk {
             }
             if ($null -ne $eventTypeFilter) {
                 $filters['Type'] = @{
-                    values = $eventTypeFilter
+                    values = @($eventTypeFilter)
                 }
             }
             $requestBody = @{

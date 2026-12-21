@@ -140,7 +140,7 @@
         Requires PowerShell 7.1 or later at runtime.
     #>
     [OutputType([PSCustomObject])]
-    [CmdletBinding(DefaultParameterSetName = 'ByUpnDateRange')]
+    [CmdletBinding(DefaultParameterSetName = 'ListEventTypesDateRange')]
     param (
         [Parameter(Mandatory, ParameterSetName = 'ByAadIdDateRange')]
         [Parameter(Mandatory, ParameterSetName = 'ByAadIdLastNDays')]
@@ -192,7 +192,16 @@
         [Parameter()]
         [string[]]$EventType,
 
-        [Parameter()]
+        [Parameter(ParameterSetName = 'ByAadIdDateRange')]
+        [Parameter(ParameterSetName = 'ByAadIdLastNDays')]
+        [Parameter(ParameterSetName = 'ByUpnDateRange')]
+        [Parameter(ParameterSetName = 'ByUpnLastNDays')]
+        [Parameter(ParameterSetName = 'BySidDateRange')]
+        [Parameter(ParameterSetName = 'BySidLastNDays')]
+        [Parameter(ParameterSetName = 'ByRadiusUserIdDateRange')]
+        [Parameter(ParameterSetName = 'ByRadiusUserIdLastNDays')]
+        [Parameter(ParameterSetName = 'ByInputObjectDateRange')]
+        [Parameter(ParameterSetName = 'ByInputObjectLastNDays')]
         [Parameter(Mandatory, ParameterSetName = 'ListEventTypesDateRange')]
         [Parameter(Mandatory, ParameterSetName = 'ListEventTypesLastNDays')]
         [switch]$ListEventTypes,
@@ -355,9 +364,7 @@
                     }
                 }
                 hasMultipleFilters = $false
-            }
-            if ($null -ne $userIdentifiers -and $userIdentifiers.Count -gt 0) {
-                $filterBody['userIdentifiers'] = $userIdentifiers
+                userIdentifiers    = if ($isGlobalListEventTypes) { @{} } else { $userIdentifiers }
             }
 
             try {

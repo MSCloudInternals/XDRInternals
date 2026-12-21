@@ -2,6 +2,49 @@
     . (Join-Path $PSScriptRoot '..\helpers\Xdr.TimelineTestHelpers.ps1')
 }
 
+Describe 'Identity timeline event type listing' {
+    BeforeEach {
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
+        Mock Get-XdrIdentityUser {
+            [pscustomobject]@{ displayName = 'fixture'; ids = [pscustomobject]@{ upn = 'fixture@example.invalid' } }
+        } -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest {
+            @{ data = @(@{ Type = 'Logon' }) }
+        } -ModuleName XDRInternals
+    }
+
+    It 'lists <Scope> event types with <Range>' -ForEach @(
+        @{ Scope = 'User'; Range = 'fixed dates' }
+        @{ Scope = 'User'; Range = 'last N days' }
+        @{ Scope = 'User'; Range = 'default dates' }
+        @{ Scope = 'Global'; Range = 'fixed dates' }
+        @{ Scope = 'Global'; Range = 'last N days' }
+        @{ Scope = 'Global'; Range = 'default dates' }
+    ) {
+        $parameters = if ($Range -eq 'fixed dates') {
+            @{ FromDate = [datetime]'2026-01-01T00:00:00Z'; ToDate = [datetime]'2026-01-02T00:00:00Z' }
+        } elseif ($Range -eq 'last N days') {
+            @{ LastNDays = 1 }
+        } else {
+            @{}
+        }
+        if ($Scope -eq 'User') { $parameters.Upn = 'fixture@example.invalid' }
+
+        $result = Get-XdrIdentityUserTimeline @parameters -ListEventTypes
+
+        $result.EventType | Should -BeExactly 'Logon'
+        $result.Scope | Should -BeExactly $Scope
+        $expectedIdentifierCount = if ($Scope -eq 'User') { 1 } else { 0 }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $filterRequest = $Body | ConvertFrom-Json -AsHashtable
+            $Uri -like '*/timeline/FilterOptions/mtp' -and
+                $filterRequest.userIdentifiers -is [System.Collections.IDictionary] -and
+                $filterRequest.userIdentifiers.Count -eq $expectedIdentifierCount
+        }
+    }
+}
+
 Describe 'Identity timeline single and disjoint window consistency' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
@@ -102,6 +145,27 @@ Describe 'Identity timeline single and disjoint window consistency' {
 
     AfterEach {
         Close-XdrTimelineLoopbackServer $script:server
+    }
+
+    It 'sends <Case> event types as a JSON array' -ForEach @(
+        @{ Case = 'one'; Filter = @('Logon') }
+        @{ Case = 'multiple'; Filter = @('Logon', 'Logoff') }
+    ) {
+        @{ Events = @() } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:fixtureFile
+        $parameters = @{
+            Upn        = 'fixture@example.invalid'
+            FromDate   = $script:epoch
+            ToDate     = $script:epoch.AddMinutes(1)
+            EventType  = $Filter
+            TempPath   = $TestDrive
+            MaxRetries = 1
+        }
+        Get-XdrIdentityUserTimeline @parameters -ErrorAction Stop 6>$null
+
+        $script:server.Requests.Count | Should -Be 1
+        $request = $script:server.Requests.ToArray()[0].Body | ConvertFrom-Json
+        $request.filters.Type.values | Should -Be $Filter
+        ($request.filters.Type.values -is [array]) | Should -BeTrue
     }
 
     It 'returns the known identity set even when service tie order changes between offset requests' {

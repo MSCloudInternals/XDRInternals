@@ -260,7 +260,7 @@
             $paginatedResult = Invoke-XdrPaginatedPortalRequest -WebSession $script:session -Headers $requestHeaders -DisplayName $config.DisplayName -BuildUri $config.BuildUri -CountProperty $countProp -MaxResults $Top -PageSize $config.PageSize -AlwaysShowTop
 
             # Cache the full response only if we fetched everything
-            if (-not $Top -or $Top -eq 0) {
+            if ($useCache -and $paginatedResult.Complete) {
                 $cacheValue = [PSCustomObject]@{
                     $countProp = $paginatedResult.TotalCount
                     results    = $paginatedResult.Results

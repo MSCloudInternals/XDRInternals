@@ -208,8 +208,8 @@ function Invoke-XdrPaginatedPortalRequest {
         Maximum number of rows to return. Zero requests the entire inventory.
 
     .PARAMETER PageSize
-        Size requested by the URI builder. Ordinary endpoints stop at a shorter
-        page when this size is known. Zero means the service chooses the size.
+        Requested page size used as the progress threshold in default mode.
+        Zero uses the default threshold of 25.
 
     .PARAMETER MaxPages
         Maximum number of page requests, including the first page.
@@ -219,8 +219,7 @@ function Invoke-XdrPaginatedPortalRequest {
 
     .PARAMETER StrictValidation
         Requires a consistent total, an array of rows with unique vulnerability
-        IDs, and a nonempty page until the target is reached. Continues through
-        nonempty short pages because the vulnerability service can cap page size.
+        IDs, and a nonempty page until the target is reached.
 
     .PARAMETER AlwaysShowTop
         Includes the requested row target in the information message whenever
@@ -260,7 +259,6 @@ function Invoke-XdrPaginatedPortalRequest {
         [switch]$AlwaysShowTop
     )
 
-    $baseUrl = Get-XdrPortalBaseUrl
     $allResults = [System.Collections.Generic.List[object]]::new()
     $ids = $null
     if ($StrictValidation) { $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
@@ -272,6 +270,7 @@ function Invoke-XdrPaginatedPortalRequest {
     $activity = "Retrieving $DisplayName"
 
     try {
+        $baseUrl = Get-XdrPortalBaseUrl
         for ($page = 0; $page -lt $MaxPages; $page++) {
             $pageIndex = [long]$StartPageIndex + $page
             $path = & $BuildUri $pageIndex
@@ -289,8 +288,16 @@ function Invoke-XdrPaginatedPortalRequest {
                 throw
             }
 
-            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation)
             $pageRows = $response.$ResultsProperty
+            $validSingleton = $pageRows -is [PSCustomObject] -or $pageRows -is [System.Collections.IDictionary]
+            if (-not $StrictValidation -and $null -ne $pageRows -and -not $validSingleton -and
+                ($pageRows -is [string] -or $pageRows -isnot [System.Collections.IEnumerable])) {
+                throw "Invalid results for $DisplayName (page $pageIndex). Expected inventory records."
+            }
+
+            $rows = [object[]]$pageRows
+            $pageCount = $rows.Length
+            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation -and $pageCount -eq 0)
             if ($StrictValidation -and $pageRows -isnot [array]) {
                 throw "Missing results array for $DisplayName (page $pageIndex)."
             }
@@ -309,7 +316,6 @@ function Invoke-XdrPaginatedPortalRequest {
                 throw "The total for $DisplayName changed from $totalResults to $reportedCount on page $pageIndex."
             }
 
-            $pageCount = if ($null -eq $pageRows) { 0 } else { @($pageRows).Count }
             if ($StrictValidation) {
                 if ($pageCount -gt ($totalResults - $allResults.Count)) {
                     throw "The response for $DisplayName exceeded the reported total on page $pageIndex."
@@ -317,44 +323,50 @@ function Invoke-XdrPaginatedPortalRequest {
                 if ($pageCount -eq 0 -and $allResults.Count -lt $targetCount) {
                     throw "Incomplete inventory for $DisplayName. Page $pageIndex was empty after receiving $($allResults.Count) of $targetCount requested rows."
                 }
+            }
 
-                foreach ($item in $pageRows) {
+            $rowLimit = if ($StrictValidation) { $targetCount } elseif ($MaxResults -gt 0) { $MaxResults } else { [long]::MaxValue }
+            foreach ($item in $rows) {
+                $validRecord = $item -is [PSCustomObject] -or $item -is [System.Collections.IDictionary]
+                if ($StrictValidation) {
                     $id = $item.id
-                    if ($item -is [array] -or $id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {
+                    if (-not $validRecord -or $id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {
                         throw "A vulnerability row on page $pageIndex did not contain a valid ID."
                     }
                     if (-not $ids.Add($id)) {
                         throw "The response for $DisplayName repeated a vulnerability ID on page $pageIndex."
                     }
+                } elseif (-not $validRecord) {
+                    throw "Invalid results for $DisplayName (page $pageIndex). Expected inventory records."
                 }
-            }
-
-            $rowLimit = if ($StrictValidation) { $targetCount } elseif ($MaxResults -gt 0) { $MaxResults } else { [long]::MaxValue }
-            foreach ($item in $pageRows) {
-                if ($allResults.Count -ge $rowLimit) { break }
-                $allResults.Add($item)
+                if ($allResults.Count -lt $rowLimit) {
+                    $allResults.Add($item)
+                }
             }
 
             if ($showProgress) {
                 $percentComplete = [Math]::Min(100, [Math]::Round(($allResults.Count / $targetCount) * 100))
                 Write-Progress -Activity $activity -Status "$($allResults.Count) of $targetCount" -PercentComplete $percentComplete
             }
-            if ($allResults.Count -ge $targetCount -or $pageCount -eq 0 -or
-                (-not $StrictValidation -and $PageSize -gt 0 -and $pageCount -lt $PageSize)) {
+            if ($allResults.Count -ge $targetCount -or $pageCount -eq 0) {
                 break
             }
         }
     } catch {
+        $showProgress = $false
+        Write-Progress -Activity $activity -Completed
         if ($StrictValidation) { throw }
-        # Clear the caller's progress display even if the first request fails.
-        $showProgress = $true
         throw "Failed to retrieve $DisplayName`: $_"
     } finally {
         if ($showProgress) { Write-Progress -Activity $activity -Completed }
     }
 
-    if ($StrictValidation -and $allResults.Count -lt $targetCount) {
-        Write-Warning "The TVM API read reached the $MaxPages-page limit and returned $($allResults.Count) of $targetCount requested $DisplayName."
+    if ($allResults.Count -lt $targetCount) {
+        if ($pageCount -eq 0) {
+            Write-Warning "The portal returned an empty page for $DisplayName (page $pageIndex) after receiving $($allResults.Count) of $targetCount requested rows."
+        } else {
+            Write-Warning "The TVM API read reached the $MaxPages-page limit and returned $($allResults.Count) of $targetCount requested $DisplayName."
+        }
     }
 
     [PSCustomObject]@{

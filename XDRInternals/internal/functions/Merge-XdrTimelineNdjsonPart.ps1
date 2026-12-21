@@ -13,6 +13,9 @@
     .PARAMETER DestinationPath
         Path to create. The destination must not already exist.
 
+    .PARAMETER WriterContext
+        Optional private writer for a destination already created exclusively by the caller.
+
     .EXAMPLE
         Merge-XdrTimelineNdjsonPart -Part $parts -DestinationPath $partialPath
         Creates and hashes the combined NDJSON file.
@@ -24,10 +27,13 @@
         [object[]]$Part,
 
         [Parameter(Mandatory)]
-        [string]$DestinationPath
+        [string]$DestinationPath,
+
+        [Parameter()]
+        [PSCustomObject]$WriterContext
     )
 
-    if (Test-Path -LiteralPath $DestinationPath) {
+    if (-not $WriterContext -and (Test-Path -LiteralPath $DestinationPath)) {
         throw "DestinationPath '$DestinationPath' already exists."
     }
 
@@ -35,23 +41,29 @@
     $outputHasher = $null
     $hashingDestination = $null
     $totalEvents = 0L
+    $fileBytes = 0L
 
     try {
-        $destination = [System.IO.FileStream]::new(
-            $DestinationPath,
-            [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::None,
-            1MB,
-            [System.IO.FileOptions]::SequentialScan
-        )
-        $outputHasher = [System.Security.Cryptography.SHA256]::Create()
-        $hashingDestination = [System.Security.Cryptography.CryptoStream]::new(
-            $destination,
-            $outputHasher,
-            [System.Security.Cryptography.CryptoStreamMode]::Write,
-            $true
-        )
+        if ($WriterContext) {
+            $hashingDestination = $WriterContext.CryptoStream
+        }
+        else {
+            $destination = [System.IO.FileStream]::new(
+                $DestinationPath,
+                [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::None,
+                1MB,
+                [System.IO.FileOptions]::SequentialScan
+            )
+            $outputHasher = [System.Security.Cryptography.SHA256]::Create()
+            $hashingDestination = [System.Security.Cryptography.CryptoStream]::new(
+                $destination,
+                $outputHasher,
+                [System.Security.Cryptography.CryptoStreamMode]::Write,
+                $true
+            )
+        }
 
         foreach ($partItem in $Part) {
             $source = $null
@@ -74,14 +86,14 @@
                     $true
                 )
                 $hashingSource.CopyTo($hashingDestination, 1MB)
+                $actualPartHash = [Convert]::ToHexString($partHasher.Hash).ToLowerInvariant()
             }
             finally {
                 if ($hashingSource) { $hashingSource.Dispose() }
                 if ($source) { $source.Dispose() }
+                if ($partHasher) { $partHasher.Dispose() }
             }
 
-            $actualPartHash = [Convert]::ToHexString($partHasher.Hash).ToLowerInvariant()
-            $partHasher.Dispose()
             if ($actualPartHash -ne [string]$partItem.FileSha256) {
                 throw "Timeline part '$($partItem.FilePath)' failed SHA-256 validation."
             }
@@ -89,22 +101,27 @@
             $totalEvents += [long]$partItem.EventCount
         }
 
-        $hashingDestination.FlushFinalBlock()
-        $hashingDestination.Dispose()
-        $hashingDestination = $null
-        $destination.Flush($true)
-        $destination.Dispose()
-        $destination = $null
+        if ($WriterContext) {
+            $info = Close-XdrTimelinePrivatePartialFile -WriterContext $WriterContext -Finalize
+            $fileBytes = $info.FileBytes
+            $fileHash = $info.FileSha256
+        }
+        else {
+            $hashingDestination.FlushFinalBlock()
+            $destination.Flush($true)
+            $fileBytes = $destination.Length
+            $fileHash = [Convert]::ToHexString($outputHasher.Hash).ToLowerInvariant()
+        }
 
         return [PSCustomObject]@{
             FilePath    = $DestinationPath
-            FileSha256 = [Convert]::ToHexString($outputHasher.Hash).ToLowerInvariant()
-            FileBytes   = (Get-Item -LiteralPath $DestinationPath).Length
+            FileSha256 = $fileHash
+            FileBytes   = $fileBytes
             EventCount = $totalEvents
         }
     }
     finally {
-        if ($hashingDestination) { $hashingDestination.Dispose() }
+        if ($hashingDestination -and -not $WriterContext) { $hashingDestination.Dispose() }
         if ($outputHasher) { $outputHasher.Dispose() }
         if ($destination) { $destination.Dispose() }
     }

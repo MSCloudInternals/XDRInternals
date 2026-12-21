@@ -1,123 +1,4 @@
-﻿function Read-XdrCloudAppsActivityPartFile {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [System.IO.FileInfo]$File,
-
-        [Parameter()]
-        [switch]$AllowPartial
-    )
-
-    $lineNumber = 0
-    try {
-        foreach ($line in [System.IO.File]::ReadLines($File.FullName)) {
-            $lineNumber++
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-
-            if ((Get-Command ConvertFrom-Json -ErrorAction Stop).Parameters.ContainsKey('AsHashtable')) {
-                $line | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-            }
-            else {
-                Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
-                $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-                $serializer.MaxJsonLength = [int]::MaxValue
-                $serializer.DeserializeObject($line)
-            }
-        }
-    }
-    catch {
-        if ($AllowPartial) {
-            Write-Warning "Skipping unreadable Cloud Apps activity part '$($File.Name)' at line $lineNumber`: $($_.Exception.Message)"
-            return
-        }
-
-        throw
-    }
-}
-
-function Get-XdrCloudAppsObjectValue {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [object]$InputObject,
-
-        [Parameter(Mandatory)]
-        [string[]]$Name
-    )
-
-    foreach ($currentName in $Name) {
-        if ($InputObject -is [System.Collections.IDictionary]) {
-            if ($InputObject.Contains($currentName)) {
-                return $InputObject[$currentName]
-            }
-
-            foreach ($key in $InputObject.psbase.Keys) {
-                if ([string]$key -ceq $currentName) {
-                    return $InputObject[$key]
-                }
-            }
-
-            foreach ($key in $InputObject.psbase.Keys) {
-                if ([string]$key -ieq $currentName) {
-                    return $InputObject[$key]
-                }
-            }
-        }
-        elseif ($InputObject.PSObject.Properties[$currentName]) {
-            return $InputObject.$currentName
-        }
-    }
-
-    return $null
-}
-
-function Get-XdrCloudAppsActivityEventTime {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [object]$Activity
-    )
-
-    foreach ($name in @('timestamp', 'date')) {
-        $value = Get-XdrCloudAppsObjectValue -InputObject $Activity -Name $name
-        if ($null -eq $value) { continue }
-        if ($value -is [datetime] -or $value -is [datetimeoffset]) { $value = $value.ToString('o') }
-        $number = 0L
-        if ([long]::TryParse([string]$value, [ref]$number)) {
-            try {
-                if ([math]::Abs($number) -gt 9999999999L) {
-                    return [datetimeoffset]::FromUnixTimeMilliseconds($number).UtcDateTime
-                }
-                return [datetimeoffset]::FromUnixTimeSeconds($number).UtcDateTime
-            }
-            catch { continue }
-        }
-        $parsed = [datetimeoffset]::MinValue
-        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
-        if ([datetimeoffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
-            return $parsed.UtcDateTime
-        }
-    }
-
-    return $null
-}
-
-function Get-XdrCloudAppsActivityStableKey {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [Parameter(Mandatory)]
-        [object]$Activity,
-
-        [Parameter(Mandatory)]
-        [System.Security.Cryptography.SHA256]$Sha256
-    )
-
-    $stableJson = $Activity | ConvertTo-Json -Depth 20 -Compress
-    return [System.BitConverter]::ToString($Sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stableJson))).Replace('-', '')
-}
-
-function Get-XdrCloudAppsActivityTimeline {
+﻿function Get-XdrCloudAppsActivityTimeline {
     <#
     .SYNOPSIS
         Retrieves Microsoft Defender for Cloud Apps activity timeline data.
@@ -125,8 +6,8 @@ function Get-XdrCloudAppsActivityTimeline {
     .DESCRIPTION
         Retrieves Cloud Apps activity events with reliable chunking, retry handling,
         recent/archived API routing, export support, and typed admin-friendly output.
-        Bounded requests reuse the same endpoint-specific pagination worker as
-        Export-XdrCloudAppsActivityTimeline.
+        Bounded requests require PowerShell 7.1 or later and emit verified events
+        in newest-first chunks using the Export-XdrCloudAppsActivityTimeline worker.
 
     .PARAMETER Metadata
         Returns filter metadata for the recent activities API.
@@ -183,14 +64,16 @@ function Get-XdrCloudAppsActivityTimeline {
     .PARAMETER RequestTimeoutSeconds
         Timeout for each individual HTTP request.
 
-    .PARAMETER OutputPath
-        Directory used for temporary chunk files.
+    .PARAMETER TempPath
+        Directory used for temporary chunk files. OutputPath is an alias.
+        Relative paths use the active PowerShell FileSystem location.
 
     .PARAMETER KeepTempFiles
         Keeps temporary chunk files after the command completes.
 
     .PARAMETER ExportPath
-        Writes retrieved activity events to a JSON file.
+        Writes retrieved activity events to a JSON or NDJSON file.
+        Relative paths use the active PowerShell FileSystem location.
 
     .PARAMETER ExportFormat
         Export file format. Json preserves the existing array output; Ndjson
@@ -219,8 +102,7 @@ function Get-XdrCloudAppsActivityTimeline {
         Retrieves seven days of activity using aggressive incident response settings and exports to JSON.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Cloud Apps is the product name')]
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseUsingScopeModifierInNewRunspaces', '', Justification = 'Parallel runspace values are passed explicitly or through using scope')]
-    [OutputType([PSCustomObject[]])]
+    [OutputType([PSCustomObject])]
     [CmdletBinding(DefaultParameterSetName = 'Default')]
     param(
         [Parameter(ParameterSetName = 'Metadata', Mandatory)]
@@ -290,7 +172,8 @@ function Get-XdrCloudAppsActivityTimeline {
         [int]$RequestTimeoutSeconds = 60,
 
         [Parameter(ParameterSetName = 'Default')]
-        [string]$OutputPath,
+        [Alias('OutputPath')]
+        [string]$TempPath,
 
         [Parameter(ParameterSetName = 'Default')]
         [switch]$KeepTempFiles,
@@ -448,309 +331,341 @@ function Get-XdrCloudAppsActivityTimeline {
             return $result | Add-XdrCloudAppsTypeName -TypeName 'XdrCloudAppsActivity'
         }
 
-        $baseTempPath = if ($OutputPath) { $OutputPath } else { Join-Path ([System.IO.Path]::GetTempPath()) 'XdrCloudAppsTimeline' }
-        if (-not (Test-Path -LiteralPath $baseTempPath)) {
-            New-Item -Path $baseTempPath -ItemType Directory -Force | Out-Null
+        if ($PSVersionTable.PSVersion -lt [version]'7.1') {
+            throw 'Bounded Cloud Apps activity retrieval requires PowerShell 7.1 or later.'
         }
-        $runTempPath = Join-Path $baseTempPath ([guid]::NewGuid().ToString('N').Substring(0, 8))
-        New-Item -Path $runTempPath -ItemType Directory -Force | Out-Null
 
-        $dateChunks = [System.Collections.Generic.List[hashtable]]::new()
+        foreach ($pathName in @('TempPath', 'ExportPath')) {
+            $pathValue = Get-Variable -Name $pathName -ValueOnly
+            if ($pathValue) {
+                $provider = $drive = $null
+                $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($pathValue, [ref]$provider, [ref]$drive)
+                if ($provider.Name -ne 'FileSystem') { throw "$pathName must use the FileSystem provider." }
+                Set-Variable -Name $pathName -Value $resolved
+            }
+        }
+
+        $baseTempPath = if ($TempPath) { $TempPath } else { Join-Path ([IO.Path]::GetTempPath()) 'XdrCloudAppsTimeline' }
+        $runTempPath = Join-Path $baseTempPath ([guid]::NewGuid().ToString('N'))
+        $removeTempRoot = -not $TempPath -and -not [IO.Directory]::Exists($baseTempPath)
+        $dateChunks = [Collections.Generic.List[hashtable]]::new()
         $addChunks = {
             param([datetime]$SegmentStart, [datetime]$SegmentEnd, [bool]$Archived)
-            $totalHours = ($SegmentEnd - $SegmentStart).TotalHours
-            $effectiveChunkHours = $ChunkHours
-            if (-not $PSBoundParameters.ContainsKey('ChunkHours') -and $totalHours -le 24) {
-                $effectiveChunkHours = [math]::Max(1, [math]::Ceiling($totalHours / 8))
-            }
-            $cursor = $SegmentStart
-            while ($cursor -lt $SegmentEnd) {
-                $chunkEnd = $cursor.AddHours($effectiveChunkHours)
-                if ($chunkEnd -gt $SegmentEnd) { $chunkEnd = $SegmentEnd }
-                $dateChunks.Add(@{
-                    FromDate = $cursor
-                    ToDate   = $chunkEnd
-                    Archived = $Archived
-                    Index    = $dateChunks.Count
-                    DurationTicks = ($chunkEnd - $cursor).Ticks
-                    FileName = ('chunk_{0:D4}_{1}_{2:yyyyMMddTHHmmssfffZ}_{3:yyyyMMddTHHmmssfffZ}.ndjson' -f $dateChunks.Count, $(if ($Archived) { 'archived' } else { 'recent' }), $cursor, $chunkEnd)
-                    Attempt  = 0
-                })
-                $cursor = $chunkEnd
-            }
-        }
 
-        if ($FromDate -lt $regularBoundaryUtc) {
-            $archiveEnd = if ($ToDate -lt $regularBoundaryUtc) { $ToDate } else { $regularBoundaryUtc }
-            & $addChunks $FromDate $archiveEnd $true
+            $hours = $ChunkHours
+            $segmentHours = ($SegmentEnd - $SegmentStart).TotalHours
+            if (-not $explicitChunkHours -and $segmentHours -le 24 -and -not $Aggressive) {
+                $hours = [math]::Max(1, [math]::Ceiling($segmentHours / 8))
+            }
+            for ($end = $SegmentEnd; $end -gt $SegmentStart; $end = $start) {
+                $start = $end.AddHours(-$hours)
+                if ($start -lt $SegmentStart) { $start = $SegmentStart }
+                $dateChunks.Add(@{
+                    Index = $dateChunks.Count; FromDate = $start; ToDate = $end; Archived = $Archived
+                    FileName = 'chunk_{0:D4}.ndjson' -f $dateChunks.Count
+                    Attempt = 0
+                })
+            }
         }
+        $explicitChunkHours = $PSBoundParameters.ContainsKey('ChunkHours')
         if ($ToDate -gt $regularBoundaryUtc) {
             $recentStart = if ($FromDate -gt $regularBoundaryUtc) { $FromDate } else { $regularBoundaryUtc }
             & $addChunks $recentStart $ToDate $false
         }
-
-        Write-Information "Split activity range into $($dateChunks.Count) chunk(s); throttle=$ThrottleLimit; aggressive=$($Aggressive.IsPresent)" -InformationAction Continue
-
-        $cookieData = @()
-        foreach ($cookie in $script:session.Cookies.GetCookies([Uri]$xdrBaseUrl)) {
-            $cookieData += @{ Name = $cookie.Name; Value = $cookie.Value; Domain = $cookie.Domain; Path = $cookie.Path }
-        }
-        $headersData = @{}
-        foreach ($key in $script:headers.Keys) { $headersData[$key] = $script:headers[$key] }
-
-        $baseParams = @{
-            BaseUrl               = $xdrBaseUrl
-            Filters               = $Filters
-            PageSize              = $PageSize
-            MaxRetries            = $MaxRetries
-            RetryDelaySeconds     = $RetryDelaySeconds
-            RequestTimeoutSeconds = $RequestTimeoutSeconds
-            MaxPagesPerChunk      = 10000
-            MaxCountMismatchRestarts = 1
-            PartsPath             = $runTempPath
-            CookieData            = $cookieData
-            HeadersData           = $headersData
+        if ($FromDate -lt $regularBoundaryUtc) {
+            $archiveEnd = if ($ToDate -lt $regularBoundaryUtc) { $ToDate } else { $regularBoundaryUtc }
+            & $addChunks $FromDate $archiveEnd $true
         }
 
-        $workerScriptText = (New-XdrCloudAppsActivityTimelineExportWorker).ToString()
-        $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-        $chunkScript = {
-            param($Chunk, $Params, $StatusMap, $WorkerText)
-
-            $worker = [scriptblock]::Create($WorkerText)
-            do {
-                $result = & $worker -chunk $Chunk -sharedParameters $Params -statusMap $StatusMap
-                if ($result.Success -or
-                    [string]$result.FailureClass -notin @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol') -or
-                    [int]$Chunk.Attempt -ge [int]$Params.MaxCountMismatchRestarts) {
-                    break
-                }
-                $Chunk.Attempt = [int]$Chunk.Attempt + 1
-            } while ($true)
-
-            return $result
+        $readEvents = {
+            param($Part)
+            try {
+                if (-not (Test-XdrTimelineRegularSidecar -FilePath $Part.FilePath)) { throw 'Activity part is missing.' }
+                Read-XdrTimelineVerifiedChunk -FilePath $Part.FilePath -ExpectedSha256 $Part.FileSha256 -ExpectedEventCount $Part.EventCount -AsHashtable
+            }
+            catch {
+                if (-not $AllowPartial) { throw }
+                Write-Warning "Skipping unreadable Cloud Apps activity chunk $($Part.ChunkIndex)."
+            }
         }
+        $addThreatScores = {
+            param($Part, $Events)
 
-        $operationStart = [System.Diagnostics.Stopwatch]::StartNew()
-        $results = @()
-        try {
-            if ($PSVersionTable.PSVersion.Major -ge 7) {
-                $parallelJob = Start-ThreadJob -ScriptBlock {
-                    param($Chunks, $Throttle, $Params, $StatusMap, $WorkerText, $WrapperText)
-                    $Chunks | ForEach-Object -Parallel {
-                        & ([scriptblock]::Create($using:WrapperText)) -Chunk $_ -Params $using:Params -StatusMap $using:StatusMap -WorkerText $using:WorkerText
-                    } -ThrottleLimit $Throttle
-                } -ArgumentList $dateChunks.ToArray(), $ThrottleLimit, $baseParams, $statusMap, $workerScriptText, $chunkScript.ToString()
-
-                $lastProgress = [System.Diagnostics.Stopwatch]::StartNew()
-                $lastCompleted = 0
-                while ($parallelJob.State -in @('NotStarted', 'Running')) {
-                    if ($operationStart.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
-                        Stop-Job -Job $parallelJob -ErrorAction SilentlyContinue
-                        throw "Activity timeline timed out after $TimeoutSeconds seconds."
-                    }
-                    $completedFiles = @(Get-ChildItem -Path $runTempPath -Filter 'chunk_*.ndjson' -ErrorAction SilentlyContinue).Count
-                    $recentProgress = @($statusMap.Values | Where-Object { ([datetime]::UtcNow - $_.UpdatedUtc).TotalSeconds -lt 60 }).Count -gt 0
-                    if ($completedFiles -gt $lastCompleted -or $recentProgress) {
-                        $lastCompleted = $completedFiles
-                        $lastProgress.Restart()
-                    }
-                    elseif ($lastProgress.Elapsed.TotalSeconds -gt 180 -and $completedFiles -lt $dateChunks.Count) {
-                        Stop-Job -Job $parallelJob -ErrorAction SilentlyContinue
-                        throw 'Activity timeline stalled with no chunk or page progress for 180 seconds.'
-                    }
-                    $percent = [math]::Min(99, [math]::Round(($completedFiles / [math]::Max(1, $dateChunks.Count)) * 100))
-                    Write-Progress -Activity 'Retrieving Cloud Apps Activity Timeline' -Status "Downloaded $completedFiles of $($dateChunks.Count) chunks" -PercentComplete $percent
-                    Start-Sleep -Milliseconds 300
-                }
-                $results = Receive-Job -Job $parallelJob -Wait
-                Remove-Job -Job $parallelJob -Force
-            }
-            else {
-                foreach ($chunk in $dateChunks) {
-                    $results += & $chunkScript -Chunk $chunk -Params $baseParams -StatusMap $statusMap -WorkerText $workerScriptText
-                }
-            }
-
-            Write-Progress -Activity 'Retrieving Cloud Apps Activity Timeline' -Completed
-            $failures = @($results | Where-Object { -not $_.Success })
-            if ($failures.Count -gt 0 -and -not $AllowPartial) {
-                $failureDetails = $failures | Sort-Object ChunkIndex | ForEach-Object {
-                    "chunk $($_.ChunkIndex): $($_.Error)"
-                }
-                throw "Failed to retrieve Cloud Apps activity chunks: $($failureDetails -join '; '). Re-run with -AllowPartial to return completed chunks."
-            }
-            elseif ($failures.Count -gt 0) {
-                $failureDetails = $failures | Sort-Object ChunkIndex | ForEach-Object {
-                    "chunk $($_.ChunkIndex): $($_.Error)"
-                }
-                Write-Warning "Returning partial timeline data; failed chunks: $($failureDetails -join '; ')"
-            }
-
-            $fromUtc = $FromDate.ToUniversalTime()
-            $toUtc = $ToDate.ToUniversalTime()
-            $partFiles = @(
-                $results |
-                    Where-Object { $_.Success -and $_.FilePath -and (Test-Path -LiteralPath $_.FilePath) } |
-                    ForEach-Object { Get-Item -LiteralPath $_.FilePath } |
-                    Sort-Object Name
-            )
-
-            if ($ExportPath -and $ExportFormat -eq 'Ndjson' -and -not $PassThru -and -not $IncludeThreatScores) {
-                $parent = Split-Path -Path $ExportPath -Parent
-                if ($parent -and -not (Test-Path $parent)) { New-Item -Path $parent -ItemType Directory -Force | Out-Null }
-
-                $seenExportKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                $exportSha256 = [System.Security.Cryptography.SHA256]::Create()
-                $exportCount = 0
-                $writer = [System.IO.StreamWriter]::new($ExportPath, $false, [System.Text.Encoding]::UTF8)
+            if (-not $IncludeThreatScores -or $Part.Archived) { return }
+            for ($offset = 0; $offset -lt $Events.Count; $offset += 500) {
+                $batch = $Events.GetRange($offset, [math]::Min(500, $Events.Count - $offset))
+                $ids = @(foreach ($activity in $batch) { Get-XdrCloudAppsObjectValue -InputObject $activity -Name '_id' })
+                if ($ids.Count -eq 0) { continue }
                 try {
-                    foreach ($file in @($partFiles | Sort-Object Name -Descending)) {
-                        foreach ($activity in @(Read-XdrCloudAppsActivityPartFile -File $file -AllowPartial:$AllowPartial)) {
-                            $eventUtc = Get-XdrCloudAppsActivityEventTime -Activity $activity
+                    $scores = Get-XdrCloudAppsActivityThreatScore -RecordIds $ids -StartDate $Part.FromDate -EndDate $Part.ToDate
+                    $scoreMap = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+                    foreach ($score in $scores.data) {
+                        if ($score.recordId) { $scoreMap[[string]$score.recordId] = $score }
+                    }
+                    foreach ($activity in $batch) {
+                        $id = Get-XdrCloudAppsObjectValue -InputObject $activity -Name '_id'
+                        if ($id -and $scoreMap.ContainsKey($id)) { $activity['ThreatScore'] = $scoreMap[$id] }
+                    }
+                }
+                catch { Write-Warning 'Failed to enrich Cloud Apps activity threat scores.' }
+            }
+        }
 
-                            if ($null -eq $eventUtc -or $eventUtc -lt $fromUtc -or $eventUtc -ge $toUtc) {
-                                continue
-                            }
+        $active = [Collections.Generic.Dictionary[int,object]]::new()
+        $parts = [Collections.Generic.List[object]]::new()
+        $statusMap = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $authenticationErrors = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+        $cancellation = $httpClient = $pool = $stage = $stagePath = $textWriter = $null
+        $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+        $eventCount = 0L
+        $failedChunks = 0
+        $next = 0
+        $rawNdjson = $ExportPath -and $ExportFormat -eq 'Ndjson' -and -not $IncludeThreatScores
 
-                            $stableKey = Get-XdrCloudAppsActivityStableKey -Activity $activity -Sha256 $exportSha256
+        try {
+            $null = [IO.Directory]::CreateDirectory($runTempPath)
+            $cancellation = [Threading.CancellationTokenSource]::new([timespan]::FromSeconds($TimeoutSeconds))
+            $cookies = @(foreach ($cookie in $script:session.Cookies.GetCookies([uri]$xdrBaseUrl)) {
+                @{ Name = $cookie.Name; Value = $cookie.Value; Domain = $cookie.Domain; Path = $cookie.Path }
+            })
+            $httpClient = New-XdrTimelineHttpClient -CookieData $cookies
+            $requestHeaders = @{}
+            foreach ($name in $script:headers.Keys) { $requestHeaders[$name] = $script:headers[$name] }
+            $shared = @{
+                BaseUrl = $xdrBaseUrl; Filters = $Filters; PageSize = $PageSize; MaxRetries = $MaxRetries
+                RetryDelaySeconds = $RetryDelaySeconds; RequestTimeoutSeconds = $RequestTimeoutSeconds
+                MaxPagesPerChunk = 10000; MaxCountMismatchRestarts = 1; PartsPath = $runTempPath
+                HeadersData = $requestHeaders; HttpClient = $httpClient; CancellationTokenSource = $cancellation
+                AuthenticationErrors = $authenticationErrors
+            }
+            $pool = New-XdrTimelineRunspacePool -ThrottleLimit $ThrottleLimit -FunctionNames @(Get-XdrCloudAppsTimelineWorkerFunctionName)
+            $pool.Open()
+            $worker = (New-XdrCloudAppsActivityTimelineExportWorker).ToString()
+            $executeChunk = {
+                param($Chunk, $SharedParameters, $StatusMap, $WorkerText)
 
-                            if ($seenExportKeys.Add($stableKey)) {
-                                $writer.WriteLine(($activity | ConvertTo-Json -Depth 20 -Compress))
-                                $exportCount++
-                            }
+                $invokeWorker = [scriptblock]::Create($WorkerText)
+                do {
+                    $result = & $invokeWorker -Chunk $Chunk -SharedParameters $SharedParameters -StatusMap $StatusMap
+                    if ($result.Success -or $SharedParameters.CancellationTokenSource.IsCancellationRequested -or
+                        $result.FailureClass -notin @('PartialResponse', 'TransientHttp', 'Transport', 'Protocol') -or
+                        $Chunk.Attempt -ge $SharedParameters.MaxCountMismatchRestarts) {
+                        return $result
+                    }
+                    $Chunk.Attempt++
+                } while ($true)
+            }
+
+            $assertRetrievalActive = {
+                $authenticationError = $null
+                if ($authenticationErrors.TryPeek([ref]$authenticationError)) {
+                    throw ($authenticationError -replace '^Authentication\|\d+\|', '')
+                }
+                if ($cancellation.IsCancellationRequested) { throw "Cloud Apps activity retrieval exceeded TimeoutSeconds ($TimeoutSeconds)." }
+            }
+
+            if ($ExportPath) {
+                $parent = [IO.Path]::GetDirectoryName($ExportPath)
+                $null = [IO.Directory]::CreateDirectory($parent)
+                $replacement = @{ ReplaceExisting = $false; Replacement = $null }
+                if (Test-XdrTimelineRegularSidecar -FilePath $ExportPath) {
+                    $replacement.ReplaceExisting = $true
+                    $replacement.Replacement = @{
+                        FileBytes = [IO.FileInfo]::new($ExportPath).Length
+                        FileSha256 = (Get-FileHash -LiteralPath $ExportPath -Algorithm SHA256 -ErrorAction Stop).Hash
+                    }
+                }
+                $stagePath = Join-Path $parent ('.' + [guid]::NewGuid().ToString('N') + '.partial')
+                $stage = Open-XdrTimelinePrivatePartialFile -PartialPath $stagePath -Exclusive
+                if (-not $rawNdjson) {
+                    $textWriter = [IO.StreamWriter]::new($stage.CryptoStream, [Text.UTF8Encoding]::new($false), 65536, $true)
+                    $textWriter.NewLine = "`n"
+                    if ($ExportFormat -eq 'Json') { $textWriter.Write('[') }
+                }
+            }
+            if ($IncludeThreatScores -and $FromDate -lt $regularBoundaryUtc) {
+                Write-Warning 'Threat scores are only requested for recent Cloud Apps activities.'
+            }
+
+            $lastProgress = [datetime]::UtcNow
+            $wroteEvent = $false
+            for ($index = 0; $index -lt $dateChunks.Count; $index++) {
+                & $assertRetrievalActive
+                while ($next -lt $dateChunks.Count -and $active.Count -lt $ThrottleLimit) {
+                    $pipeline = [powershell]::Create()
+                    try {
+                        $pipeline.RunspacePool = $pool
+                        $null = $pipeline.AddScript($executeChunk.ToString()).AddArgument($dateChunks[$next]).
+                            AddArgument($shared).AddArgument($statusMap).AddArgument($worker)
+                        $active.Add($next, @{ Pipeline = $pipeline; Handle = $pipeline.BeginInvoke() })
+                        $next++
+                    }
+                    catch { $pipeline.Dispose(); throw }
+                }
+
+                $job = $active[$index]
+                while (-not $job.Handle.IsCompleted) {
+                    & $assertRetrievalActive
+                    $now = [datetime]::UtcNow
+                    if (Test-XdrTimelineRecentWorkerProgress -Status @($statusMap.Values) -UtcNow $now -RecentProgressSeconds 180) {
+                        $lastProgress = $now
+                    }
+                    if (($now - $lastProgress).TotalSeconds -gt 180) { throw 'Cloud Apps activity workers stalled.' }
+                    Start-Sleep -Milliseconds 100
+                }
+
+                try { $part = @($job.Pipeline.EndInvoke($job.Handle))[-1] }
+                catch {
+                    if (-not $AllowPartial) { throw }
+                    $part = @{ Success = $false; Error = 'The worker did not return a result.' }
+                }
+                finally { $job.Pipeline.Dispose(); $null = $active.Remove($index) }
+                & $assertRetrievalActive
+                $lastProgress = [datetime]::UtcNow
+                if (-not $part.Success) {
+                    $failedChunks++
+                    if (-not $AllowPartial) { throw "Cloud Apps activity chunk $index failed. $($part.Error)" }
+                    Write-Warning "Skipping failed Cloud Apps activity chunk $index. $($part.Error)"
+                    continue
+                }
+
+                if ($rawNdjson) {
+                    $valid = $false
+                    try {
+                        $valid = (Test-XdrTimelineRegularSidecar -FilePath $part.FilePath) -and
+                            (Test-XdrTimelineMergedNdjsonFile -FilePath $part.FilePath -Plan @($part) -Summary $part)
+                    }
+                    catch {
+                        if (-not $AllowPartial) { throw }
+                    }
+                    if (-not $valid) {
+                        $failedChunks++
+                        if (-not $AllowPartial) { throw "Cloud Apps activity chunk $index failed integrity verification." }
+                        Write-Warning "Skipping unreadable Cloud Apps activity chunk $index."
+                        continue
+                    }
+                    $eventCount += $part.EventCount
+                    $parts.Add($part)
+                    continue
+                }
+
+                $verified = & $readEvents $part
+                if ($null -eq $verified) { $failedChunks++; continue }
+                $eventCount += $part.EventCount
+                & $addThreatScores $part $verified.Events
+                if (-not $ExportPath) {
+                    foreach ($activity in $verified.Events) {
+                        $activity.PSObject.TypeNames.Insert(0, 'XdrCloudAppsActivity')
+                        $PSCmdlet.WriteObject($activity)
+                    }
+                    continue
+                }
+
+                $enrichedWriter = $null
+                try {
+                    if ($PassThru -and $IncludeThreatScores -and -not $part.Archived) {
+                        $enrichedPath = Join-Path $runTempPath ("enriched_${index}.ndjson")
+                        $enrichedWriter = Open-XdrTimelinePrivatePartialFile -PartialPath $enrichedPath -Exclusive
+                    }
+                    foreach ($activity in $verified.Events) {
+                        $compact = $ExportFormat -eq 'Ndjson' -or $Compress
+                        $json = ConvertTo-Json -InputObject $activity -Depth 100 -Compress:$compact -WarningAction Stop -ErrorAction Stop
+                        if ($ExportFormat -eq 'Ndjson') {
+                            $textWriter.WriteLine($json)
                         }
+                        else {
+                            if ($wroteEvent) { $textWriter.Write(',') }
+                            if (-not $Compress) { $textWriter.WriteLine() }
+                            $textWriter.Write($json)
+                        }
+                        $wroteEvent = $true
+                        if ($enrichedWriter) {
+                            $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $activity -Depth 100 -Compress -WarningAction Stop) + "`n")
+                            $enrichedWriter.CryptoStream.Write($bytes, 0, $bytes.Length)
+                        }
+                    }
+                    if ($enrichedWriter) {
+                        $info = Close-XdrTimelinePrivatePartialFile -WriterContext $enrichedWriter -Finalize
+                        $part.FilePath = $enrichedPath
+                        $part.FileSha256 = $info.FileSha256
+                        $part.FileBytes = $info.FileBytes
                     }
                 }
                 finally {
-                    $writer.Dispose()
-                    $exportSha256.Dispose()
+                    if ($enrichedWriter) { Close-XdrTimelinePrivatePartialFile -WriterContext $enrichedWriter }
                 }
-
-                $operationStart.Stop()
-                return [PSCustomObject]@{
-                    PSTypeName       = 'XdrCloudAppsActivityTimelineExport'
-                    ExportPath       = $ExportPath
-                    ExportFormat     = 'Ndjson'
-                    TotalEvents      = $exportCount
-                    TotalChunks      = $dateChunks.Count
-                    FailedChunks     = @($failures).Count
-                    WallClockSeconds = [math]::Round($operationStart.Elapsed.TotalSeconds, 2)
-                    FromDate         = $FromDate
-                    ToDate           = $ToDate
-                }
+                if ($PassThru) { $parts.Add($part) }
             }
-
-            $eventRows = [System.Collections.Generic.List[object]]::new()
-            $seenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-            $sha256 = [System.Security.Cryptography.SHA256]::Create()
-            foreach ($file in $partFiles) {
-                foreach ($activity in @(Read-XdrCloudAppsActivityPartFile -File $file -AllowPartial:$AllowPartial)) {
-                    $eventUtc = Get-XdrCloudAppsActivityEventTime -Activity $activity
-
-                    if ($null -eq $eventUtc -or $eventUtc -lt $fromUtc -or $eventUtc -ge $toUtc) {
-                        continue
-                    }
-
-                    $stableKey = Get-XdrCloudAppsActivityStableKey -Activity $activity -Sha256 $sha256
-
-                    if ($seenKeys.Add($stableKey)) {
-                        $activity.PSObject.TypeNames.Insert(0, 'XdrCloudAppsActivity')
-                        $eventRows.Add([PSCustomObject]@{
-                            Event        = $activity
-                            TimestampKey = $eventUtc.ToString('o')
-                            StableKey    = $stableKey
-                        })
-                    }
-                }
-            }
-            $sha256.Dispose()
-
-            $sortedEvents = $eventRows |
-                Sort-Object -Property @{ Expression = 'TimestampKey'; Descending = $true }, @{ Expression = 'StableKey'; Descending = $false } |
-                ForEach-Object { $_.Event }
-
-            if ($IncludeThreatScores -and $sortedEvents.Count -gt 0) {
-                if ($FromDate -lt $regularBoundaryUtc) {
-                    Write-Warning 'Threat scores are only requested for recent Cloud Apps activities; archived events will not have scores.'
-                }
-                $recordIds = @($sortedEvents | ForEach-Object { Get-XdrCloudAppsObjectValue -InputObject $_ -Name '_id' } | Where-Object { $_ })
-                for ($i = 0; $i -lt $recordIds.Count; $i += 500) {
-                    $batchEnd = [math]::Min($i + 499, $recordIds.Count - 1)
-                    $batchIds = $recordIds[$i..$batchEnd]
-                    try {
-                        $scores = Get-XdrCloudAppsActivityThreatScore -RecordIds $batchIds -StartDate $FromDate -EndDate $ToDate
-                        $scoreMap = @{}
-                        foreach ($score in @($scores.data)) {
-                            if ($score.recordId) { $scoreMap[$score.recordId] = $score }
-                        }
-                        foreach ($activity in $sortedEvents) {
-                            $activityId = Get-XdrCloudAppsObjectValue -InputObject $activity -Name '_id'
-                            if ($activityId -and $scoreMap.ContainsKey($activityId)) {
-                                if ($activity -is [System.Collections.IDictionary]) {
-                                    $activity['ThreatScore'] = $scoreMap[$activityId]
-                                }
-                                else {
-                                    $activity | Add-Member -NotePropertyName ThreatScore -NotePropertyValue $scoreMap[$activityId] -Force
-                                }
-                            }
-                        }
-                    }
-                    catch {
-                        Write-Warning "Failed to enrich Cloud Apps activity threat scores: $($_.Exception.Message)"
-                    }
-                }
-            }
-
-            $operationStart.Stop()
-            $successCount = @($results | Where-Object { $_.Success }).Count
-            $eventCount = @($sortedEvents).Count
-            Write-Information "Retrieved $eventCount Cloud Apps activities from $successCount chunk(s) in $([math]::Round($operationStart.Elapsed.TotalSeconds, 1)) seconds." -InformationAction Continue
 
             if ($ExportPath) {
-                $parent = Split-Path -Path $ExportPath -Parent
-                if ($parent -and -not (Test-Path $parent)) { New-Item -Path $parent -ItemType Directory -Force | Out-Null }
-                if ($ExportFormat -eq 'Ndjson') {
-                    $writer = [System.IO.StreamWriter]::new($ExportPath, $false, [System.Text.Encoding]::UTF8)
-                    try {
-                        foreach ($activity in $sortedEvents) {
-                            $writer.WriteLine(($activity | ConvertTo-Json -Depth 20 -Compress))
-                        }
-                    }
-                    finally {
-                        $writer.Dispose()
-                    }
-                }
-                elseif ($Compress) {
-                    $sortedEvents | ConvertTo-Json -Depth 20 -Compress | Set-Content -Path $ExportPath -Encoding UTF8
+                if ($rawNdjson -and $parts.Count -gt 0) {
+                    $fileInfo = Merge-XdrTimelineNdjsonPart -Part $parts.ToArray() -DestinationPath $stagePath -WriterContext $stage
                 }
                 else {
-                    $sortedEvents | ConvertTo-Json -Depth 20 | Set-Content -Path $ExportPath -Encoding UTF8
+                    if ($textWriter) {
+                        if ($ExportFormat -eq 'Json') {
+                            if ($wroteEvent -and -not $Compress) { $textWriter.WriteLine() }
+                            $textWriter.Write(']')
+                        }
+                        $textWriter.Dispose()
+                        $textWriter = $null
+                    }
+                    $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $stage -Finalize
                 }
-                if (-not $PassThru) {
-                    return [PSCustomObject]@{
-                        PSTypeName       = 'XdrCloudAppsActivityTimelineExport'
-                        ExportPath       = $ExportPath
-                        ExportFormat     = $ExportFormat
-                        TotalEvents      = $eventCount
-                        TotalChunks      = $dateChunks.Count
-                        FailedChunks     = @($failures).Count
-                        WallClockSeconds = [math]::Round($operationStart.Elapsed.TotalSeconds, 2)
-                        FromDate         = $FromDate
-                        ToDate           = $ToDate
+
+                $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $ExportPath -Manifest $replacement
+                if (-not (Test-XdrTimelineRegularSidecar -FilePath $stagePath) -or
+                    [IO.FileInfo]::new($stagePath).Length -ne $fileInfo.FileBytes -or
+                    (Get-FileHash -LiteralPath $stagePath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $fileInfo.FileSha256) {
+                    throw 'The staged Cloud Apps activity export failed integrity verification.'
+                }
+                [IO.File]::Move($stagePath, $ExportPath, $replaceDestination)
+                $stagePath = $null
+                if ($PassThru) {
+                    foreach ($part in $parts) {
+                        $verified = & $readEvents $part
+                        foreach ($activity in $verified.Events) {
+                            $activity.PSObject.TypeNames.Insert(0, 'XdrCloudAppsActivity')
+                            $PSCmdlet.WriteObject($activity)
+                        }
+                    }
+                }
+                else {
+                    [PSCustomObject]@{
+                        PSTypeName = 'XdrCloudAppsActivityTimelineExport'
+                        ExportPath = $ExportPath; ExportFormat = $ExportFormat; TotalEvents = $eventCount
+                        TotalChunks = $dateChunks.Count; FailedChunks = $failedChunks
+                        WallClockSeconds = [math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
+                        FromDate = $FromDate; ToDate = $ToDate
                     }
                 }
             }
-
-            return $sortedEvents
         }
         finally {
-            Get-ChildItem -Path $runTempPath -Filter 'progress_*.txt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-            if (-not $KeepTempFiles -and (Test-Path $runTempPath)) {
-                Remove-Item -Path $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
+            if ($cancellation) { $cancellation.Cancel() }
+            foreach ($job in $active.Values) {
+                try { $job.Pipeline.Stop() }
+                catch { Write-Verbose 'A Cloud Apps worker stopped during cancellation.' }
+                finally { $job.Pipeline.Dispose() }
             }
-            elseif ($KeepTempFiles) {
-                Write-Information "Temporary Cloud Apps timeline files preserved in: $runTempPath" -InformationAction Continue
+            if ($pool) { $pool.Dispose() }
+            if ($httpClient) { $httpClient.Dispose() }
+            if ($cancellation) { $cancellation.Dispose() }
+            try {
+                if ($textWriter) { $textWriter.Dispose() }
+                if ($stage) { Close-XdrTimelinePrivatePartialFile -WriterContext $stage }
+            }
+            finally {
+                if ($stage -and $stagePath) { [IO.File]::Delete($stagePath) }
+                if (-not $KeepTempFiles -and [IO.Directory]::Exists($runTempPath)) {
+                    [IO.Directory]::Delete($runTempPath, $true)
+                    if ($removeTempRoot) {
+                        try { [IO.Directory]::Delete($baseTempPath, $false) } catch [IO.IOException] { Write-Verbose 'Temporary root is in use by another retrieval.' }
+                    }
+                }
+                elseif ($KeepTempFiles -and [IO.Directory]::Exists($runTempPath)) {
+                    Write-Information "Temporary Cloud Apps timeline files preserved in: $runTempPath" -InformationAction Continue
+                }
             }
         }
     }

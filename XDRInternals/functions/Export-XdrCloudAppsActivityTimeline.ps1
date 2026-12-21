@@ -10,8 +10,8 @@
         against the matching count API. The final path is published only after every
         interval succeeds and the complete byte stream is independently verified.
 
-        This cmdlet is intended for large incident-response collections. Use
-        Get-XdrCloudAppsActivityTimeline for smaller in-memory retrieval.
+        This cmdlet requires PowerShell 7.1 or later and supports large incident-response
+        collections. Use Get-XdrCloudAppsActivityTimeline to stream objects to the pipeline.
 
     .PARAMETER FromDate
         Inclusive beginning of the export range. The value is converted to UTC.
@@ -57,8 +57,8 @@
     )
 
     begin {
-        if ($PSVersionTable.PSVersion.Major -lt 7) {
-            throw 'Export-XdrCloudAppsActivityTimeline requires PowerShell 7 or later.'
+        if ($PSVersionTable.PSVersion -lt [version]'7.1') {
+            throw 'Export-XdrCloudAppsActivityTimeline requires PowerShell 7.1 or later.'
         }
         # Match the count and list request envelope before any state is touched.
         if ($PSBoundParameters.ContainsKey('Filters')) {
@@ -146,35 +146,6 @@
         $outputPartialPath = "$outputPath.partial"
         # Check the directory entry itself, including dangling links. Only a
         # committed Publishing manifest can establish ownership of an output partial.
-        $testSidecar = {
-            param([string]$FilePath)
-
-            try { $attributes = [IO.File]::GetAttributes($FilePath) }
-            catch [IO.FileNotFoundException] { return $false }
-            if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
-                throw "Refusing linked or non-file sidecar '$FilePath'. Choose another Path."
-            }
-            return $true
-        }
-        $writeManifest = {
-            param($Manifest)
-
-            $Manifest.UpdatedUtc = [datetime]::UtcNow.ToString('o')
-            $bytes = [Text.Encoding]::UTF8.GetBytes(($Manifest | ConvertTo-Json -Depth 20 -ErrorAction Stop))
-            # Create exclusively in the destination directory and commit by rename.
-            $temporary = Join-Path $outputDirectory ([IO.Path]::GetRandomFileName())
-            $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try {
-                try { $stream.Write($bytes, 0, $bytes.Length) }
-                finally { $stream.Dispose() }
-                [IO.File]::Move($temporary, $manifestPath, $true)
-            }
-            catch {
-                [IO.File]::Delete($temporary)
-                throw
-            }
-        }
-
         $chunkHours = 6
         $pageSize = 250
         $paginationStrategy = 'TimestampKeysetDenseFallbackV5'
@@ -192,15 +163,15 @@
         $manifest = $null
         $loadedManifest = $false
         $resumedChunkCount = 0
-        $existingOutputAtStart = & $testSidecar $outputPath
+        $existingOutputAtStart = Test-XdrTimelineRegularSidecar -FilePath $outputPath
         $partsExist = Test-Path -LiteralPath $partsPath -ErrorAction Stop
         $unsafeParts = "Cannot verify ownership of parts directory '$partsPath'. Preserve it and choose another Path."
-        $hasManifest = & $testSidecar $manifestPath
+        $hasManifest = Test-XdrTimelineRegularSidecar -FilePath $manifestPath
         if ($partsExist -and -not $hasManifest) { throw $unsafeParts }
-        if (& $testSidecar $manifestPartialPath) {
+        if (Test-XdrTimelineRegularSidecar -FilePath $manifestPartialPath) {
             throw "Cannot verify ownership of sidecar '$manifestPartialPath'. Preserve it and choose another Path."
         }
-        $hasPartial = & $testSidecar $outputPartialPath
+        $hasPartial = Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath
         if ($hasManifest) {
             try {
                 $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop |
@@ -290,125 +261,29 @@
             $loadedManifest = -not $Force
         }
 
-        # A whole-file digest alone cannot tie a recovered file to this
-        # generation's ordered parts. Check both in one bounded read.
-        $testMergedFile = {
-            param([string]$FilePath, $Plan = $manifest.Chunks, $Summary = $manifest.Summary)
-
-            $stream = [IO.File]::OpenRead($FilePath)
-            $whole = $segment = $null
-            try {
-                if ($stream.Length -ne $Summary.FileBytes) { return $false }
-                $whole = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
-                $segment = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
-                $buffer = [byte[]]::new(1MB)
-                $events = 0L
-                foreach ($part in $Plan) {
-                    $lines = 0L
-                    $remaining = [long]$part.FileBytes
-                    while ($remaining -gt 0) {
-                        $read = $stream.Read($buffer, 0, [int][math]::Min($remaining, [long]$buffer.Length))
-                        if ($read -eq 0) { return $false }
-                        $whole.AppendData($buffer, 0, $read)
-                        $segment.AppendData($buffer, 0, $read)
-                        $offset = 0
-                        while ($offset -lt $read) {
-                            $lf = [Array]::IndexOf($buffer, [byte]10, $offset, ($read - $offset))
-                            if ($lf -lt 0) { break }
-                            $lines++
-                            $offset = $lf + 1
-                        }
-                        $remaining -= $read
-                        if ($remaining -eq 0 -and $buffer[$read - 1] -ne 10) { return $false }
-                    }
-                    $events += $lines
-                    if ($lines -ne $part.EventCount -or
-                        [Convert]::ToHexString($segment.GetHashAndReset()) -ne $part.FileSha256) { return $false }
-                }
-                return $stream.Position -eq $stream.Length -and $events -eq $Summary.EventCount -and
-                    [Convert]::ToHexString($whole.GetHashAndReset()) -eq $Summary.FileSha256
-            }
-            finally {
-                if ($segment) { $segment.Dispose() }
-                if ($whole) { $whole.Dispose() }
-                $stream.Dispose()
-            }
-        }
         $assertPartial = {
             if (-not $manifest -or $manifest.State -ne 'Publishing' -or
-                -not (& $testSidecar $outputPartialPath) -or
-                -not (& $testMergedFile $outputPartialPath)) {
+                -not (Test-XdrTimelineRegularSidecar -FilePath $outputPartialPath) -or
+                -not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPartialPath -Plan $manifest.Chunks -Summary $manifest.Summary)) {
                 throw "Cannot verify ownership of sidecar '$outputPartialPath'. Preserve it and choose another Path."
             }
         }
         if ($hasPartial) { & $assertPartial }
 
-        # Never recursively remove this directory. Only regular files named by
-        # the validated plan may be touched, including interrupted worker writes.
-        $checkParts = {
-            param($Plan)
-
-            $directory = Get-Item -LiteralPath $partsPath -Force -ErrorAction Stop
-            if (-not $directory.PSIsContainer -or $directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw $unsafeParts
-            }
-            $allowed = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-            foreach ($chunk in $Plan) {
-                $allowed.Add($chunk.FileName, $chunk)
-                if ($chunk.Status -ne 'Completed') { $allowed.Add("$($chunk.FileName).partial", $chunk) }
-            }
-            foreach ($entry in $directory.GetFileSystemInfos()) {
-                if (-not $allowed.ContainsKey($entry.Name) -or $entry.Attributes -band
-                    ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
-                    throw $unsafeParts
-                }
-                # A completed part can already be gone after publication. If it
-                # remains, its name alone does not authorize replacing or deleting it.
-                $chunk = $allowed[$entry.Name]
-                if ($chunk.Status -eq 'Completed' -and -not (& $testMergedFile $entry.FullName @($chunk) $chunk)) {
-                    throw $unsafeParts
-                }
-                $entry.FullName
-            }
-        }
-        $removeParts = {
-            param($Plan)
-
-            $files = @(& $checkParts $Plan)
-            foreach ($file in $files) { [IO.File]::Delete($file) }
-            [IO.Directory]::Delete($partsPath, $false)
-        }
         if ($partsExist) {
             if ($manifest.State -notin @('Failed', 'InProgress', 'Publishing', 'Complete') -or
                 ($manifest.State -eq 'Complete' -and $manifest.Summary.PartsRetained -ne $true)) {
                 throw $unsafeParts
             }
             if ($Force) {
-                & $removeParts $manifest.Chunks
+                Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts
                 $partsExist = $false
             }
-            else { $null = & $checkParts $manifest.Chunks }
+            else { $null = Test-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
         }
         if ($Force) {
             if ($hasPartial) { [IO.File]::Delete($outputPartialPath) }
             $manifest = $null
-        }
-
-        # Both publication paths must independently recheck overwrite permission and identity.
-        $assertPublicationDestination = {
-            if (-not (& $testSidecar $outputPath)) { return $false }
-            $replacement = $manifest.Replacement
-            $authorized = $manifest.ReplaceExisting -is [bool] -and $manifest.ReplaceExisting -and $replacement -and
-                $null -ne $replacement.FileBytes -and
-                -not [string]::IsNullOrWhiteSpace([string]$replacement.FileSha256)
-            if ($authorized) {
-                $authorized = (Get-Item -LiteralPath $outputPath -ErrorAction Stop).Length -eq [long]$replacement.FileBytes -and
-                    (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256 -ErrorAction Stop).Hash -eq [string]$replacement.FileSha256
-            }
-            if (-not $authorized) {
-                throw 'The destination does not match an authorized replacement. It was not overwritten. Use -Force to start a new replacement or choose another Path.'
-            }
-            return $true
         }
 
         if ($manifest -and [string]$manifest.State -in @('Publishing', 'Complete')) {
@@ -416,17 +291,17 @@
             $expectedHash = [string]$manifest.Summary.FileSha256
             $validOutput = $false
             if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
-                $validOutput = & $testMergedFile $outputPath
+                $validOutput = Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary
             }
             if ($hasPartial) {
                 if ($validOutput) {
                     [IO.File]::Delete($outputPartialPath)
                 }
                 else {
+                    $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
                     & $assertPartial
-                    $replaceDestination = & $assertPublicationDestination
                     [IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
-                    if (-not (& $testMergedFile $outputPath)) { throw "Published export '$outputPath' failed validation." }
+                    if (-not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) { throw "Published export '$outputPath' failed validation." }
                     $validOutput = $true
                 }
             }
@@ -434,12 +309,12 @@
             if ($validOutput) {
                 $partsRetained = $false
                 if ($partsExist) {
-                    try { & $removeParts $manifest.Chunks }
+                    try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
                     catch { $partsRetained = $true }
                 }
                 $manifest.State = 'Complete'
                 $manifest.Summary.PartsRetained = $partsRetained
-                & $writeManifest $manifest
+                Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
                 return [PSCustomObject]@{
                     OutputPath = $outputPath; ManifestPath = $manifestPath
                     TotalEvents = [long]$manifest.Summary.EventCount; TotalPages = [long]$manifest.Summary.PageCount
@@ -466,7 +341,7 @@
             throw "Publishing export '$outputPath' failed validation. Preserve the existing files and choose another Path."
         }
 
-        if ($manifest) { $null = & $assertPublicationDestination }
+        if ($manifest) { $null = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest }
 
         if (-not $manifest) {
             $chunks = [System.Collections.Generic.List[object]]::new()
@@ -532,7 +407,7 @@
         foreach ($manifestChunk in @($manifest.Chunks)) {
             if ([string]$manifestChunk.Status -eq 'Completed') {
                 $partPath = Join-Path $partsPath ([string]$manifestChunk.FileName)
-                $validPart = Test-Path -LiteralPath $partPath -PathType Leaf
+                $validPart = Test-XdrTimelineRegularSidecar -FilePath $partPath
                 if ($validPart) { $validPart = (Get-Item -LiteralPath $partPath).Length -eq [long]$manifestChunk.FileBytes }
                 if ($validPart) {
                     $validPart = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq [string]$manifestChunk.FileSha256
@@ -610,7 +485,7 @@
             $manifest.ArchiveBoundaryUtc = $archiveBoundary.ToString('o')
         }
         $manifest.State = 'InProgress'
-        & $writeManifest $manifest
+        Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
 
         $cookieData = @(
             foreach ($cookie in $script:session.Cookies.GetCookies([uri]$baseUrl)) {
@@ -624,7 +499,7 @@
             RequestTimeoutSeconds = $requestTimeoutSeconds; MaxPagesPerChunk = $maxPagesPerChunk
             RetryDelaySeconds = $retryDelaySeconds
             MaxCountMismatchRestarts = $maxChunkRestarts
-            PartsPath = $partsPath; CookieData = $cookieData; HeadersData = $headersData
+            PartsPath = $partsPath; HeadersData = $headersData
         }
         $pendingChunks = @(
             foreach ($manifestChunk in @($manifest.Chunks | Where-Object Status -eq 'Pending')) {
@@ -646,7 +521,8 @@
         $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
         $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
         foreach ($pendingChunk in $pendingChunks) { $chunkQueue.Enqueue($pendingChunk) }
-        $runspacePool = [runspacefactory]::CreateRunspacePool(1, $throttleLimit)
+        $runspacePool = $httpClient = $null
+        $cancellation = [System.Threading.CancellationTokenSource]::new()
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $failureResults = [System.Collections.Generic.List[object]]::new()
         $completedDuringRunTicks = 0L
@@ -658,15 +534,22 @@
         $startChunkJob = {
             param($Chunk)
             $powerShell = [powershell]::Create()
-            $powerShell.RunspacePool = $runspacePool
-            [void]$powerShell.AddScript($workerScriptText)
-            [void]$powerShell.AddParameter('chunk', $Chunk)
-            [void]$powerShell.AddParameter('sharedParameters', $sharedParameters)
-            [void]$powerShell.AddParameter('statusMap', $statusMap)
-            [PSCustomObject]@{ PowerShell = $powerShell; Handle = $powerShell.BeginInvoke(); Chunk = $Chunk }
+            try {
+                $powerShell.RunspacePool = $runspacePool
+                [void]$powerShell.AddScript($workerScriptText)
+                [void]$powerShell.AddParameter('chunk', $Chunk)
+                [void]$powerShell.AddParameter('sharedParameters', $sharedParameters)
+                [void]$powerShell.AddParameter('statusMap', $statusMap)
+                [PSCustomObject]@{ PowerShell = $powerShell; Handle = $powerShell.BeginInvoke(); Chunk = $Chunk }
+            }
+            catch { $powerShell.Dispose(); throw }
         }
 
         try {
+            $httpClient = New-XdrTimelineHttpClient -CookieData $cookieData
+            $sharedParameters.HttpClient = $httpClient
+            $sharedParameters.CancellationTokenSource = $cancellation
+            $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $throttleLimit -FunctionNames @(Get-XdrCloudAppsTimelineWorkerFunctionName)
             $runspacePool.Open()
             while ($chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $throttleLimit) {
                 $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
@@ -735,10 +618,11 @@
                     else {
                         $manifestChunk.Status = 'Failed'; $manifestChunk.Error = $result.Error
                         $failureResults.Add($result); $stopScheduling = $true
+                        if ($result.FailureClass -eq 'Authentication') { $cancellation.Cancel() }
                     }
-                    & $writeManifest $manifest
+                    Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
 
-                    while (-not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $throttleLimit) {
+                    while (-not $cancellation.IsCancellationRequested -and -not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $throttleLimit) {
                         $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
                     }
                 }
@@ -762,17 +646,21 @@
         }
         catch { $capturedError = $_ }
         finally {
+            $cancellation.Cancel()
             foreach ($job in @($activeJobs)) {
                 try { $job.PowerShell.Stop() } catch { Write-Verbose "Could not stop chunk $($job.Chunk.Index): $_" }
                 $job.PowerShell.Dispose()
             }
-            $activeJobs.Clear(); $runspacePool.Close(); $runspacePool.Dispose()
+            $activeJobs.Clear()
+            if ($runspacePool) { $runspacePool.Dispose() }
+            if ($httpClient) { $httpClient.Dispose() }
+            $cancellation.Dispose()
             Write-Progress -Activity 'Exporting XDR Cloud Apps activity timeline' -Completed
         }
 
         if ($capturedError) {
             $manifest.State = 'Failed'; $manifest.Summary = [ordered]@{ Error = $capturedError.Exception.Message }
-            & $writeManifest $manifest
+            Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
             throw $capturedError
         }
         if ($failureResults.Count -gt 0 -or $chunkQueue.Count -gt 0) {
@@ -781,7 +669,7 @@
                 FailedChunkCount = $failureResults.Count
                 Errors = @($failureResults | ForEach-Object { "chunk $($_.ChunkIndex): $($_.Error)" })
             }
-            & $writeManifest $manifest
+            Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
             throw "Cloud Apps activity timeline export failed. Completed parts were preserved for resume. $($manifest.Summary.Errors -join '; ')"
         }
         if (@($manifest.Chunks | Where-Object Status -ne 'Completed').Count -gt 0) {
@@ -801,7 +689,7 @@
         $outputDrive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($outputPath))
         if ($outputDrive.AvailableFreeSpace -lt $requiredMergeBytes) {
             $manifest.State = 'Failed'; $manifest.Summary = [ordered]@{ Error = 'Insufficient disk space to finalize the Cloud Apps activity timeline export.' }
-            & $writeManifest $manifest
+            Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
             throw "Finalizing the Cloud Apps activity timeline requires at least $([math]::Round($requiredMergeBytes / 1GB, 2)) GiB free. Completed parts were preserved for resume."
         }
 
@@ -837,20 +725,20 @@
             ElapsedSeconds = [math]::Round($operationStopwatch.Elapsed.TotalSeconds, 3)
             CompletedUtc = [datetime]::UtcNow.ToString('o')
         }
-        & $writeManifest $manifest
+        Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
+        $replaceDestination = Assert-XdrTimelinePublicationDestination -OutputPath $outputPath -Manifest $manifest
         & $assertPartial
-        $replaceDestination = & $assertPublicationDestination
         [System.IO.File]::Move($outputPartialPath, $outputPath, $replaceDestination)
-        if (-not (& $testMergedFile $outputPath)) { throw "Published export '$outputPath' failed validation." }
+        if (-not (Test-XdrTimelineMergedNdjsonFile -FilePath $outputPath -Plan $manifest.Chunks -Summary $manifest.Summary)) { throw "Published export '$outputPath' failed validation." }
 
         $partsRetained = $false
-        try { & $removeParts $manifest.Chunks }
+        try { Remove-XdrTimelinePartsDirectory -PartsPath $partsPath -Plan $manifest.Chunks -VerifyCompletedParts }
         catch {
             $partsRetained = $true
             Write-Warning "The export completed, but temporary parts could not be removed from '$partsPath': $($_.Exception.Message)"
         }
         $manifest.State = 'Complete'; $manifest.Summary.PartsRetained = $partsRetained
-        & $writeManifest $manifest
+        Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
 
         Write-Information "Cloud Apps activity timeline export complete: $totalEvents events, $totalChunkCount windows, $([math]::Round($manifest.Summary.FileBytes / 1MB, 2)) MiB." -InformationAction Continue
         [PSCustomObject]@{

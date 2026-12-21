@@ -219,6 +219,9 @@ function Invoke-XdrTimelineJsonPost {
     .PARAMETER CancellationToken
         Optional outer cancellation token (for overall operation timeout or auth abort).
 
+    .PARAMETER SuppressResponseDetails
+        Keeps response parser and transport details out of diagnostics.
+
     .EXAMPLE
         $page = Invoke-XdrTimelineJsonPost -Uri $uri -HttpClient $client -Headers $headers -RequestBodyJson $body -ChunkIndex 0
     #>
@@ -256,7 +259,9 @@ function Invoke-XdrTimelineJsonPost {
 
         [System.Collections.Concurrent.ConcurrentDictionary[int, object]]$StatusMap,
 
-        [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None
+        [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None,
+
+        [switch]$SuppressResponseDetails
     )
 
     $retryCount = 0
@@ -340,6 +345,9 @@ function Invoke-XdrTimelineJsonPost {
                 throw [System.InvalidOperationException]::new("PermanentHttp|$retryCount|Chunk $ChunkIndex $TimelineName request failed permanently (HTTP $statusCode).")
             }
 
+            if ($SuppressResponseDetails -and $httpResponse.Content.Headers.ContentType.MediaType -eq 'text/html') {
+                throw [System.InvalidOperationException]::new("PartialResponse|$retryCount|Chunk $ChunkIndex received an HTML portal error page.")
+            }
             $responseStream = $httpResponse.Content.ReadAsStreamAsync($linkedCts.Token).GetAwaiter().GetResult()
             $jsonDoc = [System.Text.Json.JsonDocument]::ParseAsync(
                 $responseStream,
@@ -374,6 +382,15 @@ function Invoke-XdrTimelineJsonPost {
                 $cursor = $cursor.InnerException
             }
             if ($null -ne $jsonEx) {
+                if ($SuppressResponseDetails) {
+                    if ($jsonEx.Message -like '*depth*') {
+                        throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex $TimelineName response exceeded maximum JSON depth ($MaxJsonDepth).")
+                    }
+                    if ($jsonEx.Message -match "^'[<v]' is an invalid start") {
+                        throw [System.InvalidOperationException]::new("PartialResponse|$retryCount|Chunk $ChunkIndex received an HTML portal error page.")
+                    }
+                    throw [System.InvalidOperationException]::new("PartialResponse|$retryCount|Chunk $ChunkIndex $TimelineName response contained invalid JSON.")
+                }
                 if ($jsonEx.Message -like '*depth*') {
                     throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex $TimelineName response exceeded maximum JSON depth ($MaxJsonDepth): $($jsonEx.Message)")
                 }
@@ -381,7 +398,8 @@ function Invoke-XdrTimelineJsonPost {
             }
 
             if ($attempt -eq $MaxRetries) {
-                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex $TimelineName transport failed after $attempt attempt(s): $($ex.Message)")
+                $details = if ($SuppressResponseDetails) { '.' } else { ": $($ex.Message)" }
+                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex $TimelineName transport failed after $attempt attempt(s)$details")
             }
             $retryCount++
             $delaySeconds = [math]::Max(
@@ -658,6 +676,9 @@ function Open-XdrTimelinePrivatePartialFile {
     .PARAMETER PartialPath
         Full filesystem path of the temporary partial file.
 
+    .PARAMETER Exclusive
+        Creates the file only if absent and preserves any existing entry.
+
     .EXAMPLE
         $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath
     #>
@@ -665,10 +686,12 @@ function Open-XdrTimelinePrivatePartialFile {
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]
-        [string]$PartialPath
+        [string]$PartialPath,
+
+        [switch]$Exclusive
     )
 
-    if (Test-Path -LiteralPath $PartialPath) {
+    if (-not $Exclusive -and (Test-Path -LiteralPath $PartialPath)) {
         [System.IO.File]::Delete($PartialPath)
     }
 

@@ -186,8 +186,9 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             }
         }
 
-        It 'reconciles order-independent merge sets, OneCyber dynamic summary fields, and gzip-compressed pages' {
+        It 'reconciles order-independent merge sets, exact-first reassignment, OneCyber dynamic summary fields, and gzip-compressed pages' {
             # Verify both probe orders for M4 bipartite matching: seen [1],[2] vs probe [1,2],[1,3] (and reversed)
+            # AND exact-first reassignment: seen [10,20],[10] vs probe [10,20],[20]
             foreach ($reverseOrder in @($false, $true)) {
                 $server = Open-TimelineLoopbackServer -Handler {
                     param($req)
@@ -196,9 +197,11 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     if ($q -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z&toDate=2026-12-20T12%3A30%3A00\.1234567Z') {
                         $p1 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1, 2) }
                         $p2 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1, 3) }
-                        $p3 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'CyberAlert'; ReportId = 300; IsCyberData = $true; Description = 'Probe summary'; HiddenDetails = @{ Scope = '1-tick' } }
+                        $p2a = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10, 20) }
+                        $p2b = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(20) }
+                        $p3 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Probe summary'; HiddenDetails = @{ Scope = '1-tick' } }
                         $p4 = @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; ReportId = 400; Payload = 'RecoveredCutOff' }
-                        $items = if ($rev) { @($p2, $p1, $p3, $p4) } else { @($p1, $p2, $p3, $p4) }
+                        $items = if ($rev) { @($p2, $p1, $p2b, $p2a, $p3, $p4) } else { @($p1, $p2, $p2a, $p2b, $p3, $p4) }
                         return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                     }
                     if ($q -match 'ReportIdForScrolling=') {
@@ -207,9 +210,11 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     $items = @(
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(1) }
                         @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 200; Payload = 'Same'; MergedItemsReportIds = @(2) }
-                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'CyberAlert'; ReportId = 300; IsCyberData = $true; Description = '4-hour summary'; HiddenDetails = @{ Scope = '4-hour' } }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10, 20) }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 201; Payload = 'Reassign'; MergedItemsReportIds = @(10) }
+                        @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = '4-hour summary'; HiddenDetails = @{ Scope = '4-hour' } }
                     )
-                    $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=3&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                    $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=5&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
                     return @{ StatusCode = 200; Gzip = $true; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
                 }
 
@@ -225,8 +230,8 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
                     $to = [datetime]::Parse('2026-12-20T13:00:00.000Z').ToUniversalTime()
 
-                    $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 3 -ChunkHours 4 -ThrottleLimit 1 -Path $outPath
-                    $summary.TotalEvents | Should -Be 4
+                    $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 5 -ChunkHours 4 -ThrottleLimit 1 -Path $outPath
+                    $summary.TotalEvents | Should -Be 6
                     $summary.RecoveredBoundaryEvents | Should -Be 1
                     $rows = @(Get-Content -LiteralPath $outPath | ForEach-Object { $_ | ConvertFrom-Json })
                     @($rows | Where-Object { $_.ReportId -eq 400 }).Count | Should -Be 1
@@ -348,6 +353,87 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                         return @{ StatusCode = 200; Body = (@{ Items = @(
                             @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 300; IsCyberData = $false; Description = 'Original' }
                         ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'non-OneCyber ActionType with IsCyberData=true and differing payload fails closed'
+                    Pattern = '*could not reconcile*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 300; IsCyberData = $true; Description = 'Changed' }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(
+                            @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 300; IsCyberData = $true; Description = 'Original' }
+                        ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'OneCyber with string IsCyberData="true" fails closed'
+                    Pattern = '*could not reconcile*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = 'true'; Description = 'Changed' }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(
+                            @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = 'true'; Description = 'Original' }
+                        ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'OneCyber with differing Machine.MachineId fails closed'
+                    Pattern = '*could not reconcile*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = (@{ Items = @(
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm2' }; Description = 'Changed' }
+                            ); Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(
+                            @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'OneCyber'; ReportId = 300; IsCyberData = $true; Machine = @{ MachineId = 'm1' }; Description = 'Original' }
+                        ); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'non-array PartialResponseReasons is rejected'
+                    Pattern = '*invalid PartialResponseReasons*'
+                    Handler = {
+                        return @{ StatusCode = 200; Body = '{"Items":[],"PartialResponseReasons":"Timeout"}' }
+                    }
+                }
+                @{
+                    Name    = 'non-string Prev continuation object is rejected'
+                    Pattern = '*non-string Prev*'
+                    Handler = {
+                        return @{ StatusCode = 200; Body = '{"Items":[],"Prev":{"next":"cursor"}}' }
+                    }
+                }
+                @{
+                    Name    = 'exact-tick probe with array Prev is rejected'
+                    Pattern = '*non-string Prev*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'fromDate=2026-12-20T12%3A30%3A00\.1234567Z') {
+                            return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-12-20T12:30:00.1234567Z","ActionType":"X","ReportId":1}],"Prev":["cursor"]}' }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ StatusCode = 200; Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = 1 }); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'HTTP 206 Partial Content response is rejected'
+                    Pattern = '*unexpected HTTP status 206*'
+                    Handler = {
+                        return @{ StatusCode = 206; Headers = @{ 'Content-Range' = 'bytes 0-10/20' }; Body = '{"Items":[],"Prev":null}' }
                     }
                 }
                 @{

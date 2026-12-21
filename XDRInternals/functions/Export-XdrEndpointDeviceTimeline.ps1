@@ -766,6 +766,7 @@
 
         $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
         $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
+        $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
         foreach ($pendingChunk in $pendingChunks) {
             $chunkQueue.Enqueue($pendingChunk)
         }
@@ -801,7 +802,7 @@
                 $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
             }
 
-            while ($activeJobs.Count -gt 0) {
+            while ($activeJobs.Count -gt 0 -or (-not $stopScheduling -and ($chunkQueue.Count -gt 0 -or $deferredPartialQueue.Count -gt 0))) {
                 $completedJobs = @($activeJobs | Where-Object { $_.Handle.IsCompleted })
                 foreach ($job in $completedJobs) {
                     try {
@@ -864,17 +865,20 @@
                         $manifestChunk.MissingTimestampCount = 0L
                         $manifestChunk.BoundaryTimestampCount = 0L
                         $manifestChunk.Error = $result.Error
-                        $chunkQueue.Enqueue([PSCustomObject]@{
+                        $retryItem = [PSCustomObject]@{
                             Index         = $plannedForChunk.Index
                             FromDate      = $plannedForChunk.FromDate
                             ToDate        = $plannedForChunk.ToDate
                             DurationTicks = $plannedForChunk.DurationTicks
                             FileName      = $plannedForChunk.FileName
                             Attempt       = $nextAttempt
-                        })
-                        Write-Information "Restarting endpoint timeline window $($plannedForChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
+                        }
                         if ([string]$result.FailureClass -eq 'PartialResponse') {
-                            Start-Sleep -Seconds (2 * $nextAttempt)
+                            $deferredPartialQueue.Enqueue($retryItem)
+                            Write-Information "Deferring endpoint timeline window $($plannedForChunk.Index) for serial retry (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after PartialResponse." -InformationAction Continue
+                        } else {
+                            $chunkQueue.Enqueue($retryItem)
+                            Write-Information "Restarting endpoint timeline window $($plannedForChunk.Index) (attempt $($nextAttempt + 1)/$($maxChunkRestarts + 1)) after $($result.FailureClass)." -InformationAction Continue
                         }
                     } else {
                         $manifestChunk.Status = 'Failed'
@@ -899,13 +903,22 @@
                     if ($abortWorkers) {
                         break
                     }
-                    if (-not $stopScheduling -and $chunkQueue.Count -gt 0) {
+                    if (-not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $ThrottleLimit) {
                         $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
                     }
                 }
 
                 if ($abortWorkers) {
                     break
+                }
+
+                if (-not $stopScheduling -and $chunkQueue.Count -eq 0 -and $activeJobs.Count -eq 0 -and $deferredPartialQueue.Count -gt 0) {
+                    $deferredChunk = $deferredPartialQueue.Dequeue()
+                    $cooldownSeconds = [math]::Min(15, 4 * [int]$deferredChunk.Attempt)
+                    if ($cooldownSeconds -gt 0) {
+                        Start-Sleep -Seconds $cooldownSeconds
+                    }
+                    $activeJobs.Add((& $startChunkJob $deferredChunk))
                 }
 
                 $nowUtc = [datetime]::UtcNow

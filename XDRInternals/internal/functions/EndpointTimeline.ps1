@@ -61,7 +61,9 @@ function Write-XdrCanonicalJsonElement {
         [Parameter(Mandatory)]
         [System.Text.Json.Utf8JsonWriter]$Writer,
 
-        [switch]$ExcludeRootPageMergeFields
+        [switch]$ExcludeRootPageMergeFields,
+
+        [switch]$ExcludeRootOneCyberDynamicFields
     )
 
     switch ($Element.ValueKind) {
@@ -70,6 +72,13 @@ function Write-XdrCanonicalJsonElement {
             $props = [System.Collections.Generic.List[System.Text.Json.JsonProperty]]::new()
             foreach ($p in $Element.EnumerateObject()) {
                 if ($ExcludeRootPageMergeFields -and ($p.Name -ceq 'MergedItemsReportIds' -or $p.Name -ceq 'MergedItemsReportIdsToTimes')) {
+                    continue
+                }
+                if ($ExcludeRootOneCyberDynamicFields -and ($p.Name -cin @(
+                    'CyberActionType', 'Description', 'Entities', 'HiddenDetails',
+                    'InitiatingProcessParent', 'MitreInfo', 'RelatedObservationName',
+                    'Tags', 'TypedDetails'
+                ))) {
                     continue
                 }
                 $props.Add($p)
@@ -108,7 +117,9 @@ function Get-XdrEndpointTimelineCanonicalJson {
         [Parameter(Mandatory)]
         [System.Text.Json.JsonElement]$Element,
 
-        [switch]$ExcludePageMergeFields
+        [switch]$ExcludePageMergeFields,
+
+        [switch]$ExcludeOneCyberDynamicFields
     )
 
     $ms = [System.IO.MemoryStream]::new()
@@ -118,7 +129,11 @@ function Get-XdrEndpointTimelineCanonicalJson {
         $opts.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
         $w = [System.Text.Json.Utf8JsonWriter]::new($ms, $opts)
         try {
-            Write-XdrCanonicalJsonElement -Element $Element -Writer $w -ExcludeRootPageMergeFields:$ExcludePageMergeFields
+            Write-XdrCanonicalJsonElement `
+                -Element $Element `
+                -Writer $w `
+                -ExcludeRootPageMergeFields:$ExcludePageMergeFields `
+                -ExcludeRootOneCyberDynamicFields:$ExcludeOneCyberDynamicFields
             $w.Flush()
         } finally {
             $w.Dispose()
@@ -222,15 +237,21 @@ function Test-XdrEndpointTimelineCompatibleReconciliation {
         return $true
     }
 
-    # Live Defender OneCyber (IsCyberData=true) events dynamically regenerate summary fields
-    # (Entities, HiddenDetails, Description, etc.) based on query window width for the same ReportId.
-    $firstCyber = Get-XdrJsonStringProperty -Element $FirstElement -Name 'IsCyberData'
-    $secondCyber = Get-XdrJsonStringProperty -Element $SecondElement -Name 'IsCyberData'
-    if ($firstCyber -eq 'true' -and $secondCyber -eq 'true') {
+    # Live Defender OneCyber (ActionType=OneCyber with JSON boolean IsCyberData=true) events dynamically
+    # regenerate documented summary fields based on query window width; require exact match on all other fields.
+    $firstCyberProp = [System.Text.Json.JsonElement]::new()
+    $secondCyberProp = [System.Text.Json.JsonElement]::new()
+    $firstIsCyberBool = $FirstElement.TryGetProperty('IsCyberData', [ref]$firstCyberProp) -and $firstCyberProp.ValueKind -eq [System.Text.Json.JsonValueKind]::True
+    $secondIsCyberBool = $SecondElement.TryGetProperty('IsCyberData', [ref]$secondCyberProp) -and $secondCyberProp.ValueKind -eq [System.Text.Json.JsonValueKind]::True
+    if ($firstIsCyberBool -and $secondIsCyberBool) {
         $firstAction = Get-XdrJsonStringProperty -Element $FirstElement -Name 'ActionType'
         $secondAction = Get-XdrJsonStringProperty -Element $SecondElement -Name 'ActionType'
-        if (-not [string]::IsNullOrWhiteSpace($firstAction) -and $firstAction.Equals($secondAction, [System.StringComparison]::Ordinal)) {
-            return $true
+        if ($firstAction -ceq 'OneCyber' -and $secondAction -ceq 'OneCyber') {
+            $firstCyberStable = Get-XdrEndpointTimelineCanonicalJson -Element $FirstElement -ExcludePageMergeFields -ExcludeOneCyberDynamicFields
+            $secondCyberStable = Get-XdrEndpointTimelineCanonicalJson -Element $SecondElement -ExcludePageMergeFields -ExcludeOneCyberDynamicFields
+            if ($firstCyberStable.Equals($secondCyberStable, [System.StringComparison]::Ordinal)) {
+                return $true
+            }
         }
     }
 
@@ -240,7 +261,7 @@ function Test-XdrEndpointTimelineCompatibleReconciliation {
 function Find-XdrEndpointTimelineBipartiteMatch {
     <#
     .SYNOPSIS
-        Computes an order-independent maximum bipartite matching between unmatched seen and probe events.
+        Computes an order-independent maximum bipartite matching in O(N) memory, preferring exact canonical matches.
     #>
     [OutputType([PSCustomObject])]
     [CmdletBinding()]
@@ -254,33 +275,41 @@ function Find-XdrEndpointTimelineBipartiteMatch {
 
     $nSeen = $SeenEntries.Count
     $nProbe = $ProbeEntries.Count
-    $adj = [object[]]::new($nSeen)
-
-    for ($u = 0; $u -lt $nSeen; $u++) {
-        $neighbors = [System.Collections.Generic.List[int]]::new()
-        for ($v = 0; $v -lt $nProbe; $v++) {
-            if (Test-XdrEndpointTimelineCompatibleReconciliation `
-                -FirstElement $SeenEntries[$u].Element `
-                -FirstStableJson $SeenEntries[$u].StableJson `
-                -SecondElement $ProbeEntries[$v].Element `
-                -SecondStableJson $ProbeEntries[$v].StableJson) {
-                $neighbors.Add($v)
-            }
-        }
-        $adj[$u] = $neighbors
-    }
-
     $matchProbeToSeen = [int[]]::new($nProbe)
     for ($v = 0; $v -lt $nProbe; $v++) { $matchProbeToSeen[$v] = -1 }
 
     $tryAugment = {
         param([int]$u, [bool[]]$visited)
-        foreach ($v in $adj[$u]) {
+        $seenEntry = $SeenEntries[$u]
+
+        # Pass A: prefer exact canonical matches first.
+        if (-not [string]::IsNullOrEmpty($seenEntry.ExactJson)) {
+            for ($v = 0; $v -lt $nProbe; $v++) {
+                if ($visited[$v]) { continue }
+                if (-not [string]::IsNullOrEmpty($ProbeEntries[$v].ExactJson) -and
+                    $seenEntry.ExactJson.Equals($ProbeEntries[$v].ExactJson, [System.StringComparison]::Ordinal)) {
+                    $visited[$v] = $true
+                    if ($matchProbeToSeen[$v] -lt 0 -or (& $tryAugment $matchProbeToSeen[$v] $visited)) {
+                        $matchProbeToSeen[$v] = $u
+                        return $true
+                    }
+                }
+            }
+        }
+
+        # Pass B: compatible merge / OneCyber matches (allowing reassignment of earlier exact matches if needed).
+        for ($v = 0; $v -lt $nProbe; $v++) {
             if ($visited[$v]) { continue }
-            $visited[$v] = $true
-            if ($matchProbeToSeen[$v] -lt 0 -or (& $tryAugment $matchProbeToSeen[$v] $visited)) {
-                $matchProbeToSeen[$v] = $u
-                return $true
+            if (Test-XdrEndpointTimelineCompatibleReconciliation `
+                -FirstElement $seenEntry.Element `
+                -FirstStableJson $seenEntry.StableJson `
+                -SecondElement $ProbeEntries[$v].Element `
+                -SecondStableJson $ProbeEntries[$v].StableJson) {
+                $visited[$v] = $true
+                if ($matchProbeToSeen[$v] -lt 0 -or (& $tryAugment $matchProbeToSeen[$v] $visited)) {
+                    $matchProbeToSeen[$v] = $u
+                    return $true
+                }
             }
         }
         return $false
@@ -694,6 +723,9 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 if ($null -eq $rawResponse) {
                     throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an empty endpoint timeline response.")
                 }
+                if ($null -ne $rawResponse.PSObject.Properties['StatusCode'] -and [int]$rawResponse.StatusCode -ne 200) {
+                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received unexpected HTTP status $([int]$rawResponse.StatusCode) from the endpoint timeline API.")
+                }
 
                 if ($null -ne $rawResponse.RawContentStream -and $rawResponse.RawContentStream.Length -gt 0) {
                     $rawResponse.RawContentStream.Position = 0
@@ -712,15 +744,30 @@ function Invoke-XdrEndpointTimelinePageFetch {
                     throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid endpoint timeline page.")
                 }
 
+                $prevCheckProp = [System.Text.Json.JsonElement]::new()
+                if ($root.TryGetProperty('Prev', [ref]$prevCheckProp) -and
+                    $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null -and
+                    $prevCheckProp.ValueKind -ne [System.Text.Json.JsonValueKind]::String) {
+                    $jsonDoc.Dispose()
+                    $jsonDoc = $null
+                    throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received a non-string Prev continuation value.")
+                }
+
                 $hasPartialReasons = $false
                 $partialProp = [System.Text.Json.JsonElement]::new()
-                if ($root.TryGetProperty('PartialResponseReasons', [ref]$partialProp) -and $partialProp.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
-                    foreach ($reasonEl in $partialProp.EnumerateArray()) {
-                        $reasonText = if ($reasonEl.ValueKind -eq [System.Text.Json.JsonValueKind]::String) { $reasonEl.GetString() } else { $reasonEl.GetRawText() }
-                        if (-not [string]::IsNullOrWhiteSpace($reasonText) -and $reasonText -ne 'null') {
-                            $hasPartialReasons = $true
-                            break
+                if ($root.TryGetProperty('PartialResponseReasons', [ref]$partialProp)) {
+                    if ($partialProp.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+                        foreach ($reasonEl in $partialProp.EnumerateArray()) {
+                            $reasonText = if ($reasonEl.ValueKind -eq [System.Text.Json.JsonValueKind]::String) { $reasonEl.GetString() } else { $reasonEl.GetRawText() }
+                            if (-not [string]::IsNullOrWhiteSpace($reasonText) -and $reasonText -ne 'null') {
+                                $hasPartialReasons = $true
+                                break
+                            }
                         }
+                    } elseif ($partialProp.ValueKind -ne [System.Text.Json.JsonValueKind]::Null) {
+                        $jsonDoc.Dispose()
+                        $jsonDoc = $null
+                        throw [System.InvalidOperationException]::new("Protocol|$retryCount|Chunk $ChunkIndex received an invalid PartialResponseReasons value.")
                     }
                 }
 
@@ -873,6 +920,7 @@ function Invoke-XdrEndpointTimelineChunk {
     $fileHasher = $null
     $hashingStream = $null
     $jsonWriter = $null
+    $webSession = $null
 
     $eventCount = 0L
     $pageCount = 0
@@ -1144,36 +1192,117 @@ function Invoke-XdrEndpointTimelineChunk {
                         }
                     }
 
-                    # Pass 2: order-independent maximum bipartite matching for compatible merge / OneCyber representations
+                    # Pass 2: order-independent maximum bipartite matching (residual first, with per-ReportId full-graph fallback)
                     $missingToEmit = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
                     if ($unmatchedSeen.Count -gt 0) {
-                        if ($unmatchedProbe.Count -lt $unmatchedSeen.Count) {
-                            throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex exact-tick boundary probe at $($trackedTailTimestampUtc.ToString('o')) could not reconcile $($unmatchedSeen.Count) previously emitted event(s).")
+                        $residualResolved = $false
+                        if ($unmatchedProbe.Count -ge $unmatchedSeen.Count) {
+                            $seenEntries = [System.Collections.Generic.List[object]]::new($unmatchedSeen.Count)
+                            foreach ($el in $unmatchedSeen) {
+                                $seenEntries.Add([PSCustomObject]@{
+                                    Element    = $el
+                                    ExactJson  = ''
+                                    StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
+                                })
+                            }
+                            $probeEntries = [System.Collections.Generic.List[object]]::new($unmatchedProbe.Count)
+                            foreach ($el in $unmatchedProbe) {
+                                $probeEntries.Add([PSCustomObject]@{
+                                    Element    = $el
+                                    ExactJson  = ''
+                                    StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
+                                })
+                            }
+
+                            $bipartite = Find-XdrEndpointTimelineBipartiteMatch -SeenEntries $seenEntries -ProbeEntries $probeEntries
+                            if ($bipartite.UnmatchedSeen -eq 0) {
+                                $residualResolved = $true
+                                for ($v = 0; $v -lt $unmatchedProbe.Count; $v++) {
+                                    if (-not $bipartite.MatchedProbeSet.Contains($v)) {
+                                        $missingToEmit.Add($unmatchedProbe[$v])
+                                    }
+                                }
+                            }
                         }
 
-                        $seenEntries = [System.Collections.Generic.List[object]]::new($unmatchedSeen.Count)
-                        foreach ($el in $unmatchedSeen) {
-                            $seenEntries.Add([PSCustomObject]@{
-                                Element    = $el
-                                StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
-                            })
-                        }
-                        $probeEntries = [System.Collections.Generic.List[object]]::new($unmatchedProbe.Count)
-                        foreach ($el in $unmatchedProbe) {
-                            $probeEntries.Add([PSCustomObject]@{
-                                Element    = $el
-                                StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
-                            })
-                        }
+                        if (-not $residualResolved) {
+                            # Full-graph per-ReportId fallback permits reassigning exact-matched pairs when required.
+                            if ($probeExactElements.Count -lt $trackedTailElements.Count) {
+                                throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex exact-tick boundary probe at $($trackedTailTimestampUtc.ToString('o')) could not reconcile $($unmatchedSeen.Count) previously emitted event(s).")
+                            }
 
-                        $bipartite = Find-XdrEndpointTimelineBipartiteMatch -SeenEntries $seenEntries -ProbeEntries $probeEntries
-                        if ($bipartite.UnmatchedSeen -gt 0) {
-                            throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex exact-tick boundary probe at $($trackedTailTimestampUtc.ToString('o')) could not reconcile $($bipartite.UnmatchedSeen) previously emitted event(s).")
-                        }
+                            $seenNoId = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+                            $seenById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
+                            foreach ($el in $trackedTailElements) {
+                                $rid = Get-XdrJsonStringProperty -Element $el -Name 'ReportId'
+                                $exactKey = Get-XdrEndpointTimelineCanonicalJson -Element $el
+                                if ([string]::IsNullOrWhiteSpace($rid)) {
+                                    if (-not $seenNoId.ContainsKey($exactKey)) { $seenNoId[$exactKey] = 0 }
+                                    $seenNoId[$exactKey] = $seenNoId[$exactKey] + 1
+                                } else {
+                                    if (-not $seenById.ContainsKey($rid)) {
+                                        $seenById[$rid] = [System.Collections.Generic.List[object]]::new()
+                                    }
+                                    $seenById[$rid].Add([PSCustomObject]@{
+                                        Element    = $el
+                                        ExactJson  = $exactKey
+                                        StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
+                                    })
+                                }
+                            }
 
-                        for ($v = 0; $v -lt $unmatchedProbe.Count; $v++) {
-                            if (-not $bipartite.MatchedProbeSet.Contains($v)) {
-                                $missingToEmit.Add($unmatchedProbe[$v])
+                            $probeById = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
+                            foreach ($el in $probeExactElements) {
+                                $rid = Get-XdrJsonStringProperty -Element $el -Name 'ReportId'
+                                $exactKey = Get-XdrEndpointTimelineCanonicalJson -Element $el
+                                if ([string]::IsNullOrWhiteSpace($rid)) {
+                                    if ($seenNoId.ContainsKey($exactKey) -and $seenNoId[$exactKey] -gt 0) {
+                                        $seenNoId[$exactKey] = $seenNoId[$exactKey] - 1
+                                    } else {
+                                        $missingToEmit.Add($el)
+                                    }
+                                } else {
+                                    if (-not $probeById.ContainsKey($rid)) {
+                                        $probeById[$rid] = [System.Collections.Generic.List[object]]::new()
+                                    }
+                                    $probeById[$rid].Add([PSCustomObject]@{
+                                        Element    = $el
+                                        ExactJson  = $exactKey
+                                        StableJson = (Get-XdrEndpointTimelineCanonicalJson -Element $el -ExcludePageMergeFields)
+                                    })
+                                }
+                            }
+
+                            $unmatchedTotal = 0
+                            foreach ($remCount in $seenNoId.Values) { $unmatchedTotal += $remCount }
+                            foreach ($kv in $seenById.GetEnumerator()) {
+                                $rid = $kv.Key
+                                $sList = $kv.Value
+                                if (-not $probeById.ContainsKey($rid)) {
+                                    $unmatchedTotal += $sList.Count
+                                    continue
+                                }
+                                $pList = $probeById[$rid]
+                                $groupMatch = Find-XdrEndpointTimelineBipartiteMatch -SeenEntries $sList -ProbeEntries $pList
+                                if ($groupMatch.UnmatchedSeen -gt 0) {
+                                    $unmatchedTotal += $groupMatch.UnmatchedSeen
+                                } else {
+                                    for ($v = 0; $v -lt $pList.Count; $v++) {
+                                        if (-not $groupMatch.MatchedProbeSet.Contains($v)) {
+                                            $missingToEmit.Add($pList[$v].Element)
+                                        }
+                                    }
+                                }
+                            }
+                            if ($unmatchedTotal -gt 0) {
+                                throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex exact-tick boundary probe at $($trackedTailTimestampUtc.ToString('o')) could not reconcile $unmatchedTotal previously emitted event(s).")
+                            }
+                            foreach ($kv in $probeById.GetEnumerator()) {
+                                if (-not $seenById.ContainsKey($kv.Key)) {
+                                    foreach ($entry in $kv.Value) {
+                                        $missingToEmit.Add($entry.Element)
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -1287,6 +1416,7 @@ function Invoke-XdrEndpointTimelineChunk {
         if ($hashingStream) { $hashingStream.Dispose() }
         if ($fileHasher) { $fileHasher.Dispose() }
         if ($fileStream) { $fileStream.Dispose() }
+        if ($webSession -is [System.IDisposable]) { $webSession.Dispose() }
         if (Test-Path -LiteralPath $partialPath) {
             Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
         }

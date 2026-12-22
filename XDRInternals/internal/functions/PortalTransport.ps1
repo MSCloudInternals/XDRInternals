@@ -278,7 +278,17 @@ function Invoke-XdrRedirectCapturingWebRequest {
                 [byte[]]$bytes = if ($Body -is [byte[]]) { $Body } else { [Text.Encoding]::UTF8.GetBytes([string]$Body) }
                 $legacyRequest.ContentLength = $bytes.Length
                 if ($bytes.Length -gt 0) {
-                    $requestStream = $legacyRequest.GetRequestStream()
+                    if ($LegacyPortalRequest) {
+                        # .NET Framework requires matching request-stream and response modes.
+                        $pendingStream = $legacyRequest.GetRequestStreamAsync()
+                        if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($pendingStream), $legacyRequest.Timeout) -lt 0) {
+                            $legacyRequest.Abort()
+                            throw [TimeoutException]::new('Timed out opening the Defender request stream.')
+                        }
+                        $requestStream = $pendingStream.GetAwaiter().GetResult()
+                    } else {
+                        $requestStream = $legacyRequest.GetRequestStream()
+                    }
                     try { $requestStream.Write($bytes, 0, $bytes.Length) }
                     finally { $requestStream.Dispose() }
                 }

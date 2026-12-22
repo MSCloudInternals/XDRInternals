@@ -466,7 +466,9 @@ Describe 'Windows PowerShell portal transport' {
                 $interrupted.Exception.Message | Should -BeLike '*interrupted*Verify the current state in the original tenant before retrying.'
                 $interrupted.Exception.InnerException | Should -Not -BeNullOrEmpty
             }
-            @($server.Requests.ToArray()).Count | Should -Be 5
+            $requests = $server.Requests.ToArray()
+            $requests.Count | Should -Be 5
+            @($requests | Where-Object { $_.Method -eq 'POST' -and $_.Body -eq '{}' }).Count | Should -Be 3
         } finally {
             Close-XdrTimelineLoopbackServer -Server $server
         }

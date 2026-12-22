@@ -400,3 +400,44 @@ Describe 'Defender portal write error identity' {
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 }
+
+
+Describe 'Windows PowerShell portal transport' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.TimelineTestHelpers.ps1')
+    }
+
+    It 'captures HTTP errors and rejects redirects without recording response bodies' {
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            param($request, $state)
+            [void]$state
+            switch ($request.Path) {
+                '/read' { @{ StatusCode = 409; Body = '{"error":"read conflict"}'; Headers = @{ 'X-Fixture' = 'conflict' } } }
+                '/write' { @{ StatusCode = 302; Body = 'LegacyRedirectBodyFixture'; Headers = @{ Location = '/unexpected' } } }
+                default { @{ StatusCode = 200; Body = '{"value":42}' } }
+            }
+        }
+        try {
+            InModuleScope XDRInternals -Parameters @{ Origin = $server.BaseUrl } {
+                New-Variable -Name PSVersionTable -Scope Local -Value @{ PSVersion = [version]'5.1'; PSEdition = 'Desktop' }
+                $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $response = Invoke-XdrPortalRequest -Uri "$Origin/read" -Method Get -WebSession $session -RawResponse -SkipHttpErrorCheck
+                $response.StatusCode | Should -Be 409
+                $response.Headers['X-Fixture'] | Should -Be 'conflict'
+                $response.Content | Should -Be '{"error":"read conflict"}'
+                $raw = Invoke-XdrPortalRequest -Uri "$Origin/ok" -Method Get -WebSession $session -RawResponse
+                $raw.Content | Should -Be '{"value":42}'
+                $success = Invoke-XdrPortalWriteRequest -Uri "$Origin/ok" -Method Post -Body '{}' -WebSession $session
+                $success.value | Should -Be 42
+                $failure = {
+                    Invoke-XdrPortalWriteRequest -Uri "$Origin/write" -Method Post -Body '{}' -WebSession $session -ErrorVariable callerErrors
+                } | Should -Throw -PassThru
+                $failure.Exception.Message | Should -BeLike '*HTTP 302*write outcome is unconfirmed*'
+                (@($global:Error) + @($callerErrors) | Out-String) | Should -Not -Match 'LegacyRedirectBodyFixture'
+            }
+            @($server.Requests.ToArray()).Count | Should -Be 4
+        } finally {
+            Close-XdrTimelineLoopbackServer -Server $server
+        }
+    }
+}

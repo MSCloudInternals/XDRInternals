@@ -50,7 +50,7 @@
             }
 
             $dispatch = @{
-                'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
+                'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request')
                 'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
                 # Reports consumes the native status and response headers in the dispatch scope.
                 'Invoke-XdrKustainerRestRequest' = @('Invoke-RestMethod @request')

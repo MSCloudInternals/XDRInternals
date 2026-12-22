@@ -79,14 +79,53 @@
         throw 'SkipHttpErrorCheck requires RawResponse.'
     }
 
+    $modernWebCmdlets = $PSVersionTable.PSVersion.Major -ge 6
+    if (-not $modernWebCmdlets -and ($SkipHttpErrorCheck -or $CheckWriteStatus)) {
+        # Native Windows PowerShell web cmdlets can record a redirect response body
+        # before the caller can handle it. Capture the response directly instead.
+        $legacyContentType = if ($PSBoundParameters.ContainsKey('Body') -or $PSBoundParameters.ContainsKey('ContentType')) {
+            $ContentType
+        }
+        $response = Invoke-XdrRedirectCapturingWebRequest -Uri $Uri -Method $Method -Session $WebSession -Body $Body `
+            -Headers $Headers -ContentType $legacyContentType -AllowHttpErrorResponse -LegacyPortalRequest `
+            -DiscardRedirectContent:$CheckWriteStatus -TimeoutSeconds $TimeoutSeconds
+        if ($RawResponse) { return $response }
+
+        $status = $response.StatusCode
+        if ($status -ge 300) {
+            $exception = [InvalidOperationException]::new("Response status code does not indicate success: $status.")
+            $exception.Data['XdrHttpStatusCode'] = $status
+            $exception.Data['XdrHttpHeaders'] = $response.Headers
+            $record = [System.Management.Automation.ErrorRecord]::new(
+                $exception, 'WebCmdletWebResponseException', 'InvalidOperation', $Uri
+            )
+            if ($status -ge 400 -and $response.Content) {
+                $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($response.Content)
+            }
+            $PSCmdlet.ThrowTerminatingError($record)
+        }
+        $content = $response.Content
+        if ($content -match '^\s*[\[{]') {
+            $content = ConvertFrom-Json -InputObject $content -ErrorAction Stop
+        } elseif ($content -match '^\s*<') {
+            try { $content = [xml]$content } catch { $Error.Remove($_) }
+        }
+        $PSCmdlet.WriteObject($content, $false)
+        return
+    }
+
     $request = @{
         Uri = $Uri
         Method = $Method
         MaximumRedirection = 0
-        MaximumRetryCount = 0
         ErrorAction = 'Stop'
         Verbose = $false
         Debug = $false
+    }
+    if ($modernWebCmdlets) {
+        $request.MaximumRetryCount = 0
+    } else {
+        $request.UseBasicParsing = $true
     }
     if ($null -ne $WebSession) { $request.WebSession = $WebSession }
     if ($null -ne $Headers) { $request.Headers = $Headers }
@@ -110,12 +149,12 @@
     }
 
     $previousRedirectLimit = $WebSession.MaximumRedirection
-    $previousRetryLimit = $WebSession.MaximumRetryCount
+    if ($modernWebCmdlets) { $previousRetryLimit = $WebSession.MaximumRetryCount }
     $originalHeaders = $WebSession.Headers
     try {
         if ($null -ne $WebSession) {
             # Zero in the splat alone does not override session retry settings.
-            $WebSession.MaximumRetryCount = 0
+            if ($modernWebCmdlets) { $WebSession.MaximumRetryCount = 0 }
             # Both web cmdlets merge per-request headers into the supplied session.
             $WebSession.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
                 $originalHeaders, $originalHeaders.get_Comparer()
@@ -127,7 +166,8 @@
                 # blocked, even when the original HTTP response is returned.
                 $request.ErrorAction = 'Ignore'
             }
-            Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck
+            if ($modernWebCmdlets) { $request.SkipHttpErrorCheck = [bool]$SkipHttpErrorCheck }
+            Invoke-WebRequest @request
         } elseif (-not $CheckWriteStatus) {
             Invoke-RestMethod @request
         } else {
@@ -170,7 +210,7 @@
     } finally {
         if ($null -ne $WebSession) {
             $WebSession.MaximumRedirection = $previousRedirectLimit
-            $WebSession.MaximumRetryCount = $previousRetryLimit
+            if ($modernWebCmdlets) { $WebSession.MaximumRetryCount = $previousRetryLimit }
             $WebSession.Headers = $originalHeaders
         }
     }
@@ -185,15 +225,23 @@ function Invoke-XdrRedirectCapturingWebRequest {
         $Headers,
         [string]$ContentType,
         [int]$MaximumRedirection = 0,
-        [switch]$AllowHttpErrorResponse
+        [switch]$AllowHttpErrorResponse,
+        [switch]$LegacyPortalRequest,
+        [switch]$DiscardRedirectContent,
+        [int]$TimeoutSeconds
     )
 
     $supportsSkipHttpError = (Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')
-    if (-not $supportsSkipHttpError) {
+    if ($LegacyPortalRequest -or -not $supportsSkipHttpError) {
         $legacyResponse = $null
         try {
             $legacyRequest = [Net.HttpWebRequest]::Create($Uri)
-            $legacyRequest.Method = $Method
+            $legacyRequest.Method = $Method.ToUpperInvariant()
+            if ($TimeoutSeconds -gt 0) {
+                $timeoutMilliseconds = [int][math]::Min([long]$TimeoutSeconds * 1000, [int]::MaxValue)
+                $legacyRequest.Timeout = $timeoutMilliseconds
+                $legacyRequest.ReadWriteTimeout = $timeoutMilliseconds
+            }
             $legacyRequest.AllowAutoRedirect = $MaximumRedirection -gt 0
             if ($MaximumRedirection -gt 0) {
                 $legacyRequest.MaximumAutomaticRedirections = $MaximumRedirection
@@ -239,8 +287,11 @@ function Invoke-XdrRedirectCapturingWebRequest {
             try {
                 $legacyResponse = $legacyRequest.GetResponse()
             } catch [Net.WebException] {
-                $legacyResponse = $_.Exception.GetBaseException().Response
+                $webException = $_.Exception
+                while ($webException -isnot [Net.WebException]) { $webException = $webException.InnerException }
+                $legacyResponse = $webException.Response
                 $Error.Remove($_)
+                if (-not $legacyResponse -and $LegacyPortalRequest) { throw $webException }
             }
             if ($legacyResponse) {
                 $status = [int]$legacyResponse.StatusCode
@@ -260,6 +311,7 @@ function Invoke-XdrRedirectCapturingWebRequest {
                         Content      = ''
                         BaseResponse = [pscustomobject]@{ ResponseUri = $legacyResponse.ResponseUri }
                     }
+                    if ($DiscardRedirectContent -and $status -ge 300 -and $status -lt 400) { return $response }
                     $stream = $legacyResponse.GetResponseStream()
                     if ($stream) {
                         $buffer = [IO.MemoryStream]::new()
@@ -284,10 +336,12 @@ function Invoke-XdrRedirectCapturingWebRequest {
                 }
             }
         } catch {
+            if ($LegacyPortalRequest) { throw }
             $Error.Remove($_)
         } finally {
             if ($legacyResponse) { $legacyResponse.Close() }
         }
+        if ($LegacyPortalRequest) { throw 'The Defender web request failed.' }
         throw 'Authentication web request failed.'
     }
 
@@ -674,17 +728,19 @@ function Invoke-XdrPortalWriteRequest {
     } catch {
         $exception = $_.Exception
         $status = [int]$(if ($null -ne $exception.StatusCode) { $exception.StatusCode } else { $exception.Response.StatusCode })
+        if ($exception.Data.Contains('XdrHttpStatusCode')) { $status = [int]$exception.Data['XdrHttpStatusCode'] }
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
             throw
         } elseif ($exception -is [TimeoutException] -or
+            ($exception -is [Net.WebException] -and $exception.Status -eq [Net.WebExceptionStatus]::Timeout) -or
             ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
             $reason = 'The Defender request timed out.'
         } elseif ($exception -is [System.IO.IOException] -or
             $exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
             ([string]$exception.HttpRequestError -in '', 'Unknown' -and
-                $exception -is [System.Net.Http.HttpRequestException] -and $exception.InnerException -is [System.IO.IOException])) {
+                $exception.GetType().FullName -eq 'System.Net.Http.HttpRequestException' -and $exception.InnerException -is [System.IO.IOException])) {
             $reason = 'The Defender response was interrupted or could not be read.'
         } else {
             throw

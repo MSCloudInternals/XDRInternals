@@ -260,7 +260,7 @@ Describe 'Migrated write and specialized portal requests' {
                 $script:headers = $script:writeTransportOriginalState.Headers
                 $script:XdrBaseUrl = $script:writeTransportOriginalState.BaseUrl
                 $script:LiveResponseSession = $script:writeTransportOriginalState.LiveResponse
-                Remove-Variable writeTransportOriginalState -Scope Script
+                $script:writeTransportOriginalState = $null
             }
         }
 

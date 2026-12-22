@@ -407,21 +407,32 @@ Describe 'Windows PowerShell portal transport' {
         . (Join-Path $PSScriptRoot '../helpers/Xdr.TimelineTestHelpers.ps1')
     }
 
-    It 'captures HTTP errors and rejects redirects without recording response bodies' {
+    It 'isolates captured errors, redacts redirect details, and classifies interrupted writes' {
         $server = Open-XdrTimelineLoopbackServer -Handler {
             param($request, $state)
             [void]$state
             switch ($request.Path) {
                 '/read' { @{ StatusCode = 409; Body = '{"error":"read conflict"}'; Headers = @{ 'X-Fixture' = 'conflict' } } }
-                '/write' { @{ StatusCode = 302; Body = 'LegacyRedirectBodyFixture'; Headers = @{ Location = '/unexpected' } } }
+                '/write' { @{ StatusCode = 302; Body = 'LegacyRedirectBodyFixture'; Headers = @{
+                    Location = '/LegacyRedirectLocationFixture'
+                    'Set-Cookie' = 'fixture=LegacyRedirectCookieFixture'
+                } } }
+                '/truncated' { @{ AbortConnection = $true } }
                 default { @{ StatusCode = 200; Body = '{"value":42}' } }
             }
         }
         try {
             InModuleScope XDRInternals -Parameters @{ Origin = $server.BaseUrl } {
-                New-Variable -Name PSVersionTable -Scope Local -Value @{ PSVersion = [version]'5.1'; PSEdition = 'Desktop' }
+                [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidAssignmentToAutomaticVariable', 'PSVersionTable',
+                    Justification = 'A local version table selects the legacy branch under PowerShell 7.')]
+                param()
+
+                $local:PSVersionTable = @{ PSVersion = [version]'5.1'; PSEdition = 'Desktop' }
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-                $response = Invoke-XdrPortalRequest -Uri "$Origin/read" -Method Get -WebSession $session -RawResponse -SkipHttpErrorCheck
+                $beforeRead = @($global:Error)
+                $response = Invoke-XdrPortalRequest -Uri "$Origin/read" -Method Get -WebSession $session -RawResponse -SkipHttpErrorCheck -ErrorVariable readErrors
+                @($readErrors).Count | Should -Be 0
+                @($global:Error | Where-Object { $_ -notin $beforeRead }).Count | Should -Be 0
                 $response.StatusCode | Should -Be 409
                 $response.Headers['X-Fixture'] | Should -Be 'conflict'
                 $response.Content | Should -Be '{"error":"read conflict"}'
@@ -429,13 +440,33 @@ Describe 'Windows PowerShell portal transport' {
                 $raw.Content | Should -Be '{"value":42}'
                 $success = Invoke-XdrPortalWriteRequest -Uri "$Origin/ok" -Method Post -Body '{}' -WebSession $session
                 $success.value | Should -Be 42
-                $failure = {
+                $beforeWrite = @($global:Error)
+                $failure = $null
+                try {
                     Invoke-XdrPortalWriteRequest -Uri "$Origin/write" -Method Post -Body '{}' -WebSession $session -ErrorVariable callerErrors
-                } | Should -Throw -PassThru
+                } catch {
+                    $failure = $_
+                }
                 $failure.Exception.Message | Should -BeLike '*HTTP 302*write outcome is unconfirmed*'
-                (@($global:Error) + @($callerErrors) | Out-String) | Should -Not -Match 'LegacyRedirectBodyFixture'
+                @($callerErrors).Count | Should -BeGreaterThan 0
+                $records = @($global:Error | Where-Object { $_ -notin $beforeWrite }) + @($callerErrors) + @($failure)
+                $details = foreach ($record in $records) {
+                    $record.ErrorDetails.Message
+                    for ($exception = $record.Exception; $exception; $exception = $exception.InnerException) {
+                        $exception.Message
+                        ConvertTo-Json -InputObject $exception.Data -Depth 8 -Compress
+                    }
+                }
+                ($details -join "`n") | Should -Not -Match 'LegacyRedirect(?:Body|Cookie|Location)Fixture'
+
+                $interrupted = {
+                    Invoke-XdrPortalWriteRequest -Uri "$Origin/truncated" -Method Post -Body '{}' -WebSession $session
+                } | Should -Throw -PassThru
+                $interrupted.FullyQualifiedErrorId | Should -BeLike 'XdrPortalWriteOutcomeUnconfirmed,*'
+                $interrupted.Exception.Message | Should -BeLike '*interrupted*Verify the current state in the original tenant before retrying.'
+                $interrupted.Exception.InnerException | Should -Not -BeNullOrEmpty
             }
-            @($server.Requests.ToArray()).Count | Should -Be 4
+            @($server.Requests.ToArray()).Count | Should -Be 5
         } finally {
             Close-XdrTimelineLoopbackServer -Server $server
         }

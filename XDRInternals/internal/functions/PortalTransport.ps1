@@ -95,7 +95,7 @@
         if ($status -ge 300) {
             $exception = [InvalidOperationException]::new("Response status code does not indicate success: $status.")
             $exception.Data['XdrHttpStatusCode'] = $status
-            $exception.Data['XdrHttpHeaders'] = $response.Headers
+            if ($status -ge 400) { $exception.Data['XdrHttpHeaders'] = $response.Headers }
             $record = [System.Management.Automation.ErrorRecord]::new(
                 $exception, 'WebCmdletWebResponseException', 'InvalidOperation', $Uri
             )
@@ -284,18 +284,36 @@ function Invoke-XdrRedirectCapturingWebRequest {
                 }
             }
 
-            try {
-                $legacyResponse = $legacyRequest.GetResponse()
-            } catch [Net.WebException] {
-                $webException = $_.Exception
-                while ($webException -isnot [Net.WebException]) { $webException = $webException.InnerException }
-                $legacyResponse = $webException.Response
-                $Error.Remove($_)
-                if (-not $legacyResponse -and $LegacyPortalRequest) { throw $webException }
+            if ($LegacyPortalRequest) {
+                # Inspect a faulted task without throwing the HTTP error into PowerShell's error collections.
+                $pendingResponse = $legacyRequest.GetResponseAsync()
+                if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($pendingResponse), $legacyRequest.Timeout) -lt 0) {
+                    $legacyRequest.Abort()
+                    throw [TimeoutException]::new('Timed out waiting for the Defender response.')
+                }
+                if ($pendingResponse.IsFaulted) {
+                    $webException = $pendingResponse.Exception.InnerException
+                    if ($webException -isnot [Net.WebException] -or -not $webException.Response) { throw $webException }
+                    $legacyResponse = $webException.Response
+                } else {
+                    $legacyResponse = $pendingResponse.GetAwaiter().GetResult()
+                }
+            } else {
+                try {
+                    $legacyResponse = $legacyRequest.GetResponse()
+                } catch [Net.WebException] {
+                    $webException = $_.Exception
+                    while ($null -ne $webException -and $webException -isnot [Net.WebException]) { $webException = $webException.InnerException }
+                    $legacyResponse = $webException.Response
+                    $Error.Remove($_)
+                }
             }
             if ($legacyResponse) {
                 $status = [int]$legacyResponse.StatusCode
                 if (($status -ge 200 -and $status -lt 400) -or ($AllowHttpErrorResponse -and $status -ge 400 -and $status -lt 600)) {
+                    if ($DiscardRedirectContent -and $status -ge 300 -and $status -lt 400) {
+                        return [pscustomobject]@{ StatusCode = $status }
+                    }
                     $responseHeaders = @{}
                     foreach ($name in $legacyResponse.Headers.AllKeys) {
                         $responseHeaders[$name] = $legacyResponse.Headers.GetValues($name)
@@ -311,12 +329,14 @@ function Invoke-XdrRedirectCapturingWebRequest {
                         Content      = ''
                         BaseResponse = [pscustomobject]@{ ResponseUri = $legacyResponse.ResponseUri }
                     }
-                    if ($DiscardRedirectContent -and $status -ge 300 -and $status -lt 400) { return $response }
                     $stream = $legacyResponse.GetResponseStream()
                     if ($stream) {
                         $buffer = [IO.MemoryStream]::new()
                         try {
                             $stream.CopyTo($buffer)
+                            if ($LegacyPortalRequest -and $legacyResponse.ContentLength -gt $buffer.Length) {
+                                throw [IO.IOException]::new('The Defender response ended before its declared content length.')
+                            }
                             $buffer.Position = 0
                             $reader = [IO.StreamReader]::new($buffer, $encoding, $true, 1024, $true)
                             try { $response.Content = $reader.ReadToEnd() }
@@ -727,20 +747,25 @@ function Invoke-XdrPortalWriteRequest {
         Invoke-XdrPortalRequest @PSBoundParameters -CheckWriteStatus
     } catch {
         $exception = $_.Exception
-        $status = [int]$(if ($null -ne $exception.StatusCode) { $exception.StatusCode } else { $exception.Response.StatusCode })
-        if ($exception.Data.Contains('XdrHttpStatusCode')) { $status = [int]$exception.Data['XdrHttpStatusCode'] }
+        $transportException = $exception
+        while ($transportException -is [System.Management.Automation.MethodInvocationException] -and $transportException.InnerException) {
+            $transportException = $transportException.InnerException
+        }
+        $status = [int]$(if ($null -ne $transportException.StatusCode) { $transportException.StatusCode } else { $transportException.Response.StatusCode })
+        if ($transportException.Data.Contains('XdrHttpStatusCode')) { $status = [int]$transportException.Data['XdrHttpStatusCode'] }
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
             throw
-        } elseif ($exception -is [TimeoutException] -or
-            ($exception -is [Net.WebException] -and $exception.Status -eq [Net.WebExceptionStatus]::Timeout) -or
-            ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
+        } elseif ($transportException -is [TimeoutException] -or
+            ($transportException -is [Net.WebException] -and $transportException.Status -eq [Net.WebExceptionStatus]::Timeout) -or
+            ($transportException -is [OperationCanceledException] -and $transportException.InnerException -is [TimeoutException])) {
             $reason = 'The Defender request timed out.'
-        } elseif ($exception -is [System.IO.IOException] -or
-            $exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
-            ([string]$exception.HttpRequestError -in '', 'Unknown' -and
-                $exception.GetType().FullName -eq 'System.Net.Http.HttpRequestException' -and $exception.InnerException -is [System.IO.IOException])) {
+        } elseif ($transportException -is [System.IO.IOException] -or
+            ($transportException -is [Net.WebException] -and $transportException.Status -in 'ConnectionClosed', 'ReceiveFailure', 'KeepAliveFailure') -or
+            $transportException.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+            ([string]$transportException.HttpRequestError -in '', 'Unknown' -and
+                $transportException.GetType().FullName -eq 'System.Net.Http.HttpRequestException' -and $transportException.InnerException -is [System.IO.IOException])) {
             $reason = 'The Defender response was interrupted or could not be read.'
         } else {
             throw

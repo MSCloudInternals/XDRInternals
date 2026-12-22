@@ -102,7 +102,7 @@
                 'Invoke-XdrRedirectCapturingWebRequest' = @{
                     File = 'PortalTransport.ps1'
                     Policy = '$legacyRequest.AllowAutoRedirect=$MaximumRedirection-gt0'
-                    Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()')
+                    Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()', '$legacyRequest.GetResponseAsync()')
                 }
             }
             $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

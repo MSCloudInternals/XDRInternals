@@ -156,7 +156,7 @@
         $requestTimeoutSeconds = 120
         $maxRetries = 5
         $maxChunkRestarts = 2
-        $baseUrl = 'https://security.microsoft.com'
+        $baseUrl = Get-XdrPortalBaseUrl
         $manifest = $null
         $resumedChunkCount = 0
         $existingOutputAtStart = Test-XdrTimelineRegularSidecar -FilePath $outputPath

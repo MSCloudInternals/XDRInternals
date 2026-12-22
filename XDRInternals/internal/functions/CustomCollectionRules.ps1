@@ -103,12 +103,11 @@ function Resolve-XdrCustomCollectionRuleTagPayload {
             [string]::Equals($ExistingRule.scope, 'Tags', [StringComparison]::Ordinal) -and
             ($null -eq $Tags -or @($Tags).Count -eq 0)) {
             # An object returned by Get can share its tags property with the cached rule.
-            $previousRedirectLimit = $Connection.Session.MaximumRedirection
             try {
-                $uri = 'https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules'
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
                 # Keep recovery isolated from the public getter's mutable connection and cache.
                 Assert-XdrPortalConnection -Connection $Connection
-                $refreshedRules = Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $RequestHeaders -MaximumRedirection 0 -ErrorAction Stop
+                $refreshedRules = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $RequestHeaders -ErrorAction Stop
                 Assert-XdrPortalConnection -Connection $Connection
                 $refreshedRule = Get-XdrCustomCollectionRuleSnapshot -Rules @($refreshedRules) -RuleId $ExistingRule.ruleId
                 if ($Scope -isnot [string] -or -not [string]::Equals($Scope, 'Tags', [StringComparison]::Ordinal) -or
@@ -121,7 +120,6 @@ function Resolve-XdrCustomCollectionRuleTagPayload {
             } catch {
                 throw "Rule '$RuleName' changed, could not be found, or could not be validated while reloading its tags. Retrieve the rule again before updating it. $($_.Exception.Message)"
             } finally {
-                $Connection.Session.MaximumRedirection = $previousRedirectLimit
                 Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $Connection.TenantId -ErrorAction SilentlyContinue
             }
         }

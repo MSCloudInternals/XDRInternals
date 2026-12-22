@@ -39,9 +39,13 @@
             Mock Get-XdrCache {}
             Mock Clear-XdrCache {}
             Mock Get-XdrPortalSettingsObject { $script:context }
-            Mock Invoke-RestMethod {
-                if ($script:dispatched) { return ,$script:later }
-                return ,$script:prior
+            Mock Invoke-WebRequest {
+                $rows = if ($script:dispatched) { ,$script:later } else { ,$script:prior }
+                [pscustomobject]@{
+                    StatusCode = 200
+                    Headers = @{}
+                    Content = ConvertTo-Json -InputObject $rows -Depth 20 -Compress
+                }
             }
             Mock Invoke-XdrPortalWriteRequest {
                 $script:dispatched = $true
@@ -67,7 +71,7 @@
             $params = $script:argsForNew
             $result = @(New-XdrEndpointConfigurationIsolationAllowRule @params)
             $result.Count | Should -Be 1
-            [object]::ReferenceEquals($result[0], $script:stored) | Should -BeTrue
+            ($result[0] | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly ($script:stored | ConvertTo-Json -Depth 20 -Compress)
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1 -ParameterFilter {
                 $Method -eq 'Post' -and $Uri.AbsoluteUri -ceq 'https://security.microsoft.com/apiproxy/mtp/customizationApi/' -and
                 [object]::ReferenceEquals($WebSession, $originalSession) -and [object]::ReferenceEquals($Headers, $originalHeaders)
@@ -95,7 +99,7 @@
                 $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
                 $Connection.TenantId -eq 'tenant-fixture' -and [object]::ReferenceEquals($Connection.Session, $originalSession)
             }
-            Should -Invoke Invoke-RestMethod -Exactly -Times 2 -ParameterFilter {
+            Should -Invoke Invoke-WebRequest -Exactly -Times 2 -ParameterFilter {
                 $Method -eq 'Get' -and $MaximumRedirection -eq 0 -and
                 $Uri -ceq "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$Platform" -and
                 [object]::ReferenceEquals($WebSession, $originalSession) -and [object]::ReferenceEquals($Headers, $originalHeaders)
@@ -112,7 +116,7 @@
             $output.Count | Should -Be 0
             Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
             Should -Invoke Get-XdrPortalSettingsObject -Exactly -Times 0
-            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            Should -Invoke Invoke-WebRequest -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
@@ -159,8 +163,12 @@
 
             $params = $script:argsForNew
             $result = New-XdrEndpointConfigurationIsolationAllowRule @params
-            [object]::ReferenceEquals($result, $script:stored) | Should -BeTrue
+            ($result | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly ($script:stored | ConvertTo-Json -Depth 20 -Compress)
 
+            Mock Invoke-RestMethod { ,$script:later } -ParameterFilter {
+                $Method -eq 'Get' -and $Uri.AbsolutePath -ceq '/apiproxy/mtp/customizationApi/'
+            }
+            Mock Set-XdrCache {}
             $setterResult = $result | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress $params.RemoteIpAddress -PassThru -Confirm:$false
             [object]::ReferenceEquals($setterResult, $script:stored) | Should -BeTrue
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1
@@ -306,7 +314,7 @@
             }
             $params = $script:argsForNew
             { New-XdrEndpointConfigurationIsolationAllowRule @params } | Should -Throw
-            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            Should -Invoke Invoke-WebRequest -Exactly -Times 0
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 0
             Should -Invoke Clear-XdrCache -Exactly -Times 0
         }
@@ -335,11 +343,11 @@
                 'wrong organization' { $row.orgId = 'tenant-fixture' }
                 'wrong type' { $row.customizationType = 'Other' }
                 'array name' { $row.name = @('Different name') }
-                'HTTP failure' { Mock Invoke-RestMethod { throw 'Read failed' } -ParameterFilter { $script:dispatched -eq ($Phase -eq 'readback') } }
+                'HTTP failure' { Mock Invoke-WebRequest { throw 'Read failed' } -ParameterFilter { $script:dispatched -eq ($Phase -eq 'readback') } }
                 'tenant switch' {
-                    Mock Invoke-RestMethod {
+                    Mock Invoke-WebRequest {
                         $script:headers['tenant-id'] = 'different'
-                        return ,@()
+                        [pscustomobject]@{ StatusCode = 200; Headers = @{}; Content = '[]' }
                     } -ParameterFilter { $script:dispatched -eq ($Phase -eq 'readback') }
                 }
             }
@@ -374,13 +382,14 @@
             @{ Phase = 'readback'; Indicator = 'a next link'; Status = 200; Response = @{ Link = @('<https://example.invalid/next>; rel="next"') } }
             @{ Phase = 'readback'; Indicator = 'a multi-relation next link'; Status = 200; Response = @{ Link = @('<https://example.invalid/prev>; rel=prev, <https://example.invalid/next>; rel="alternate next"') } }
         ) {
-            Mock Invoke-RestMethod {
-                if ($script:dispatched -eq ($Phase -eq 'readback')) {
-                    $ExecutionContext.SessionState.PSVariable.Get($StatusCodeVariable).Value = $Status
-                    $ExecutionContext.SessionState.PSVariable.Get($ResponseHeadersVariable).Value = $Response
+            Mock Invoke-WebRequest {
+                $rows = if ($script:dispatched) { ,$script:later } else { ,$script:prior }
+                $match = $script:dispatched -eq ($Phase -eq 'readback')
+                [pscustomobject]@{
+                    StatusCode = if ($match) { $Status } else { 200 }
+                    Headers = if ($match) { $Response } else { @{} }
+                    Content = ConvertTo-Json -InputObject $rows -Depth 20 -Compress
                 }
-                if ($script:dispatched) { return ,$script:later }
-                return ,$script:prior
             }
             $params = $script:argsForNew
             if ($Phase -eq 'preflight') {
@@ -396,13 +405,13 @@
         }
 
         It 'allows a complete collection with next-like text inside a Link URI or title' {
-            Mock Invoke-RestMethod {
-                $ExecutionContext.SessionState.PSVariable.Get($StatusCodeVariable).Value = 200
-                $ExecutionContext.SessionState.PSVariable.Get($ResponseHeadersVariable).Value = @{
-                    Link = @('<https://example.invalid/prev;rel=next>; rel=prev; title="previous; rel=next; page"')
+            Mock Invoke-WebRequest {
+                $rows = if ($script:dispatched) { ,$script:later } else { ,$script:prior }
+                [pscustomobject]@{
+                    StatusCode = 200
+                    Headers = @{ Link = @('<https://example.invalid/prev;rel=next>; rel=prev; title="previous; rel=next; page"') }
+                    Content = ConvertTo-Json -InputObject $rows -Depth 20 -Compress
                 }
-                if ($script:dispatched) { return ,$script:later }
-                return ,$script:prior
             }
             $params = $script:argsForNew
             (New-XdrEndpointConfigurationIsolationAllowRule @params).id | Should -BeExactly $script:stored.id

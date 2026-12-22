@@ -20,7 +20,7 @@
     )
 
     # Defender's rule ownership uses OrgId, while the portal connection uses the Entra tenant ID.
-    $tenantContext = Get-XdrPortalSettingsObject -Uri 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' `
+    $tenantContext = Get-XdrPortalSettingsObject -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" `
         -Connection $connection -SettingName 'tenant context' -ErrorAction Stop
     Assert-XdrPortalConnection -Connection $connection
     $guidPattern = '\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\z'

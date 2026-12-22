@@ -168,7 +168,7 @@
         if ($PSCmdlet.ShouldProcess($actionDescription, "Update Critical Asset Management Rule")) {
             if (& $connectionChanged) { throw $connectionChangedMessage }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/$RuleId/metadata"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules/$RuleId/metadata"
             Write-Verbose "Updating critical asset management rule: $ruleName ($RuleId)"
 
             # Build the request body - Portal sends full rule object with isDisabled

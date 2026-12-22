@@ -531,7 +531,7 @@ function Invoke-XdrIdentityMembershipExclusionChange {
         }
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/aatp/api/workspace/configuration/exclusion/{0}' -f [uri]::EscapeDataString($Scope)
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/workspace/configuration/exclusion/{0}" -f [uri]::EscapeDataString($Scope)
     $method = if ($adding) { 'Post' } else { 'Delete' }
     $verifiedCount = 0
     foreach ($target in $Targets) {
@@ -683,7 +683,7 @@ function Invoke-XdrIdentitySubnetExclusionChange {
         $previous = $network
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/aatp/api/workspace/configuration/exclusion/{0}' -f [uri]::EscapeDataString($Scope)
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/workspace/configuration/exclusion/{0}" -f [uri]::EscapeDataString($Scope)
     $method = if ($Action -eq 'Add') { 'Post' } else { 'Delete' }
     $adding = $Action -eq 'Add'
     $requestWidth = if ($globalScope) { 4 } else { 2 }

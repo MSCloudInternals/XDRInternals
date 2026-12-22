@@ -184,7 +184,7 @@
                 Body            = $functionBody
             } | ConvertTo-Json -Depth 10
 
-            $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/$Id"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions/$Id"
 
             # If WhatIf is specified, output the JSON body
             if ($WhatIfPreference) {

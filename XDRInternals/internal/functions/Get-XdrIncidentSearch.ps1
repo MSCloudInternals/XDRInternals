@@ -47,10 +47,10 @@
 
     process {
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/incidentSearch?term=$([System.Web.HttpUtility]::UrlEncode($Term))&pageSize=$PageSize"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidentSearch?term=$([System.Web.HttpUtility]::UrlEncode($Term))&pageSize=$PageSize"
             Write-Verbose "Searching for incidents with term: $Term (PageSize: $PageSize)"
             
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             if ($result) {
                 Write-Verbose "Found $($result.Count) incident(s) matching term: $Term"

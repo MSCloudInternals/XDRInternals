@@ -156,7 +156,7 @@
         $maxChunkRestarts = 1
         $maxReplayRestarts = 2
         $maxPagesPerChunk = 10000
-        $baseUrl = 'https://security.microsoft.com'
+        $baseUrl = Get-XdrPortalBaseUrl
         $archiveBoundary = [datetime]::UtcNow.AddDays(-30)
         if ($rangeStart -lt $archiveBoundary -and @($Filters.psbase.Keys | Where-Object { [string]$_ -ieq 'created' }).Count -gt 0) {
             throw 'Filters cannot contain created when the export includes archived activity because the archived API does not support that filter.'

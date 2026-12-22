@@ -78,7 +78,7 @@
                 $functionName = if ($existingFunction.Name) { $existingFunction.Name } else { "ID: $Id" }
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/$Id"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions/$Id"
 
             if ($PSCmdlet.ShouldProcess("$functionName (ID: $Id)", "Remove Advanced Hunting function")) {
                 Write-Verbose "Removing Advanced Hunting function: $functionName (ID: $Id)"

@@ -71,9 +71,9 @@
 
         if ($PSCmdlet.ShouldProcess("Devices: $($DeviceId -join ', ')", "Set criticality level to $CriticalityLevel")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/criticalityLevel"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/criticalityLevel"
                 Write-Verbose "Setting criticality level to $CriticalityLevel ($levelValue) on $($DeviceId.Count) device(s)"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to set criticality level: $_"

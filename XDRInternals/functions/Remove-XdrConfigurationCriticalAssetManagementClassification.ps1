@@ -134,11 +134,11 @@
             isDeleted = $true
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/$RuleId"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules/$RuleId"
         Write-Verbose "Deleting Critical Asset Management rule: $ruleName ($RuleId)"
 
         try {
-            $null = Invoke-RestMethod -Uri $Uri -Method Patch -ContentType "application/json" -Body ($body | ConvertTo-Json) -WebSession $script:session -Headers $script:headers
+            $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Patch -Body ($body | ConvertTo-Json) -WebSession $script:session -Headers $script:headers
 
             # Clear the rules cache since we've deleted a rule
             Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue

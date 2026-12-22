@@ -57,9 +57,9 @@
 
         if ($PSCmdlet.ShouldProcess("Devices: $($DeviceId -join ', ')", "Set asset value to $AssetValue")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/assetValues"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/assetValues"
                 Write-Verbose "Setting asset value to $AssetValue on $($DeviceId.Count) device(s)"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to set asset value: $_"

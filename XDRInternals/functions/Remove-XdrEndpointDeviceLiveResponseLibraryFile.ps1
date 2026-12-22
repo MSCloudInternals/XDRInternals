@@ -81,7 +81,7 @@
                 $lastUpdatedTime = $fileEntry.last_updated_time
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/delete_file?useV3Api=true"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/library/delete_file?useV3Api=true"
             $body = [ordered]@{
                 file_id           = $null
                 last_updated_time = $lastUpdatedTime
@@ -90,7 +90,7 @@
 
             if ($PSCmdlet.ShouldProcess($resolvedFileName, "Delete from Live Response library")) {
                 Write-Verbose "Deleting '$resolvedFileName' from Live Response library"
-                $null = Invoke-RestMethod -Uri $Uri -Method Delete -Body $body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Delete -Body $body -WebSession $script:session -Headers $script:headers
 
                 # Invalidate library listing cache
                 Clear-XdrCache -CacheKey "XdrLiveResponseLibrary" -ErrorAction SilentlyContinue

@@ -109,10 +109,10 @@
             $stream.Dispose()
 
             $contentType = "multipart/form-data; boundary=$boundary"
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/upload_file?useV3Api=true"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/library/upload_file?useV3Api=true"
 
             Write-Verbose "Uploading '$fileName' to Live Response library"
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -Body $bodyBytes -ContentType $contentType -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $bodyBytes -ContentType $contentType -WebSession $script:session -Headers $script:headers
 
             # Invalidate the library listing cache so next Get- call reflects the new file
             Clear-XdrCache -CacheKey "XdrLiveResponseLibrary" -ErrorAction SilentlyContinue

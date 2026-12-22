@@ -408,7 +408,7 @@
                 }
                 $body.allowRule = $bodyAllowRule
                 $bodyJson = $body | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
-                $requestUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($current.id)"
+                $requestUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/customizationApi/$($current.id)"
 
                 Assert-XdrPortalConnection -Connection $connection
                 try {

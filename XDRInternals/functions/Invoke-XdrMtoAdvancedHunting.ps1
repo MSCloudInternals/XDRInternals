@@ -167,13 +167,8 @@
             $tenantGroupUri = 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups'
             $groupHeaders = $script:headers.Clone()
             $groupHeaders['mtoproxyurl'] = 'MTO'
-            try {
-                $groups = Invoke-RestMethod -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
-                    -WebSession $script:session -Headers $groupHeaders -MaximumRedirection 0 -ErrorAction Stop
-            } finally {
-                # PowerShell retains request headers on the web session.
-                Set-XdrConnectionSettings -ResetWebSession
-            }
+            $groups = Invoke-XdrPortalRequest -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
+                -WebSession $script:session -Headers $groupHeaders -ErrorAction Stop
             $matchingGroups = @($groups | Where-Object {
                 $_.name -is [string] -and [string]::Equals($_.name, $TenantGroup, [StringComparison]::OrdinalIgnoreCase)
             })
@@ -285,13 +280,11 @@
         Write-Debug "Request Body JSON: $bodyJson"
 
         try {
-            $response = Invoke-RestMethod -ContentType 'application/json' -Uri $Uri -Method Post -Body $bodyJson `
+            $response = Invoke-XdrPortalRequest -ContentType 'application/json' -Uri $Uri -Method Post -Body $bodyJson `
                 -Headers $customHeaders -WebSession $script:session -ErrorAction Stop
         } catch {
             Write-Error "Failed to execute MTO Advanced Hunting query: $_"
             return
-        } finally {
-            Set-XdrConnectionSettings -ResetWebSession
         }
 
         $failedTenantCount = 0

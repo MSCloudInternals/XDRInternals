@@ -48,8 +48,8 @@
 
         function Find-IsolationAllowRule {
             Assert-XdrPortalConnection -Connection $connection
-            $listUri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
-            $rules = Invoke-RestMethod -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
+            $listUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/customizationApi/?customizationType=IsolationAllowRules&osPlatform=$platform"
+            $rules = Invoke-XdrPortalRequest -Uri $listUri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
             Assert-XdrPortalConnection -Connection $connection
             $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
             if ($rulesById.ContainsKey($Id)) { $rulesById[$Id] }
@@ -76,7 +76,7 @@
         }
         $rule = $matchingRules[0]
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/customizationApi/$($rule.id)?customizationType=IsolationAllowRules"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/customizationApi/$($rule.id)?customizationType=IsolationAllowRules"
         $cacheKey = "GetXdrEndpointConfigurationIsolationAllowRule$platform"
         Assert-XdrPortalConnection -Connection $connection
         try {

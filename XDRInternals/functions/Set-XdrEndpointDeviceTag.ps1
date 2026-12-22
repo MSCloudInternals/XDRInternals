@@ -99,9 +99,9 @@
 
                 if ($PSCmdlet.ShouldProcess("Devices: $($DeviceId -join ', ')", "Set tags: $($Tags -join ', ')")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/editMachineTags"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/editMachineTags"
                         Write-Verbose "Setting tags on $($DeviceId.Count) device(s): $($Tags -join ', ')"
-                        $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                        $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         return $result
                     } catch {
                         Write-Error "Failed to set device tags: $_"
@@ -152,9 +152,9 @@
                         } | ConvertTo-Json -Depth 10
 
                         if ($PSCmdlet.ShouldProcess("Device: $machineId", "$actionDesc (current: $($currentTags -join ', '))")) {
-                            $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines/editMachineTags"
+                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines/editMachineTags"
                             Write-Verbose "Updating tags on device $machineId - $actionDesc (current: $($currentTags -join ', ') -> result: $($updatedTags -join ', '))"
-                            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                             $result
                         }
                     } catch {

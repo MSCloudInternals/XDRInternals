@@ -47,7 +47,7 @@
     }
 
     process {
-        $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/queries/encode"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/queries/encode"
         
         $body = @{
             QueryText = $QueryText
@@ -57,7 +57,7 @@
         Write-Verbose "Query length: $($QueryText.Length) characters"
         
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
             
             Write-Verbose "Query successfully encoded"
             return $result

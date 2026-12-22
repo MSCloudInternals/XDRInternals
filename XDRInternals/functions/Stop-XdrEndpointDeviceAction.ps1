@@ -49,9 +49,9 @@
 
         if ($PSCmdlet.ShouldProcess("Request $RequestGuid", "Cancel device action")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/cancelbyid?requestGuid=$RequestGuid&comment=$encodedComment"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/cancelbyid?requestGuid=$RequestGuid&comment=$encodedComment"
                 Write-Verbose "Cancelling device action request $RequestGuid"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to cancel device action: $_"

@@ -299,7 +299,7 @@
             ruleType       = "CreatedByUser"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules"
         Write-Verbose "Creating new Critical Asset Management rule: $RuleName"
         Write-Verbose "Request body: $($body | ConvertTo-Json -Depth 10)"
 
@@ -315,7 +315,7 @@
         $requestBody = $body | ConvertTo-Json -Depth 10
         if (-not $Disabled) {
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $requestBody -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $requestBody -WebSession $script:session -Headers $script:headers
                 Clear-XdrCache -CacheKey "XdrConfigurationCriticalAssetManagementClassification" -ErrorAction SilentlyContinue
                 Write-Verbose "Successfully created rule with ID: $($result.ruleId)"
                 if ($PassThru) {
@@ -399,17 +399,10 @@
 
                 $observation.State = 'Unknown'
                 $observation.Rule = $null
-                $previousRetryLimit = $originalSession.MaximumRetryCount
-                $previousRedirectLimit = $originalSession.MaximumRedirection
                 try {
-                    $originalSession.MaximumRetryCount = 0
-                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType 'application/json' @writeRequest `
-                        -MaximumRetryCount 0 -MaximumRedirection 0 -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction Stop
+                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType 'application/json' @writeRequest -TimeoutSeconds 10
                 } catch {
                     continue
-                } finally {
-                    $originalSession.MaximumRetryCount = $previousRetryLimit
-                    $originalSession.MaximumRedirection = $previousRedirectLimit
                 }
 
                 if (& $connectionChanged) {

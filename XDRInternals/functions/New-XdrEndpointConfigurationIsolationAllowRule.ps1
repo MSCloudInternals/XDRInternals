@@ -174,29 +174,23 @@
         function Read-IsolationAllowRuleCollection {
             Assert-XdrPortalConnection -Connection $connection
             $listUri = "${collectionUri}?customizationType=IsolationAllowRules&osPlatform=$platform"
-            $redirectLimit = $connection.Session.MaximumRedirection
-            $statusCode = $null
-            $responseHeaders = $null
-            try {
-                $rules = Invoke-RestMethod -Uri $listUri -Method Get -MaximumRedirection 0 -ContentType 'application/json' `
-                    -WebSession $connection.Session -Headers $connection.Headers -StatusCodeVariable statusCode -ResponseHeadersVariable responseHeaders -ErrorAction Stop
-            } finally {
-                $connection.Session.MaximumRedirection = $redirectLimit
-            }
+            $response = Invoke-XdrPortalRequest -Uri $listUri -Method Get -ContentType 'application/json' -RawResponse `
+                -WebSession $connection.Session -Headers $connection.Headers
             Assert-XdrPortalConnection -Connection $connection
             # Consume URI references and quoted parameters as units so that
             # text inside them cannot be mistaken for a relation parameter.
             $linkPattern = '<[^>]*>|"(?:\\.|[^"\\])*"|;\s*rel\s*=\s*(?:"(?<relation>[^"]*)"|(?<relation>[^,;\s]+))'
-            $nextLinks = if ($responseHeaders) {
-                [regex]::Matches(($responseHeaders['Link'] -join ','), $linkPattern, 'IgnoreCase') |
+            $nextLinks = if ($response.Headers) {
+                [regex]::Matches(($response.Headers['Link'] -join ','), $linkPattern, 'IgnoreCase') |
                     Where-Object { ($_.Groups['relation'].Value -split '\s+') -contains 'next' }
             }
-            if ($statusCode -eq 206 -or
-                ($responseHeaders -and
-                    ($responseHeaders.Keys -match '^(content-range|x-ms-continuation(?:token|-token)?|continuation(?:token|-token)?|x-ms-next-page)$' -or
+            if ($response.StatusCode -eq 206 -or
+                ($response.Headers -and
+                    ($response.Headers.get_Keys() -match '^(content-range|x-ms-continuation(?:token|-token)?|continuation(?:token|-token)?|x-ms-next-page)$' -or
                         $nextLinks))) {
                 throw 'The isolation allow-rule collection advertised partial results.'
             }
+            $rules = ConvertFrom-Json -InputObject $response.Content -NoEnumerate
             $rulesById = Get-XdrIsolationAllowRuleCollectionIndex -Rules $rules -Platform $platform -OrgId $orgId
             foreach ($entry in $rulesById.Values) {
                 if ($entry.name -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.name)) {
@@ -287,7 +281,7 @@
         }
 
         # The collection route serves several customization types. XDRay uses generic replay.
-        $collectionUri = 'https://security.microsoft.com/apiproxy/mtp/customizationApi/'
+        $collectionUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/customizationApi/"
         $before = Read-IsolationAllowRuleCollection
         foreach ($entry in $before.Values) {
             if ([string]::Equals($entry.name, $Name, [StringComparison]::OrdinalIgnoreCase)) {

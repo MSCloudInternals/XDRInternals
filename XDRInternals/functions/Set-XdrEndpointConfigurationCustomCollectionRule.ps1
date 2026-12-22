@@ -180,7 +180,7 @@
                             updateKey           = $existingRule.updateKey
                         } | ConvertTo-Json -Depth 20
 
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules/$($RuleId)"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules/$($RuleId)"
 
                         # If WhatIf is specified, output the JSON body
                         if ($WhatIfPreference) {
@@ -194,7 +194,7 @@
                             Write-Verbose "Updating custom collection rule: $($rule.name) (ID: $RuleId)"
 
                             Assert-XdrPortalConnection -Connection $connection
-                            $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $connection.Session -Headers $requestHeaders
+                            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Put -Body $body -WebSession $connection.Session -Headers $requestHeaders
                             Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                             Write-Verbose "Successfully updated rule with ID: $($result.ruleId)"
@@ -243,7 +243,7 @@
                     updateKey           = $existingRule.updateKey
                 } | ConvertTo-Json -Depth 20
 
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules/$($existingRule.ruleId)"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules/$($existingRule.ruleId)"
 
                 # If WhatIf is specified, output the JSON body
                 if ($WhatIfPreference) {
@@ -257,7 +257,7 @@
                     Write-Verbose "Updating custom collection rule: $($InputObject.ruleName) (ID: $($InputObject.ruleId))"
 
                     Assert-XdrPortalConnection -Connection $connection
-                    $result = Invoke-RestMethod -Uri $Uri -Method Put -ContentType "application/json" -Body $body -WebSession $connection.Session -Headers $requestHeaders
+                    $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Put -Body $body -WebSession $connection.Session -Headers $requestHeaders
                     Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $connection.TenantId -ErrorAction SilentlyContinue
 
                     Write-Verbose "Successfully updated rule with ID: $($result.ruleId)"

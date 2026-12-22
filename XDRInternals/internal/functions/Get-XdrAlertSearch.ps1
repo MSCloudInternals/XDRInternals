@@ -38,9 +38,9 @@
 
     process {
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/alerts/searchAlertTitlesandId?searchTerm=$([System.Web.HttpUtility]::UrlEncode($SearchTerm))&limit=$Limit"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alerts/searchAlertTitlesandId?searchTerm=$([System.Web.HttpUtility]::UrlEncode($SearchTerm))&limit=$Limit"
 
-            $response = Invoke-XdrRestMethod -Uri $Uri -Method GET -ErrorAction Stop
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method GET -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             return $response
         } catch {

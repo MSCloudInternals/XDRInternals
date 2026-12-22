@@ -284,11 +284,11 @@
             } | Should -Throw '*did not confirm success*'
         }
 
-        It 'reports a failed transport request and resets portal session headers' {
+        It 'reports a failed transport request without resetting the portal session' {
             Mock Invoke-RestMethod { throw 'Synthetic HTTP failure' }
             { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -All -ErrorAction Stop } |
                 Should -Throw '*Synthetic HTTP failure*'
-            Should -Invoke Set-XdrConnectionSettings -Times 1 -Exactly -ParameterFilter { $ResetWebSession }
+            Should -Invoke Set-XdrConnectionSettings -Times 0 -Exactly -ParameterFilter { $ResetWebSession }
         }
 
         It 'rejects workspace selections outside the requested tenants' {

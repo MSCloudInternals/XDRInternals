@@ -236,7 +236,7 @@
         } | ConvertTo-Json -Depth 10
 
         try {
-            $createUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
+            $createUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined"
             $sessionResponse = Invoke-XdrPortalWriteRequest -Uri $createUri -Method Post -Body $createBody -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to create Live Response session: $_"
@@ -252,7 +252,7 @@
 
         Write-Host "Waiting for session to connect..." -ForegroundColor Cyan
         try {
-            Wait-XdrLiveResponseConnection -ApiRoot 'https://security.microsoft.com/apiproxy/mtp/liveResponseApi' -SessionId $sessionId -DeviceName $deviceName -WebSession $script:session -Headers $script:headers
+            Wait-XdrLiveResponseConnection -ApiRoot "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi" -SessionId $sessionId -DeviceName $deviceName -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error -ErrorRecord $_
             return
@@ -261,7 +261,7 @@
         # Step 4: Fetch command definitions
         $commandDefinitions = @()
         try {
-            $defUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
+            $defUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/get_command_definitions?session_id=$sessionId&useV2Api=false&useV3Api=true"
             $commandDefinitions = Invoke-XdrLiveResponsePollRequest -Uri $defUri -WebSession $script:session -Headers $script:headers -RemainingSeconds 15
             if ($commandDefinitions) {
                 $availableCommands = @($commandDefinitions | ForEach-Object { $_.command_definition_id }) | Sort-Object -Unique
@@ -580,9 +580,9 @@
                         if ([string]::IsNullOrWhiteSpace($savePath)) { $savePath = $defaultLocal }
 
                         try {
-                            $dlUri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/download_file?token=$([System.Uri]::EscapeDataString($downloadToken))&session_id=$sessionId&useV2Api=false&useV3Api=true"
+                            $dlUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/download_file?token=$([System.Uri]::EscapeDataString($downloadToken))&session_id=$sessionId&useV2Api=false&useV3Api=true"
                             Write-Host "Downloading..." -ForegroundColor Cyan
-                            $dlResponse = Invoke-WebRequest -Uri $dlUri -Method Get -WebSession $script:session -Headers $script:headers
+                            $dlResponse = Invoke-XdrPortalRequest -Uri $dlUri -Method Get -RawResponse -WebSession $script:session -Headers $script:headers
                             [System.IO.File]::WriteAllBytes($savePath, $dlResponse.RawContentStream.ToArray())
                             Write-Host "Saved to: $savePath" -ForegroundColor Green
                         } catch {
@@ -798,7 +798,7 @@
             $device = $null
             if ([string]::IsNullOrWhiteSpace($deviceName) -or [string]::IsNullOrWhiteSpace("$lastSeen") -or [string]::IsNullOrWhiteSpace($osPlatform)) {
                 $deviceUri = "$baseUrl/apiproxy/mtp/getMachine/machines?machineId=$deviceId&idType=SenseMachineId&readFromCache=false&lookingBackIndays=180"
-                $device = Invoke-RestMethod -Uri $deviceUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
+                $device = Invoke-XdrPortalRequest -Uri $deviceUri -Method Get -ContentType 'application/json' -WebSession $webSession -Headers $headers
                 if (-not $device) {
                     throw "Device not found: $deviceId"
                 }

@@ -101,10 +101,10 @@
                 }
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/alertsLinks/alerts/incidentLinks?newApi=true"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alertsLinks/alerts/incidentLinks?newApi=true"
             
             try {
-                $response = Invoke-XdrRestMethod -Uri $Uri -Method POST -Body ($body | ConvertTo-Json -Depth 10) -ErrorAction Stop
+                $response = Invoke-XdrPortalWriteRequest -Uri $Uri -Method POST -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers
                 return $response
             } catch {
                 Write-Error "Failed to move alerts: $_"

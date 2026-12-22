@@ -248,7 +248,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "$Scan Scan")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Submitting $Scan scan for device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -279,7 +279,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "$Isolate Isolation")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Submitting $Isolate isolation for device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -309,7 +309,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Release from isolation")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Releasing device $DeviceId from isolation"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -340,7 +340,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Restrict app execution")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Restricting app execution on device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -371,7 +371,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Remove app execution restriction")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Removing app restriction on device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -400,7 +400,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Collect investigation package")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Collecting investigation package from device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -429,7 +429,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Collect support logs")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Collecting support logs from device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -465,7 +465,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Start troubleshoot mode ($TroubleshootDurationHours hours)")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Starting troubleshoot mode on device $DeviceId for $TroubleshootDurationHours hours"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')
@@ -498,7 +498,7 @@
 
                 if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Stop troubleshoot mode")) {
                     try {
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/create"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/create"
                         Write-Verbose "Stopping troubleshoot mode on device $DeviceId"
                         $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                         $result.PSObject.TypeNames.Insert(0, 'XdrEndpointDeviceActionResult')

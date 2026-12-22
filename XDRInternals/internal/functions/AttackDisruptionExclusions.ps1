@@ -146,7 +146,7 @@ function Invoke-XdrAttackDisruptionDeviceTagExclusionChange {
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $baseUri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions'
+    $baseUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions"
     $uri = "$baseUri/DeviceTag"
 
     function Read-DeviceTagCollection {
@@ -232,7 +232,7 @@ function Invoke-XdrAttackDisruptionDeviceTagExclusionChange {
                 }
 
                 Assert-XdrPortalConnection -Connection $connection
-                $tagCatalog = Get-XdrPortalSettingsObject -Uri 'https://security.microsoft.com/apiproxy/mtp/ndr/rulesengine/rules' -Connection $connection -SettingName 'device-tag catalog' -RejectPartialResponse
+                $tagCatalog = Get-XdrPortalSettingsObject -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/rulesengine/rules" -Connection $connection -SettingName 'device-tag catalog' -RejectPartialResponse
                 Assert-XdrPortalConnection -Connection $connection
                 if ($tagCatalog.rules -isnot [array]) { throw 'Defender did not return a complete device-tag catalog.' }
                 $available = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -381,7 +381,7 @@ function Invoke-XdrAttackDisruptionIpExclusionChange {
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/IP'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/IP"
     $before = Get-XdrAttackDisruptionIpExclusionIndex -Uri $uri -Connection $connection
     if ($PSCmdlet.ParameterSetName -eq 'Remove') {
         if (-not $before.ContainsKey($Id)) { throw "IP exclusion '$Id' does not exist in the active tenant." }
@@ -476,7 +476,7 @@ function Invoke-XdrAttackDisruptionUserExclusionChange {
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/Identity"
 
     function Read-UserExclusionIndex {
         Assert-XdrPortalConnection -Connection $connection
@@ -613,7 +613,7 @@ function Invoke-XdrOAuthAppExclusionChange {
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/OAuthApplication/specific-exclusion"
     function Get-ValidatedOAuthIdentifier {
         param($Identifier)
         if ($Identifier -isnot [pscustomobject]) { throw 'Defender returned a malformed OAuth app exclusion object.' }

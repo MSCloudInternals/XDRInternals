@@ -165,6 +165,10 @@
             $result = New-XdrEndpointConfigurationIsolationAllowRule @params
             ($result | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly ($script:stored | ConvertTo-Json -Depth 20 -Compress)
 
+            Mock Invoke-RestMethod { ,$script:later } -ParameterFilter {
+                $Method -eq 'Get' -and $Uri.AbsolutePath -ceq '/apiproxy/mtp/customizationApi/'
+            }
+            Mock Set-XdrCache {}
             $setterResult = $result | Set-XdrEndpointConfigurationIsolationAllowRule -RemoteIpAddress $params.RemoteIpAddress -PassThru -Confirm:$false
             [object]::ReferenceEquals($setterResult, $script:stored) | Should -BeTrue
             Should -Invoke Invoke-XdrPortalWriteRequest -Exactly -Times 1

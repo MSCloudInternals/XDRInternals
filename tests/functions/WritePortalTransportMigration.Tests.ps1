@@ -291,12 +291,16 @@ Describe 'Migrated write and specialized portal requests' {
                 Command = { Connect-XdrEndpointDeviceLiveResponse -DeviceId ('a' * 40) -Confirm:$false -ErrorAction Stop } }
             @{ Name = 'cancel device action'; Verb = 'Post'; AmbiguousWrite = $true
                 Path = '/apiproxy/mtp/responseApiPortal/requests/cancelbyid?requestGuid=11111111-2222-3333-4444-555555555555&comment=fixture'
-                Command = { Stop-XdrEndpointDeviceAction -RequestGuid '11111111-2222-3333-4444-555555555555' -Comment fixture -Confirm:$false -ErrorAction Stop } }
+                Command = {
+                    param($CommandOptions = @{})
+                    Stop-XdrEndpointDeviceAction -RequestGuid '11111111-2222-3333-4444-555555555555' -Comment fixture -Confirm:$false -ErrorAction Stop @CommandOptions
+                } }
             @{ Name = 'live response upload'; AmbiguousWrite = $true; Verb = 'Post'; Path = '/apiproxy/mtp/liveResponseApi/library/upload_file?useV3Api=true'
                 Command = {
+                    param($CommandOptions = @{})
                     $file = Join-Path $TestDrive 'fixture.ps1'
                     [IO.File]::WriteAllBytes($file, [byte[]]@(0, 255, 128, 13, 10))
-                    New-XdrEndpointDeviceLiveResponseLibraryFile -FilePath $file -Description 'fixture' -HasParameters -Confirm:$false -ErrorAction Stop
+                    New-XdrEndpointDeviceLiveResponseLibraryFile -FilePath $file -Description 'fixture' -HasParameters -Confirm:$false -ErrorAction Stop @CommandOptions
                 } }
         ) {
             It 'uses the sovereign portal and isolates native request headers' {
@@ -347,16 +351,29 @@ Describe 'Migrated write and specialized portal requests' {
                     }
                     $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished)
                     $pending = $server.BeginInvoke()
-                    $failure = { & $Command } | Should -Throw -PassThru
+                    $priorErrors = @($global:Error)
+                    $script:redirectWriteErrors = @()
+                    $commandOptions = @{}
+                    if ($AmbiguousWrite) { $commandOptions.ErrorVariable = 'script:redirectWriteErrors' }
+                    $failure = { & $Command $commandOptions } | Should -Throw -PassThru
                     if ($AmbiguousWrite) {
                         $failure.Exception.Message | Should -Match 'HTTP 302.*write outcome is unconfirmed.*Verify the current state in the original tenant before retrying'
                         $failure.ToString() | Should -Not -Match 'requestId'
                         $failure.ErrorDetails.Message | Should -Not -Match 'requestId'
+                        $newErrors = @($global:Error | Where-Object { $_ -notin $priorErrors })
+                        $captured = @($script:redirectWriteErrors | ForEach-Object { $_ })
+                        $captured | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | Should -Not -BeNullOrEmpty
+                        foreach ($record in $newErrors + $captured) {
+                            $record.ErrorDetails.Message | Should -Not -Match 'requestId|"ok"'
+                            $record.ToString() | Should -Not -Match 'requestId|"ok"'
+                            "$($record.Exception)" | Should -Not -Match 'requestId|"ok"'
+                        }
                     }
                     $finished.Set()
                     @($server.EndInvoke($pending)) | Should -Be @("$($Verb.ToUpperInvariant()) $Path HTTP/1.1")
                     $server.Streams.Error | Should -BeNullOrEmpty
                 } finally {
+                    $script:redirectWriteErrors = $null
                     $finished.Set()
                     $listener.Stop()
                     $server.Dispose()

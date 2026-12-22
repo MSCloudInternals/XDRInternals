@@ -35,6 +35,10 @@
     .PARAMETER SkipHttpErrorCheck
         Returns HTTP error responses for inspection. Requires RawResponse.
 
+    .PARAMETER CheckWriteStatus
+        Checks the write status before reporting an HTTP error. Redirect response
+        bodies are discarded before an error record is created.
+
     .EXAMPLE
         Invoke-XdrPortalRequest -Uri $uri -Method Get -WebSession $session -Headers $headers
 
@@ -63,9 +67,14 @@
 
         [switch]$RawResponse,
 
-        [switch]$SkipHttpErrorCheck
+        [switch]$SkipHttpErrorCheck,
+
+        [switch]$CheckWriteStatus
     )
 
+    if ($CheckWriteStatus -and $RawResponse) {
+        throw 'CheckWriteStatus requires a parsed response.'
+    }
     if ($SkipHttpErrorCheck -and -not $RawResponse) {
         throw 'SkipHttpErrorCheck requires RawResponse.'
     }
@@ -92,6 +101,14 @@
         }
     }
 
+    if ($CheckWriteStatus) {
+        # Suppress the native redirect diagnostic before it can reach any error collection.
+        $request.SkipHttpErrorCheck = $true
+        $request.ErrorAction = 'Ignore'
+        $request.StatusCodeVariable = 'writeStatus'
+        $request.ResponseHeadersVariable = 'writeHeaders'
+    }
+
     $previousRedirectLimit = $WebSession.MaximumRedirection
     $previousRetryLimit = $WebSession.MaximumRetryCount
     $originalHeaders = $WebSession.Headers
@@ -111,8 +128,44 @@
                 $request.ErrorAction = 'Ignore'
             }
             Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck
-        } else {
+        } elseif (-not $CheckWriteStatus) {
             Invoke-RestMethod @request
+        } else {
+            $writeStatus = $null
+            $writeHeaders = $null
+            $results = @(Invoke-RestMethod @request)
+            if ($writeStatus -ge 300) {
+                $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$writeStatus)
+                $message = "Response status code does not indicate success: $writeStatus ($($response.ReasonPhrase))."
+                $exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new($message, $response)
+                $record = [System.Management.Automation.ErrorRecord]::new(
+                    $exception, 'WebCmdletWebResponseException', 'InvalidOperation', $Uri
+                )
+                if ($writeStatus -ge 400) {
+                    if ($writeHeaders) {
+                        foreach ($header in $writeHeaders.GetEnumerator()) {
+                            if (-not $response.Headers.TryAddWithoutValidation($header.Key, [string[]]$header.Value)) {
+                                $null = $response.Content.Headers.TryAddWithoutValidation($header.Key, [string[]]$header.Value)
+                            }
+                        }
+                    }
+                    if ($results.Count) {
+                        $result = if ($results.Count -eq 1) { ,$results[0] } else { ,$results }
+                        $detail = if ($null -eq $result -or $result -is [string]) {
+                            $result
+                        } elseif ($result -is [xml]) {
+                            $result.OuterXml
+                        } else {
+                            ConvertTo-Json -InputObject $result -Depth 100
+                        }
+                        if ($detail) {
+                            $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($detail)
+                        }
+                    }
+                }
+                $PSCmdlet.ThrowTerminatingError($record)
+            }
+            foreach ($item in $results) { $PSCmdlet.WriteObject($item, $false) }
         }
     } finally {
         if ($null -ne $WebSession) {
@@ -617,7 +670,7 @@ function Invoke-XdrPortalWriteRequest {
     )
 
     try {
-        Invoke-XdrPortalRequest @PSBoundParameters
+        Invoke-XdrPortalRequest @PSBoundParameters -CheckWriteStatus
     } catch {
         $exception = $_.Exception
         $status = [int]$(if ($null -ne $exception.StatusCode) { $exception.StatusCode } else { $exception.Response.StatusCode })

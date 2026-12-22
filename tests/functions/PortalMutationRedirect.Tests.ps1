@@ -122,6 +122,8 @@ Describe 'Confirmed Defender portal mutation transport' {
             @{ status=307; verb='Patch'; originalLimit=2; originalRetries=0 }
             @{ status=200; verb='Post'; originalLimit=-1; originalRetries=0 }
             @{ status=200; verb='Get'; originalLimit=2; originalRetries=1 }
+            @{ status=200; verb='Put'; originalLimit=2; originalRetries=1; ResponseKind='Text' }
+            @{ status=204; verb='Delete'; originalLimit=2; originalRetries=1; ResponseKind='Empty' }
             @{ status=409; verb='Post'; originalLimit=2; originalRetries=1 }
             @{ status=307; verb='Delete'; originalLimit=2; originalRetries=1 }
             @{ status=503; verb='Delete'; originalLimit=2; originalRetries=1 }
@@ -133,7 +135,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $listener.Start()
                 $origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
                 $serve = {
-                    param($Listener, $Finished, $WriteStatus, $ReadRetries)
+                    param($Listener, $Finished, $WriteStatus, $ReadRetries, $ResponseKind)
                     $requests = [System.Collections.Generic.List[object]]::new()
                     $readCount = 0
                     while (-not $Finished.IsSet) {
@@ -163,9 +165,16 @@ Describe 'Confirmed Defender portal mutation transport' {
 
                             $code = 200
                             $location = ''
+                            $contentType = 'application/json'
                             $body = '{"result":"original"}'
                             if ($path -eq '/write') {
                                 $code = $WriteStatus
+                                if ($ResponseKind -eq 'Text') {
+                                    $contentType = 'text/plain'
+                                    $body = 'original text'
+                                } elseif ($ResponseKind -eq 'Empty') {
+                                    $body = ''
+                                }
                                 if ($code -ge 300 -and $code -lt 400) { $location = "Location: /redirected-write`r`n" }
                                 if ($code -eq 409) { $body = '{"error":{"code":"ActiveRequestAlreadyExists","message":"synthetic conflict"}}' }
                             }
@@ -179,7 +188,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                             }
                             else { $body = '{"result":"redirected"}' }
 
-                            $reply = "HTTP/1.1 $code Synthetic`r`n${location}Content-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+                            $reply = "HTTP/1.1 $code Synthetic`r`n${location}Content-Type: $contentType`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
                             $bytes = [Text.Encoding]::ASCII.GetBytes($reply)
                             $stream.Write($bytes, 0, $bytes.Length)
                         }
@@ -187,7 +196,7 @@ Describe 'Confirmed Defender portal mutation transport' {
                     }
                     return $requests.ToArray()
                 }
-                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status).AddArgument($originalRetries)
+                $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished).AddArgument($status).AddArgument($originalRetries).AddArgument($ResponseKind)
                 $pending = $server.BeginInvoke()
 
                 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
@@ -217,7 +226,13 @@ Describe 'Confirmed Defender portal mutation transport' {
                 $finished.Set()
                 $requests = @($server.EndInvoke($pending))
 
-                if ($status -eq 200) {
+                if ($ResponseKind -eq 'Text') {
+                    $failure | Should -BeNullOrEmpty
+                    $response | Should -BeExactly 'original text'
+                } elseif ($ResponseKind -eq 'Empty') {
+                    $failure | Should -BeNullOrEmpty
+                    $response | Should -BeExactly ''
+                } elseif ($status -eq 200) {
                     $failure | Should -BeNullOrEmpty
                     $response.result | Should -Be 'original'
                 }

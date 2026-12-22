@@ -80,7 +80,7 @@
         throw 'An active Defender portal connection with matching tenant headers is required.'
     }
 
-    $deviceUri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions'
+    $deviceUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions"
     $results = [System.Collections.Generic.List[object]]::new()
     foreach ($selectedScope in $selectedScopes) {
         Assert-XdrPortalConnection -Connection $connection
@@ -101,12 +101,12 @@
                 $collection = 'DefaultIdentifiers'
             }
             'Specific' {
-                $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity'
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/Identity"
                 $cacheScope = 'IdentitySpecific'
                 $expectedType = 'Identity'
             }
             'Global' {
-                $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/Identity/global-exclusion'
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/Identity/global-exclusion"
                 $cacheScope = 'IdentityGlobal'
                 $expectedType = 'Identity'
                 $collection = $null

@@ -44,9 +44,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/library/get_files?useV3Api=true"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/library/get_files?useV3Api=true"
             Write-Verbose "Retrieving Live Response library files"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
             return $result

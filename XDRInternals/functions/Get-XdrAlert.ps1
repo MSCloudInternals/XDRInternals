@@ -129,7 +129,7 @@
 
     begin {
         Update-XdrConnectionSettings
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/alertsApiService/alerts"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alertsApiService/alerts"
     }
 
     process {
@@ -158,7 +158,7 @@
             $bodyJson = ConvertTo-Json -InputObject $body
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
                 if ($result -is [array] -or $result -isnot [pscustomobject] -or $result.entities -isnot [array] -or $result.entities.Count -gt $PageSize) {
                     throw 'Invalid alert page. Expected a bounded entities array.'
                 }

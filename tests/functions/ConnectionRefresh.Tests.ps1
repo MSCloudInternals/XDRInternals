@@ -1,13 +1,13 @@
 ﻿Describe 'XDR portal XSRF refresh' {
     BeforeAll {
-        $module = Get-Module XDRInternals
-        $priorState = & $module {
+        $script:refreshTestModule = Get-Module XDRInternals
+        $script:refreshTestPriorState = & $script:refreshTestModule {
             @{ Session = $script:session; Headers = $script:headers; Cache = $script:XdrCacheStore }
         }
-        $schemaUri = 'https://security.microsoft.com/apiproxy/mtp/huntingService/schema'
+        $script:refreshTestSchemaUri = 'https://security.microsoft.com/apiproxy/mtp/huntingService/schema'
 
-        function Expire-XsrfCache {
-            & $module {
+        function Invoke-XsrfCacheExpiry {
+            & $script:refreshTestModule {
                 $entry = Get-XdrCache -CacheKey XsrfToken
                 $entry.NotValidAfter = (Get-Date).AddMinutes(-1)
                 $entry.NotValidAfter
@@ -16,9 +16,9 @@
     }
 
     BeforeEach {
-        & $module { $script:XdrCacheStore = @{} }
+        & $script:refreshTestModule { $script:XdrCacheStore = @{} }
         Set-XdrConnectionSettings -SccAuth 'fixture-auth' -Xsrf 'fixture-original' -TenantId 'fixture-route' 6>$null
-        & $module {
+        & $script:refreshTestModule {
             $script:headers['X-Caller-Header'] = 'fixture-custom'
             $script:session.Headers['X-Fixture-Outcome'] = 'Unchanged'
         }
@@ -40,6 +40,7 @@
                     $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'fixture%0D%0Ainvalid', '/', 'security.microsoft.com'))
                 }
             }
+            [pscustomobject]@{ StatusCode = 200 }
         }
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             @{
@@ -56,38 +57,38 @@
     }
 
     AfterAll {
-        & $module {
+        & $script:refreshTestModule {
             param($State)
             $script:session = $State.Session
             $script:headers = $State.Headers
             $script:XdrCacheStore = $State.Cache
-        } $priorState
+        } $script:refreshTestPriorState
     }
 
     It 'sends the rotated token and retained headers on the first request and preserves the cached read' {
         Get-XdrAdvancedHuntingTableSchema | Should -Be 'fixture-read'
-        $null = Expire-XsrfCache
-        & $module { $script:session.Headers['X-Fixture-Outcome'] = 'Rotate' }
+        $null = Invoke-XsrfCacheExpiry
+        & $script:refreshTestModule { $script:session.Headers['X-Fixture-Outcome'] = 'Rotate' }
 
-        $request = & $module { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $schemaUri
+        $request = & $script:refreshTestModule { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $script:refreshTestSchemaUri
 
         $request.RotatedToken | Should -BeTrue
         $request.TenantRouting | Should -BeTrue
         $request.CustomHeader | Should -BeTrue
         $request.ActiveSession | Should -BeTrue
-        (& $module { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture+rotated' }) | Should -BeTrue
+        (& $script:refreshTestModule { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture+rotated' }) | Should -BeTrue
         Get-XdrAdvancedHuntingTableSchema | Should -Be 'fixture-read'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'renews freshness for an unchanged token and skips the next bootstrap' {
-        $null = Expire-XsrfCache
-        & $module { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $schemaUri | Out-Null
+        $null = Invoke-XsrfCacheExpiry
+        & $script:refreshTestModule { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $script:refreshTestSchemaUri | Out-Null
 
-        (& $module { (Get-XdrCache -CacheKey XsrfToken).NotValidAfter -gt (Get-Date) }) | Should -BeTrue
-        (& $module { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture-original' }) | Should -BeTrue
-        & $module { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $schemaUri | Out-Null
+        (& $script:refreshTestModule { (Get-XdrCache -CacheKey XsrfToken).NotValidAfter -gt (Get-Date) }) | Should -BeTrue
+        (& $script:refreshTestModule { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture-original' }) | Should -BeTrue
+        & $script:refreshTestModule { param($Uri) Invoke-XdrRestMethod -Uri $Uri } $script:refreshTestSchemaUri | Out-Null
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
@@ -97,9 +98,9 @@
         @{ UseHeaders = $true; UseWebSession = $true }
     ) {
         param($UseHeaders, $UseWebSession)
-        $null = Expire-XsrfCache
+        $null = Invoke-XsrfCacheExpiry
 
-        $request = & $module {
+        $request = & $script:refreshTestModule {
             param($Uri, $UseHeaders, $UseWebSession)
             $script:session.Headers['X-Fixture-Outcome'] = 'Rotate'
             $parameters = @{ Uri = $Uri }
@@ -111,7 +112,7 @@
                 $parameters.WebSession.Headers['X-Fixture-Override'] = 'true'
             }
             Invoke-XdrRestMethod @parameters
-        } $schemaUri $UseHeaders $UseWebSession
+        } $script:refreshTestSchemaUri $UseHeaders $UseWebSession
 
         $request.ExplicitMap | Should -Be $UseHeaders
         $request.OverrideSession | Should -Be $UseWebSession
@@ -131,17 +132,17 @@
         @{ Outcome = 'LineBreak' }
     ) {
         param($Outcome)
-        $expiry = Expire-XsrfCache
-        & $module {
+        $expiry = Invoke-XsrfCacheExpiry
+        & $script:refreshTestModule {
             param($Outcome)
             $script:session.Headers['X-Fixture-Outcome'] = $Outcome
-            Update-XdrConnectionSettings
+            { Update-XdrConnectionSettings } | Should -Throw '*XDR portal session refresh*'
         } $Outcome
 
-        (& $module { (Get-XdrCache -CacheKey XsrfToken).NotValidAfter }) | Should -Be $expiry
-        (& $module { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture-original' }) | Should -BeTrue
-        (& $module { $script:headers['X-XSRF-TOKEN'] -ceq 'fixture-original' }) | Should -BeTrue
-        & $module { Update-XdrConnectionSettings }
+        (& $script:refreshTestModule { (Get-XdrCache -CacheKey XsrfToken).NotValidAfter }) | Should -Be $expiry
+        (& $script:refreshTestModule { (Get-XdrCache -CacheKey XsrfToken).Value -ceq 'fixture-original' }) | Should -BeTrue
+        (& $script:refreshTestModule { $script:headers.ContainsKey('X-XSRF-TOKEN') }) | Should -BeFalse
+        { & $script:refreshTestModule { Update-XdrConnectionSettings } } | Should -Throw '*XDR portal session refresh*'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 }

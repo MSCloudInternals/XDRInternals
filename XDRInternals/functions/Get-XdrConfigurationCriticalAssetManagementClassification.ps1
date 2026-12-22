@@ -139,10 +139,10 @@
 
         # Fetch from API if not cached
         if (-not $criticalAssetRules) {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules"
             Write-Verbose "Retrieving XDR critical asset management configuration"
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
                 # Return only the rules property
                 $criticalAssetRules = $result.rules
@@ -182,10 +182,10 @@
             foreach ($rule in $criticalAssetRules) {
                 if ($rule.affectedAssetsCount -gt 0 -and $rule.ruleName) {
                     $encodedRuleName = [System.Uri]::EscapeDataString($rule.ruleName)
-                    $assetsUri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/querybuilder/assets/$encodedRuleName"
+                    $assetsUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules/querybuilder/assets/$encodedRuleName"
                     try {
                         Write-Verbose "Fetching affected assets for rule: $($rule.ruleName)"
-                        $assetsResult = Invoke-RestMethod -Uri $assetsUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $assetsResult = Invoke-XdrPortalRequest -Uri $assetsUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $rule | Add-Member -NotePropertyName 'affectedAssets' -NotePropertyValue $assetsResult.assets -Force
                     } catch {
                         Write-Verbose "Failed to retrieve affected assets for rule '$($rule.ruleName)': $_"

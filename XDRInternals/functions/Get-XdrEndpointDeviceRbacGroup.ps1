@@ -44,9 +44,9 @@
             Write-Verbose "Get-XdrEndpointDeviceRbacGroup cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/rbacManagementApi/rbac/machine_groups?addAadGroupNames=true&addMachineGroupCount=false"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/rbacManagementApi/rbac/machine_groups?addAadGroupNames=true&addMachineGroupCount=false"
         Write-Verbose "Retrieving Get-XdrEndpointDeviceRbacGroup data"
-        $result = (Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers).items
+        $result = (Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers).items
 
         Set-XdrCache -CacheKey "GetXdrEndpointDeviceRbacGroup" -Value $result -TTLMinutes 30
         return $result

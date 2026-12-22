@@ -76,9 +76,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/aatp/api/alertthresholds/withExpiry"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/alertthresholds/withExpiry"
             Write-Verbose "Retrieving XDR Identity alert threshold configuration"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to retrieve Identity alert threshold configuration: $_"
             return

@@ -20,8 +20,8 @@
     )
 
     $uri = switch ($Area) {
-        'AdvancedFeatures' { 'https://security.microsoft.com/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' }
-        'LiveResponse' { 'https://security.microsoft.com/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true' }
+        'AdvancedFeatures' { '/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' }
+        'LiveResponse' { '/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true' }
     }
-    Invoke-RestMethod -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+    Invoke-XdrPortalRequest -Uri "$(Get-XdrPortalBaseUrl)$uri" -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
 }

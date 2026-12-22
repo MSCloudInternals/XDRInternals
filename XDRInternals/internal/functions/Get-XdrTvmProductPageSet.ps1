@@ -75,7 +75,7 @@
         Write-Verbose "Fetching page $pageIndex"
 
         try {
-            $response = Invoke-RestMethod -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $Headers -ErrorAction Stop
+            $response = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $Headers -ErrorAction Stop
         } catch {
             throw [System.InvalidOperationException]::new("Failed to retrieve $DisplayName (page $pageIndex).", $_.Exception)
         }

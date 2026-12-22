@@ -393,7 +393,9 @@ function Invoke-XdrAzureDataExplorerTimedRequest {
 
     # Use a single cancellation token for DNS, connect, upload, headers and response body.
     $cancel = [Threading.CancellationTokenSource]::new($Remaining)
-    $client = [Net.Http.HttpClient]::new()
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
     $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
     $message = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($RequestParams.Method.ToUpperInvariant()), [uri]$RequestParams.Uri)
     $response = $null
@@ -466,7 +468,7 @@ function Invoke-XdrRetryingAzureRestMethod {
             if ($remaining) {
                 return Invoke-XdrAzureDataExplorerTimedRequest -RequestParams $RequestParams -Remaining $remaining
             }
-            return Invoke-RestMethod @RequestParams
+            return Invoke-XdrPortalRequest @RequestParams
         }
         catch {
             $statusCode = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $_.Exception.StatusCode }
@@ -532,7 +534,7 @@ function Invoke-XdrAzureDataExplorerRestRequest {
     }
 
     if ($TimeoutSec -gt 0) {
-        $requestParams['TimeoutSec'] = $TimeoutSec
+        $requestParams['TimeoutSeconds'] = $TimeoutSec
     }
 
     if ($Method -eq 'POST') {
@@ -600,7 +602,7 @@ function Invoke-XdrAzureResourceManagerRequest {
     }
 
     if ($TimeoutSec -gt 0) {
-        $requestParams['TimeoutSec'] = $TimeoutSec
+        $requestParams['TimeoutSeconds'] = $TimeoutSec
     }
 
     Invoke-XdrRetryingAzureRestMethod -RequestParams $requestParams -RequestUri $requestUri -RequestDescription 'Azure Resource Manager request' -RetryCount $RetryCount

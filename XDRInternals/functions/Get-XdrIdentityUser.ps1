@@ -154,7 +154,7 @@
 
         if ($null -eq $user) {
             # Call the resolve API
-            $resolveUri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/user/resolve"
+            $resolveUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/user/resolve"
             $resolveBody = @{
                 workloads       = $workloads
                 userIdentifiers = $userIdentifiers
@@ -164,7 +164,7 @@
             Write-Verbose "Request body: $($resolveBody | ConvertTo-Json -Depth 5 -Compress)"
 
             try {
-                $response = Invoke-RestMethod -Uri $resolveUri `
+                $response = Invoke-XdrPortalRequest -Uri $resolveUri `
                     -Method POST `
                     -ContentType "application/json" `
                     -Body ($resolveBody | ConvertTo-Json -Depth 10) `
@@ -239,13 +239,13 @@
 
         # Enrichment: Accounts
         Write-Verbose "Fetching cloud app accounts..."
-        $accountsUri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/accounts"
+        $accountsUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/accounts"
         $accountsBody = @{
             userIdentifiers = $fullIdentifiers
         }
 
         try {
-            $accountsResponse = Invoke-RestMethod -Uri $accountsUri `
+            $accountsResponse = Invoke-XdrPortalRequest -Uri $accountsUri `
                 -Method POST `
                 -ContentType "application/json" `
                 -Body ($accountsBody | ConvertTo-Json -Depth 10) `
@@ -274,7 +274,7 @@
             Write-Verbose 'Skipping activity period lookup because required identifiers are missing (ad, complexId, sid, or third-party identity pair).'
         } else {
             Write-Verbose "Fetching activity period..."
-            $activityUri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/user/activityPeriod"
+            $activityUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/user/activityPeriod"
             $activityBody = @{
                 CurrentFirstSeen = $user.firstSeen
                 CurrentLastSeen  = $user.lastSeen
@@ -282,7 +282,7 @@
             }
 
             try {
-                $activityResponse = Invoke-RestMethod -Uri $activityUri `
+                $activityResponse = Invoke-XdrPortalRequest -Uri $activityUri `
                     -Method POST `
                     -ContentType "application/json" `
                     -Body ($activityBody | ConvertTo-Json -Depth 10) `
@@ -307,7 +307,7 @@
 
         # Enrichment: Devices Count
         Write-Verbose "Fetching devices count..."
-        $devicesUri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/devices/count"
+        $devicesUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/devices/count"
         $devicesBody = @{
             userIdentifiers      = $fullIdentifiers
             adServiceAccountType = $user.adServiceAccountType
@@ -316,7 +316,7 @@
         }
 
         try {
-            $devicesResponse = Invoke-RestMethod -Uri $devicesUri `
+            $devicesResponse = Invoke-XdrPortalRequest -Uri $devicesUri `
                 -Method POST `
                 -ContentType "application/json" `
                 -Body ($devicesBody | ConvertTo-Json -Depth 10) `
@@ -339,10 +339,10 @@
             Write-Verbose "Fetching manager information..."
             $encodedManagerAd = [System.Uri]::EscapeDataString($managerAd)
             $encodedUserAad = [System.Uri]::EscapeDataString($userAad)
-            $managerUri = "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/manager?managerAd=$encodedManagerAd&userAad=$encodedUserAad"
+            $managerUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdi/identity/userapiservice/manager?managerAd=$encodedManagerAd&userAad=$encodedUserAad"
 
             try {
-                $managerResponse = Invoke-RestMethod -Uri $managerUri `
+                $managerResponse = Invoke-XdrPortalRequest -Uri $managerUri `
                     -Method GET `
                     -ContentType "application/json" `
                     -WebSession $script:session `

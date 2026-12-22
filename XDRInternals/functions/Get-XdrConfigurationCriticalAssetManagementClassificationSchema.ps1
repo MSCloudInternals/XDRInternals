@@ -108,10 +108,10 @@
                 Write-Verbose "Critical Asset Management schema cache is missing or expired"
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/querybuilder/schema"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/assetrules/querybuilder/schema"
             Write-Verbose "Retrieving Critical Asset Management schema"
 
-            $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             $schema = $response.schema
 
             Set-XdrCache -CacheKey $CacheKey -Value $schema -TTLMinutes 60

@@ -49,7 +49,7 @@
         }
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting"
     $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'advanced features'
     if ($null -eq $settings) {
         throw 'Expected a Defender XDR advanced features settings object.'

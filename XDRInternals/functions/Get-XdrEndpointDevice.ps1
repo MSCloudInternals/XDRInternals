@@ -110,11 +110,11 @@
                 }
             }
 
-            $DeviceUri = "https://security.microsoft.com/apiproxy/mtp/getMachine/machines?machineId=$DeviceId&idType=SenseMachineId&readFromCache=false&lookingBackIndays=180"
+            $DeviceUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/getMachine/machines?machineId=$DeviceId&idType=SenseMachineId&readFromCache=false&lookingBackIndays=180"
             Write-Verbose "Retrieving device details for DeviceId: $DeviceId"
 
             try {
-                $result = Invoke-RestMethod -Uri $DeviceUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $DeviceUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             } catch {
                 throw [System.InvalidOperationException]::new("Failed to retrieve device details for DeviceId '$DeviceId': $_", $_.Exception)
             }
@@ -127,14 +127,14 @@
             return $result
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/ndr/machines?hideLowFidelityDevices=$($HideLowFidelityDevices.ToString().ToLower())&lookingBackIndays=$LookingBackInDays&pageIndex=$PageIndex&pageSize=$PageSize&sortByField=$SortByField&sortOrder=$SortOrder"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/machines?hideLowFidelityDevices=$($HideLowFidelityDevices.ToString().ToLower())&lookingBackIndays=$LookingBackInDays&pageIndex=$PageIndex&pageSize=$PageSize&sortByField=$SortByField&sortOrder=$SortOrder"
 
         if ($PSBoundParameters.ContainsKey('MachineSearchPrefix')) {
             $Uri += "&machineSearchPrefix=$([System.Uri]::EscapeDataString($MachineSearchPrefix))"
         }
         try {
             Write-Verbose "Retrieving XDR Endpoint devices (Page: $PageIndex, Size: $PageSize, Sort: $SortByField $SortOrder$(if ($MachineSearchPrefix) { ", Search: $MachineSearchPrefix" }))"
-            $result = Invoke-RestMethod -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Method Get -Uri $Uri -ContentType "application/json" -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error -Exception $_.Exception -Message "Failed to retrieve endpoint devices: $_"
             return

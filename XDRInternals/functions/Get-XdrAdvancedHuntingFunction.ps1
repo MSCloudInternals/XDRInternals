@@ -68,10 +68,10 @@
         # If ID is specified, query the specific function directly
         if ($PSBoundParameters.ContainsKey('Id')) {
             Write-Verbose "Retrieving specific function with ID: $Id"
-            $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions/$Id"
-            
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions/$Id"
+
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Warning "No function found with ID: $Id"
@@ -89,11 +89,11 @@
             Write-Verbose "Force parameter specified, bypassing cache"
             Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction"
         }
-        
-        $Uri = "https://security.microsoft.com/apiproxy/hunting/huntingService/savedFunctions"
+
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions"
         Write-Verbose "Retrieving XDR Advanced Hunting functions"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
         } catch {
             Write-Error -ErrorRecord $_
             return

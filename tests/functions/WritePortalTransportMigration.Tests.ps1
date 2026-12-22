@@ -50,7 +50,7 @@
             }
 
             $dispatch = @{
-                'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
+                'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request')
                 'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
                 # Reports consumes the native status and response headers in the dispatch scope.
                 'Invoke-XdrKustainerRestRequest' = @('Invoke-RestMethod @request')
@@ -74,7 +74,7 @@
                 'Invoke-XdrRateLimitedBatch.ps1' = @('Invoke-XdrRateLimitedBatch: $BatchStartedScript', 'Invoke-XdrRateLimitedBatch: $ItemCompletedScript')
                 'TimelineCommon.ps1' = @('Test-XdrTimelineRegularSidecar: $testFileType', 'Open-XdrTimelinePrivatePartialFile: $mktemp')
                 'PortalTransport.ps1' = @('Invoke-XdrPaginatedPortalRequest: $BuildUri')
-                'Export-XdrToSentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
+                'Sentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
                 'AzureDataExplorer.ps1' = @('Select-XdrAzureDataExplorerDiscoveredValue: $DisplayScript')
             }
             $dotNetDispatch = @{
@@ -102,7 +102,7 @@
                 'Invoke-XdrRedirectCapturingWebRequest' = @{
                     File = 'PortalTransport.ps1'
                     Policy = '$legacyRequest.AllowAutoRedirect=$MaximumRedirection-gt0'
-                    Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()')
+                    Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()', '$legacyRequest.GetResponseAsync()')
                 }
             }
             $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

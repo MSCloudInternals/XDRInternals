@@ -57,7 +57,7 @@ Describe 'Transitive portal transport guardrail' {
         $pending.Count | Should -BeGreaterThan 0
 
         $dispatch = @{
-            'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
+            'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request')
             'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
             # Reports consumes the native status and response headers in the dispatch scope.
             'Invoke-XdrReportRequest' = @('Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders')
@@ -90,7 +90,7 @@ Describe 'Transitive portal transport guardrail' {
             'Invoke-XdrRedirectCapturingWebRequest' = @{
                 File = 'PortalTransport.ps1'
                 Policy = '$legacyRequest.AllowAutoRedirect=$MaximumRedirection-gt0'
-                Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()')
+                Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()', '$legacyRequest.GetResponseAsync()')
             }
         }
         $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

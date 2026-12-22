@@ -74,9 +74,10 @@
         [string]$Name,
 
         [Parameter()]
-        [datetime]$FromDate = (Get-Date).AddDays(-30),
+        [datetime]$FromDate,
 
         [Parameter()]
+        # Keep local time for half-hour rounding and the 30-day calendar lookback.
         [datetime]$ToDate = (Get-Date),
 
         [Parameter()]

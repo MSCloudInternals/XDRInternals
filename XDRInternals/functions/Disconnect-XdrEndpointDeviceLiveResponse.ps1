@@ -57,7 +57,8 @@
             $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
 
             # Clear script-scoped session if it matches
-            if ((Test-Path variable:script:LiveResponseSession) -and $script:LiveResponseSession -and $script:LiveResponseSession.SessionId -eq $SessionId) {
+            $activeSession = $ExecutionContext.SessionState.PSVariable.GetValue('script:LiveResponseSession')
+            if ($activeSession -and $activeSession.SessionId -eq $SessionId) {
                 $script:LiveResponseSession = $null
             }
 

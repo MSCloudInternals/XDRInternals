@@ -79,14 +79,53 @@
         throw 'SkipHttpErrorCheck requires RawResponse.'
     }
 
+    $modernWebCmdlets = $PSVersionTable.PSVersion.Major -ge 6
+    if (-not $modernWebCmdlets -and ($SkipHttpErrorCheck -or $CheckWriteStatus)) {
+        # Native Windows PowerShell web cmdlets can record a redirect response body
+        # before the caller can handle it. Capture the response directly instead.
+        $legacyContentType = if ($PSBoundParameters.ContainsKey('Body') -or $PSBoundParameters.ContainsKey('ContentType')) {
+            $ContentType
+        }
+        $response = Invoke-XdrRedirectCapturingWebRequest -Uri $Uri -Method $Method -Session $WebSession -Body $Body `
+            -Headers $Headers -ContentType $legacyContentType -AllowHttpErrorResponse -LegacyPortalRequest `
+            -DiscardRedirectContent:$CheckWriteStatus -TimeoutSeconds $TimeoutSeconds
+        if ($RawResponse) { return $response }
+
+        $status = $response.StatusCode
+        if ($status -ge 300) {
+            $exception = [InvalidOperationException]::new("Response status code does not indicate success: $status.")
+            $exception.Data['XdrHttpStatusCode'] = $status
+            if ($status -ge 400) { $exception.Data['XdrHttpHeaders'] = $response.Headers }
+            $record = [System.Management.Automation.ErrorRecord]::new(
+                $exception, 'WebCmdletWebResponseException', 'InvalidOperation', $Uri
+            )
+            if ($status -ge 400 -and $response.Content) {
+                $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($response.Content)
+            }
+            $PSCmdlet.ThrowTerminatingError($record)
+        }
+        $content = $response.Content
+        if ($content -match '^\s*[\[{]') {
+            $content = ConvertFrom-Json -InputObject $content -ErrorAction Stop
+        } elseif ($content -match '^\s*<') {
+            try { $content = [xml]$content } catch { $Error.Remove($_) }
+        }
+        $PSCmdlet.WriteObject($content, $false)
+        return
+    }
+
     $request = @{
         Uri = $Uri
         Method = $Method
         MaximumRedirection = 0
-        MaximumRetryCount = 0
         ErrorAction = 'Stop'
         Verbose = $false
         Debug = $false
+    }
+    if ($modernWebCmdlets) {
+        $request.MaximumRetryCount = 0
+    } else {
+        $request.UseBasicParsing = $true
     }
     if ($null -ne $WebSession) { $request.WebSession = $WebSession }
     if ($null -ne $Headers) { $request.Headers = $Headers }
@@ -110,12 +149,12 @@
     }
 
     $previousRedirectLimit = $WebSession.MaximumRedirection
-    $previousRetryLimit = $WebSession.MaximumRetryCount
+    if ($modernWebCmdlets) { $previousRetryLimit = $WebSession.MaximumRetryCount }
     $originalHeaders = $WebSession.Headers
     try {
         if ($null -ne $WebSession) {
             # Zero in the splat alone does not override session retry settings.
-            $WebSession.MaximumRetryCount = 0
+            if ($modernWebCmdlets) { $WebSession.MaximumRetryCount = 0 }
             # Both web cmdlets merge per-request headers into the supplied session.
             $WebSession.Headers = [System.Collections.Generic.Dictionary[string, string]]::new(
                 $originalHeaders, $originalHeaders.get_Comparer()
@@ -127,7 +166,8 @@
                 # blocked, even when the original HTTP response is returned.
                 $request.ErrorAction = 'Ignore'
             }
-            Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck
+            if ($modernWebCmdlets) { $request.SkipHttpErrorCheck = [bool]$SkipHttpErrorCheck }
+            Invoke-WebRequest @request
         } elseif (-not $CheckWriteStatus) {
             Invoke-RestMethod @request
         } else {
@@ -170,7 +210,7 @@
     } finally {
         if ($null -ne $WebSession) {
             $WebSession.MaximumRedirection = $previousRedirectLimit
-            $WebSession.MaximumRetryCount = $previousRetryLimit
+            if ($modernWebCmdlets) { $WebSession.MaximumRetryCount = $previousRetryLimit }
             $WebSession.Headers = $originalHeaders
         }
     }
@@ -185,15 +225,23 @@ function Invoke-XdrRedirectCapturingWebRequest {
         $Headers,
         [string]$ContentType,
         [int]$MaximumRedirection = 0,
-        [switch]$AllowHttpErrorResponse
+        [switch]$AllowHttpErrorResponse,
+        [switch]$LegacyPortalRequest,
+        [switch]$DiscardRedirectContent,
+        [int]$TimeoutSeconds
     )
 
     $supportsSkipHttpError = (Get-Command Invoke-WebRequest -ErrorAction Stop).Parameters.ContainsKey('SkipHttpErrorCheck')
-    if (-not $supportsSkipHttpError) {
+    if ($LegacyPortalRequest -or -not $supportsSkipHttpError) {
         $legacyResponse = $null
         try {
             $legacyRequest = [Net.HttpWebRequest]::Create($Uri)
-            $legacyRequest.Method = $Method
+            $legacyRequest.Method = $Method.ToUpperInvariant()
+            if ($TimeoutSeconds -gt 0) {
+                $timeoutMilliseconds = [int][math]::Min([long]$TimeoutSeconds * 1000, [int]::MaxValue)
+                $legacyRequest.Timeout = $timeoutMilliseconds
+                $legacyRequest.ReadWriteTimeout = $timeoutMilliseconds
+            }
             $legacyRequest.AllowAutoRedirect = $MaximumRedirection -gt 0
             if ($MaximumRedirection -gt 0) {
                 $legacyRequest.MaximumAutomaticRedirections = $MaximumRedirection
@@ -230,21 +278,52 @@ function Invoke-XdrRedirectCapturingWebRequest {
                 [byte[]]$bytes = if ($Body -is [byte[]]) { $Body } else { [Text.Encoding]::UTF8.GetBytes([string]$Body) }
                 $legacyRequest.ContentLength = $bytes.Length
                 if ($bytes.Length -gt 0) {
-                    $requestStream = $legacyRequest.GetRequestStream()
+                    if ($LegacyPortalRequest) {
+                        # .NET Framework requires matching request-stream and response modes.
+                        $pendingStream = $legacyRequest.GetRequestStreamAsync()
+                        if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($pendingStream), $legacyRequest.Timeout) -lt 0) {
+                            $legacyRequest.Abort()
+                            throw [TimeoutException]::new('Timed out opening the Defender request stream.')
+                        }
+                        $requestStream = $pendingStream.GetAwaiter().GetResult()
+                    } else {
+                        $requestStream = $legacyRequest.GetRequestStream()
+                    }
                     try { $requestStream.Write($bytes, 0, $bytes.Length) }
                     finally { $requestStream.Dispose() }
                 }
             }
 
-            try {
-                $legacyResponse = $legacyRequest.GetResponse()
-            } catch [Net.WebException] {
-                $legacyResponse = $_.Exception.GetBaseException().Response
-                $Error.Remove($_)
+            if ($LegacyPortalRequest) {
+                # Inspect a faulted task without throwing the HTTP error into PowerShell's error collections.
+                $pendingResponse = $legacyRequest.GetResponseAsync()
+                if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($pendingResponse), $legacyRequest.Timeout) -lt 0) {
+                    $legacyRequest.Abort()
+                    throw [TimeoutException]::new('Timed out waiting for the Defender response.')
+                }
+                if ($pendingResponse.IsFaulted) {
+                    $webException = $pendingResponse.Exception.InnerException
+                    if ($webException -isnot [Net.WebException] -or -not $webException.Response) { throw $webException }
+                    $legacyResponse = $webException.Response
+                } else {
+                    $legacyResponse = $pendingResponse.GetAwaiter().GetResult()
+                }
+            } else {
+                try {
+                    $legacyResponse = $legacyRequest.GetResponse()
+                } catch [Net.WebException] {
+                    $webException = $_.Exception
+                    while ($null -ne $webException -and $webException -isnot [Net.WebException]) { $webException = $webException.InnerException }
+                    $legacyResponse = $webException.Response
+                    $Error.Remove($_)
+                }
             }
             if ($legacyResponse) {
                 $status = [int]$legacyResponse.StatusCode
                 if (($status -ge 200 -and $status -lt 400) -or ($AllowHttpErrorResponse -and $status -ge 400 -and $status -lt 600)) {
+                    if ($DiscardRedirectContent -and $status -ge 300 -and $status -lt 400) {
+                        return [pscustomobject]@{ StatusCode = $status }
+                    }
                     $responseHeaders = @{}
                     foreach ($name in $legacyResponse.Headers.AllKeys) {
                         $responseHeaders[$name] = $legacyResponse.Headers.GetValues($name)
@@ -265,6 +344,9 @@ function Invoke-XdrRedirectCapturingWebRequest {
                         $buffer = [IO.MemoryStream]::new()
                         try {
                             $stream.CopyTo($buffer)
+                            if ($LegacyPortalRequest -and $legacyResponse.ContentLength -gt $buffer.Length) {
+                                throw [IO.IOException]::new('The Defender response ended before its declared content length.')
+                            }
                             $buffer.Position = 0
                             $reader = [IO.StreamReader]::new($buffer, $encoding, $true, 1024, $true)
                             try { $response.Content = $reader.ReadToEnd() }
@@ -284,10 +366,12 @@ function Invoke-XdrRedirectCapturingWebRequest {
                 }
             }
         } catch {
+            if ($LegacyPortalRequest) { throw }
             $Error.Remove($_)
         } finally {
             if ($legacyResponse) { $legacyResponse.Close() }
         }
+        if ($LegacyPortalRequest) { throw 'The Defender web request failed.' }
         throw 'Authentication web request failed.'
     }
 
@@ -673,18 +757,25 @@ function Invoke-XdrPortalWriteRequest {
         Invoke-XdrPortalRequest @PSBoundParameters -CheckWriteStatus
     } catch {
         $exception = $_.Exception
-        $status = [int]$(if ($null -ne $exception.StatusCode) { $exception.StatusCode } else { $exception.Response.StatusCode })
+        $transportException = $exception
+        while ($transportException -is [System.Management.Automation.MethodInvocationException] -and $transportException.InnerException) {
+            $transportException = $transportException.InnerException
+        }
+        $status = [int]$(if ($null -ne $transportException.StatusCode) { $transportException.StatusCode } else { $transportException.Response.StatusCode })
+        if ($transportException.Data.Contains('XdrHttpStatusCode')) { $status = [int]$transportException.Data['XdrHttpStatusCode'] }
         if ($status -ge 300 -and $status -lt 400) {
             $reason = "Defender returned HTTP $status."
         } elseif ($status -ne 0) {
             throw
-        } elseif ($exception -is [TimeoutException] -or
-            ($exception -is [OperationCanceledException] -and $exception.InnerException -is [TimeoutException])) {
+        } elseif ($transportException -is [TimeoutException] -or
+            ($transportException -is [Net.WebException] -and $transportException.Status -eq [Net.WebExceptionStatus]::Timeout) -or
+            ($transportException -is [OperationCanceledException] -and $transportException.InnerException -is [TimeoutException])) {
             $reason = 'The Defender request timed out.'
-        } elseif ($exception -is [System.IO.IOException] -or
-            $exception.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
-            ([string]$exception.HttpRequestError -in '', 'Unknown' -and
-                $exception -is [System.Net.Http.HttpRequestException] -and $exception.InnerException -is [System.IO.IOException])) {
+        } elseif ($transportException -is [System.IO.IOException] -or
+            ($transportException -is [Net.WebException] -and $transportException.Status -in 'ConnectionClosed', 'ReceiveFailure', 'KeepAliveFailure') -or
+            $transportException.HttpRequestError -in 'ResponseEnded', 'InvalidResponse', 'HttpProtocolError', 'ConfigurationLimitExceeded' -or
+            ([string]$transportException.HttpRequestError -in '', 'Unknown' -and
+                $transportException.GetType().FullName -eq 'System.Net.Http.HttpRequestException' -and $transportException.InnerException -is [System.IO.IOException])) {
             $reason = 'The Defender response was interrupted or could not be read.'
         } else {
             throw
@@ -814,11 +905,11 @@ function Get-XdrRequestContextSnapshot {
     [CmdletBinding()]
     param ()
 
-    if (-not (Test-Path variable:script:session) -or $null -eq $script:session) {
+    if ($null -eq $ExecutionContext.SessionState.PSVariable.GetValue('script:session')) {
         throw 'No active XDR web session is available. Authenticate first.'
     }
 
-    if (-not (Test-Path variable:script:headers) -or $null -eq $script:headers) {
+    if ($null -eq $ExecutionContext.SessionState.PSVariable.GetValue('script:headers')) {
         throw 'No active XDR request headers are available. Authenticate first.'
     }
 
@@ -864,8 +955,9 @@ function Get-XdrPortalBaseUrl {
     .OUTPUTS
         System.String
     #>
-    if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
-        return "$($script:XdrBaseUrl)".TrimEnd('/')
+    $baseUrl = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrBaseUrl')
+    if ($baseUrl) {
+        return "$baseUrl".TrimEnd('/')
     }
 
     'https://security.microsoft.com'
@@ -974,4 +1066,116 @@ function Initialize-XdrCollectionReadConnection {
     Update-XdrConnectionSettings -ErrorAction Stop
     Assert-XdrPortalConnection -Connection $connection
     $connection
+}
+
+function Get-XdrDefaultUserAgent {
+    <#
+    .SYNOPSIS
+        Returns the default browser-compatible User-Agent string used by non-browser auth flows.
+
+    .DESCRIPTION
+        Returns the shared Windows Edge-style User-Agent string used by the non-browser
+        authentication helpers when the caller does not explicitly override -UserAgent.
+        This avoids the native PowerShell User-Agent, which can be blocked by Conditional Access.
+
+    .OUTPUTS
+        String. The default User-Agent value.
+
+    .EXAMPLE
+        Get-XdrDefaultUserAgent
+
+        Returns the default browser-compatible User-Agent string.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param()
+
+    # The native WebRequestSession default advertises PowerShell/<version>, which can be blocked by Conditional Access.
+    # Use a browser-compatible Windows Edge UA for the non-browser auth flows unless the caller explicitly overrides it.
+    return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'
+}
+
+function Get-XdrParsedErrorDetail {
+    <#
+    .SYNOPSIS
+        Parses structured error details from an ErrorRecord.
+
+    .DESCRIPTION
+        Attempts to parse JSON content from ErrorDetails.Message first, then
+        falls back to Exception.Message. Handles non-standard numeric literals
+        returned by some services (Infinity, -Infinity, NaN).
+
+    .PARAMETER ErrorRecord
+        The ErrorRecord to parse.
+
+    .EXAMPLE
+        try {
+            Invoke-RestMethod -Uri "https://example.test/api" -ErrorAction Stop
+        } catch {
+            $detail = Get-XdrParsedErrorDetail -ErrorRecord $_
+        }
+        Parses structured JSON error details from a caught error when available.
+
+    .OUTPUTS
+        Object
+        Returns a deserialized object when parsing succeeds, otherwise $null.
+    #>
+    [OutputType([object])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+
+    $message = $null
+    if ($ErrorRecord -and $ErrorRecord.ErrorDetails -and $ErrorRecord.ErrorDetails.Message) {
+        $message = "$($ErrorRecord.ErrorDetails.Message)"
+    } elseif ($ErrorRecord -and $ErrorRecord.Exception -and $ErrorRecord.Exception.Message) {
+        $message = "$($ErrorRecord.Exception.Message)"
+    }
+
+    if ([string]::IsNullOrWhiteSpace($message)) {
+        return $null
+    }
+
+    try {
+        return ($message | ConvertFrom-Json -ErrorAction Stop)
+    } catch {
+        $sanitized = $message -replace '(:\s*)Infinity(?=[,}\]])', '$1null'
+        $sanitized = $sanitized -replace '(:\s*)-Infinity(?=[,}\]])', '$1null'
+        $sanitized = $sanitized -replace '(:\s*)NaN(?=[,}\]])', '$1null'
+        try {
+            return ($sanitized | ConvertFrom-Json -ErrorAction Stop)
+        } catch {
+            return $null
+        }
+    }
+}
+
+function Get-XdrEndpointFeatureConfiguration {
+    <#
+    .SYNOPSIS
+        Reads current Endpoint feature settings directly from Defender.
+
+    .DESCRIPTION
+        Reads Advanced Features or Live Response settings without updating the module cache.
+
+    .PARAMETER Area
+        The group of Endpoint settings to retrieve.
+
+    .EXAMPLE
+        Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateSet('AdvancedFeatures', 'LiveResponse')]
+        [string]$Area
+    )
+
+    $uri = switch ($Area) {
+        'AdvancedFeatures' { '/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' }
+        'LiveResponse' { '/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true' }
+    }
+    Invoke-XdrPortalRequest -Uri "$(Get-XdrPortalBaseUrl)$uri" -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
 }

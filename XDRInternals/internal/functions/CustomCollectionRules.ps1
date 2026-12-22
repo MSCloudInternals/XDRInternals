@@ -136,3 +136,222 @@ function Resolve-XdrCustomCollectionRuleTagPayload {
 
     return ,$Tags
 }
+
+function ConvertTo-CustomCollectionYaml {
+    <#
+    .SYNOPSIS
+        Converts custom collection rules to YAML format.
+
+    .DESCRIPTION
+        Internal helper function to convert rule objects to YAML format using ConvertTo-Yaml.
+
+    .PARAMETER Rules
+        Array of rule objects to convert.
+    #>
+    [OutputType([System.String])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Rules
+    )
+
+    if ($Rules.Count -eq 0) {
+        return "# No custom collection rules found"
+    }
+
+    $yamlOutput = [System.Text.StringBuilder]::new()
+
+    foreach ($rule in $Rules) {
+        # Add rule header with separator
+        if ($yamlOutput.Length -gt 0) {
+            [void]$yamlOutput.AppendLine("---")
+        }
+
+        # Prepare rule object for YAML conversion (exclude metadata, only keep schema fields)
+        $yamlRule = [ordered]@{ name = $rule.ruleName }
+
+        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
+            $yamlRule.description = $rule.ruleDescription
+        }
+
+        $yamlRule.enabled = $rule.isEnabled
+        $yamlRule.platform = $rule.platform
+        $yamlRule.scope = $rule.scope
+
+        # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
+        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+            $yamlRule.tags = $rule.tags
+        }
+
+        $yamlRule.table = $rule.table
+        $yamlRule.actionType = $rule.actionType
+
+        # Convert filters to simplified format (remove expressionType properties)
+        $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters
+
+        # Convert to YAML
+        $ruleYaml = ConvertTo-Yaml -Data $yamlRule
+        [void]$yamlOutput.Append($ruleYaml)
+
+        # Add metadata as comments
+        [void]$yamlOutput.AppendLine("# Metadata:")
+        [void]$yamlOutput.AppendLine("# ruleId: $($rule.ruleId)")
+        [void]$yamlOutput.AppendLine("# createdBy: $($rule.createdBy)")
+        [void]$yamlOutput.AppendLine("# creationDateTimeUtc: $($rule.creationDateTimeUtc)")
+        [void]$yamlOutput.AppendLine("# lastModifiedBy: $($rule.lastModifiedBy)")
+        [void]$yamlOutput.AppendLine("# lastModificationDateTimeUtc: $($rule.lastModificationDateTimeUtc)")
+        [void]$yamlOutput.AppendLine("# version: $($rule.version)")
+    }
+
+    return $yamlOutput.ToString()
+}
+
+function ConvertTo-YamlFilterFormat {
+    <#
+    .SYNOPSIS
+        Converts API filter format to simplified YAML format.
+
+    .DESCRIPTION
+        Removes expressionType properties and simplifies the filter structure for YAML export.
+
+    .PARAMETER Expression
+        The filter expression object to convert.
+    #>
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [object]$Expression
+    )
+
+    $result = [ordered]@{
+        operator    = $Expression.operator
+        expressions = @()
+    }
+
+    foreach ($expr in $Expression.expressions) {
+        if ($expr.expressionType -eq "Predicate") {
+            # Predicate expression - remove expressionType
+            $result.expressions += [ordered]@{
+                source = $expr.source
+                filter = $expr.filter
+                values = $expr.values
+            }
+        } elseif ($expr.expressionType -eq "Nested") {
+            # Nested group - recurse and wrap in group key
+            $result.expressions += [ordered]@{
+                group = ConvertTo-YamlFilterFormat -Expression $expr
+            }
+        }
+    }
+
+    return $result
+}
+
+function ConvertTo-ApiFilterFormat {
+    <#
+    .SYNOPSIS
+        Converts filter object to API format with expressionType properties.
+
+    .DESCRIPTION
+        Recursively processes filter expressions and adds expressionType properties.
+
+    .PARAMETER Filters
+        Filter object from YAML (PSCustomObject or Hashtable).
+
+    .EXAMPLE
+        $filter = @{
+            operator = "AND"
+            expressions = @(
+                @{
+                    source = "severity"
+                    filter = "equals"
+                    values = "high"
+                },
+                @{
+                    group = @{
+                        operator = "OR"
+                        expressions = @(
+                            @{
+                                source = "status"
+                                filter = "equals"
+                                values = @("active", "inProgress")
+                            },
+                            @{
+                                source = "assignedTo"
+                                filter = "equals"
+                                values = "john.doe"
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        $apiFilter = ConvertTo-ApiFilterFormat -Filters $filter
+        Converts the filter object to the API format.
+
+    .OUTPUTS
+        Hashtable
+        Returns the filter object formatted for API consumption.
+    #>
+    [OutputType([System.Collections.Hashtable])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [object]$Filters
+    )
+
+    # Convert PSCustomObject to hashtable for easier processing
+    if ($Filters -is [System.Management.Automation.PSCustomObject]) {
+        $filtersHash = @{}
+        foreach ($prop in $Filters.PSObject.Properties) {
+            $filtersHash[$prop.Name] = $prop.Value
+        }
+    } else {
+        $filtersHash = $Filters
+    }
+
+    $result = @{
+        operator       = $filtersHash.operator
+        expressionType = "Nested"
+        expressions    = [System.Collections.Generic.List[object]]::new()
+    }
+
+    if ($filtersHash.ContainsKey('expressions') -and $filtersHash.expressions) {
+        foreach ($expr in $filtersHash.expressions) {
+            # Convert expression to hashtable if it's a PSCustomObject
+            if ($expr -is [System.Management.Automation.PSCustomObject]) {
+                $exprHash = @{}
+                foreach ($prop in $expr.PSObject.Properties) {
+                    $exprHash[$prop.Name] = $prop.Value
+                }
+            } else {
+                $exprHash = $expr
+            }
+
+            if ($exprHash.ContainsKey('source')) {
+                # Predicate expression
+                $values = $exprHash.values
+                # Preserve lists and wrap scalar values
+                if ($values -isnot [System.Collections.IList]) {
+                    $values = @($values)
+                }
+
+                $predicate = @{
+                    expressionType = "Predicate"
+                    source         = $exprHash.source
+                    filter         = $exprHash.filter
+                    values         = $values
+                }
+                [void]$result.expressions.Add($predicate)
+            } elseif ($exprHash.ContainsKey('group')) {
+                # Nested group
+                $nestedGroup = ConvertTo-ApiFilterFormat -Filters $exprHash.group
+                [void]$result.expressions.Add($nestedGroup)
+            }
+        }
+    }
+
+    return $result
+}

@@ -668,7 +668,7 @@
         )
         $totalPartBytes = [long](($manifest.Chunks | ForEach-Object { [long]$_.FileBytes } | Measure-Object -Sum).Sum)
         $requiredMergeBytes = $totalPartBytes + [long][math]::Max([long]64MB, [long][math]::Ceiling($totalPartBytes * 0.05))
-        $outputDrive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($outputPath))
+        $outputDrive = [System.IO.DriveInfo]::new($outputDirectory)
         if ($outputDrive.AvailableFreeSpace -lt $requiredMergeBytes) {
             $manifest.State = 'Failed'
             $manifest.Summary = [ordered]@{ Error = 'Insufficient disk space to finalize the identity timeline export.' }

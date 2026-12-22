@@ -887,7 +887,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
 
     It 'publishes merged NDJSON with owner-only permissions' -Skip:$IsWindows {
         $path = Join-Path $TestDrive 'private-merge.ndjson'
-        $null = Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-01T01:00:00Z' -Path $path
+        $null = Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01T00:00:00Z' -ToDate '2026-01-01T01:00:00Z' -Path $path
         if ([Environment]::Version.Major -ge 7) {
             [IO.File]::GetUnixFileMode($path) | Should -Be ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
         }
@@ -920,7 +920,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
             Mock Merge-XdrTimelineNdjsonPart { throw 'destination capacity accepted' } -ModuleName XDRInternals
             $expected = if ($destinationFree -gt $rootFree) { '*destination capacity accepted*' } else { '*requires at least*GiB free*' }
             {
-                Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01' -ToDate '2026-01-01T01:00:00Z' `
+                Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01T00:00:00Z' -ToDate '2026-01-01T01:00:00Z' `
                     -Filters @{ testBytes = $claimed } -Path (Join-Path $folder 'mount.ndjson')
             } | Should -Throw -ExpectedMessage $expected
         }
@@ -1184,7 +1184,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
 
     It 'loads a manifest with an optional false collision marker' {
         $path = Join-Path $TestDrive 'no-collision.ndjson'
-        $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-01T01:00:00Z'; Path = $path }
+        $request = @{ FromDate = '2026-01-01T00:00:00Z'; ToDate = '2026-01-01T01:00:00Z'; Path = $path }
         $null = Export-XdrCloudAppsActivityTimeline @request
         $manifest = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText("$path.manifest.json"))
         $manifest.Chunks[0].OwnershipCollision = $false

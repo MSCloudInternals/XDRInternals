@@ -70,6 +70,29 @@ Describe 'Transitive portal transport guardrail' {
             'Invoke-XdrReportRequest' = 'Reports.ps1'
             'Get-XdrEndpointDeviceActionResult' = 'Get-XdrEndpointDeviceActionResult.ps1'
         }
+        $dotNetDispatch = @{
+            'Invoke-XdrAzureDataExplorerTimedRequest' = @{
+                File = 'AzureDataExplorer.ps1'
+                Policy = '$handler.AllowAutoRedirect=$false'
+                Calls = @('[Net.Http.HttpClient]::new($handler)', '$client.SendAsync($message,$cancel.Token)')
+            }
+            'New-XdrTimelineHttpClient' = @{
+                File = 'TimelineCommon.ps1'
+                Policy = '$handler.AllowAutoRedirect=$false'
+                # Explicitly injected message handlers are used by worker tests.
+                Calls = @('[System.Net.Http.HttpClient]::new($handler,$true)', '[System.Net.Http.HttpClient]::new($MessageHandler,$false)')
+            }
+            'Invoke-XdrTimelineJsonPost' = @{
+                File = 'TimelineCommon.ps1'
+                # Production callers use the redirect-disabled timeline client.
+                Calls = @('$HttpClient.SendAsync($httpRequest,[System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,$linkedCts.Token)')
+            }
+            'Invoke-XdrRedirectCapturingWebRequest' = @{
+                File = 'PortalTransport.ps1'
+                Policy = '$legacyRequest.AllowAutoRedirect=$MaximumRedirection-gt0'
+                Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()')
+            }
+        }
         $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $findings = while ($pending.Count -gt 0) {
             $entry = $functions[$pending.Dequeue()]
@@ -80,9 +103,42 @@ Describe 'Transitive portal transport guardrail' {
                 if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -ne 'Get-XdrEndpointDeviceTimeline') {
                     $pending.Enqueue($name)
                 }
+                if ($name -eq 'Invoke-XdrRedirectCapturingWebRequest' -and
+                    ('MaximumRedirection' -in $command.CommandElements.ParameterName -or $command.CommandElements.Splatted -contains $true)) {
+                    "$($entry.File) line $($command.Extent.StartLineNumber) can override the authentication redirect limit"
+                }
                 if ($name -notin 'Invoke-RestMethod', 'Invoke-WebRequest', 'irm', 'iwr') { continue }
                 if ($entry.File -eq $dispatchFiles[$entry.Name] -and $command.Extent.Text -cin $dispatch[$entry.Name]) { continue }
                 "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
+            }
+            $approved = $dotNetDispatch[$entry.Name]
+            $httpCalls = $entry.Body.FindAll({
+                param($node)
+                if ($node -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst]) { return $false }
+                $node.Member.Value -in 'Send', 'SendAsync', 'GetAsync', 'PostAsync', 'PutAsync', 'PatchAsync', 'DeleteAsync',
+                    'GetStringAsync', 'GetByteArrayAsync', 'GetStreamAsync', 'GetResponse', 'GetResponseAsync', 'BeginGetResponse' -or
+                    ($node.Static -and $node.Member.Value -in 'new', 'Create', 'CreateHttp' -and
+                        $node.Expression.TypeName.FullName -match '(?:^|\.)(?:HttpClient|HttpWebRequest|WebRequest)$')
+            }, $true)
+            foreach ($call in $httpCalls) {
+                $expression = $call.Extent.Text -replace '\s', ''
+                if ($entry.File -eq $approved.File -and $expression -cin $approved.Calls) { continue }
+                "$($entry.File) line $($call.Extent.StartLineNumber) uses unapproved .NET HTTP dispatch in $($entry.Name)"
+            }
+            if ($approved.Policy) {
+                $redirectPolicies = @($entry.Body.FindAll({
+                    $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                        $args[0].Left.Member.Value -eq 'AllowAutoRedirect'
+                }, $true))
+                if ($redirectPolicies.Count -ne 1 -or ($redirectPolicies[0].Extent.Text -replace '\s', '') -cne $approved.Policy) {
+                    "$($entry.File) has an unexpected .NET redirect policy in $($entry.Name)"
+                }
+            }
+            if ($entry.Name -eq 'Invoke-XdrRedirectCapturingWebRequest') {
+                $redirectParameter = $entry.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaximumRedirection' }
+                if ($redirectParameter.DefaultValue.Extent.Text -cne '0') {
+                    "$($entry.File) no longer defaults to capturing redirects"
+                }
             }
             $strings = $entry.Body.FindAll({
                 $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
@@ -581,6 +637,60 @@ Describe 'Tenant context refresh on a configured portal' {
                 if ($originalBase) { $script:XdrBaseUrl = $originalBaseValue }
                 else { Remove-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue }
             }
+        }
+    }
+}
+
+Describe 'Azure Data Explorer ingestion status redirect policy' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.TimelineTestHelpers.ps1')
+    }
+
+    It 'handles HTTP <Status> with WaitForCompletion=<Wait> in one request' -ForEach @(
+        @{ Status = 302; Wait = $false }
+        @{ Status = 302; Wait = $true }
+        @{ Status = 200; Wait = $false }
+        @{ Status = 200; Wait = $true }
+    ) {
+        $server = Open-XdrTimelineLoopbackServer -State @{ Status = $Status } -Handler {
+            param($Request, $State)
+            if ($State.Status -eq 302 -and $Request.Path -ne '/result') {
+                return @{ StatusCode = 302; Headers = @{ Location = '/result' } }
+            }
+            @{ StatusCode = 200; Body = '{"status":{"Succeeded":1}}' }
+        }
+        try {
+            $connection = @{
+                ClusterUri = [uri]$server.BaseUrl
+                IngestionUri = [uri]$server.BaseUrl
+                Database = 'fixture'
+                AccessToken = 'fixture-token'
+            }
+            Mock Get-XdrAzureDataExplorerConnection { $connection } -ModuleName XDRInternals
+            $arguments = @{
+                TableName = 'FixtureTable'
+                OperationId = 'fixture-operation'
+                WaitForCompletion = $Wait
+                TimeoutMinutes = 1
+                PollingIntervalSeconds = 1
+                ErrorAction = 'Stop'
+            }
+            if ($Status -eq 302) {
+                if ($Wait) {
+                    { Get-XdrAzureDataExplorerIngestionStatus @arguments } | Should -Throw '*Azure Data Explorer returned HTTP 302*'
+                } else {
+                    { Get-XdrAzureDataExplorerIngestionStatus @arguments } | Should -Throw
+                }
+            } else {
+                $result = @(Get-XdrAzureDataExplorerIngestionStatus @arguments)
+                $result | Should -HaveCount 1
+                $result[0].Status | Should -BeExactly 'Succeeded'
+            }
+            $requests = $server.Requests.ToArray()
+            $requests | Should -HaveCount 1
+            $requests[0].Path | Should -BeExactly '/v1/rest/ingestion/queued/fixture/FixtureTable/fixture-operation'
+        } finally {
+            Close-XdrTimelineLoopbackServer -Server $server
         }
     }
 }

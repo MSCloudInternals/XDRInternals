@@ -393,7 +393,9 @@ function Invoke-XdrAzureDataExplorerTimedRequest {
 
     # Use a single cancellation token for DNS, connect, upload, headers and response body.
     $cancel = [Threading.CancellationTokenSource]::new($Remaining)
-    $client = [Net.Http.HttpClient]::new()
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
     $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
     $message = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($RequestParams.Method.ToUpperInvariant()), [uri]$RequestParams.Uri)
     $response = $null

@@ -1,93 +1,222 @@
 ﻿Describe 'Public cmdlet transitive portal transport guardrail' {
-    It 'routes native HTTP calls from non-auth public cmdlets through the approved dispatch sites' {
-        $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
-        $publicPath = (Resolve-Path -LiteralPath (Join-Path $moduleRoot 'functions')).Path
-        $internalPath = Join-Path $moduleRoot 'internal/functions'
-        $excluded = @(
-            'Get-XdrEndpointDeviceTimeline', 'Export-XdrEndpointDeviceTimeline'
-            'Connect-XdrByBrowser', 'Connect-XdrByCredential', 'Connect-XdrByEstsCookie'
-            'Connect-XdrByPhoneSignIn', 'Connect-XdrBySoftwarePasskey', 'Connect-XdrBySSO'
-            'Connect-XdrByTemporaryAccessPass', 'Set-XdrConnectionSettings', 'Invoke-XdrRestMethod'
-        )
-        $functions = @{}
-        $pending = [Collections.Generic.Queue[string]]::new()
-        foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter '*.ps1' -File -Recurse) {
-            $parseErrors = $null
-            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
-            $parseErrors | Should -BeNullOrEmpty
-            foreach ($definition in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-                $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name }
-                $functions[$definition.Name] = $entry
-                foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
-                    if ($attribute.TypeName.Name -notin 'Alias', 'AliasAttribute', 'System.Management.Automation.AliasAttribute') { continue }
-                    foreach ($argument in $attribute.PositionalArguments) {
-                        $functions[$argument.Value] = $entry
+    BeforeAll {
+        function Find-PortalTransportViolation {
+            param([string]$Probe)
+
+            $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
+            $publicPath = (Resolve-Path -LiteralPath (Join-Path $moduleRoot 'functions')).Path
+            $internalPath = Join-Path $moduleRoot 'internal/functions'
+            $excluded = @(
+                'Get-XdrEndpointDeviceTimeline', 'Export-XdrEndpointDeviceTimeline'
+                'Connect-XdrByBrowser', 'Connect-XdrByCredential', 'Connect-XdrByEstsCookie'
+                'Connect-XdrByPhoneSignIn', 'Connect-XdrBySoftwarePasskey', 'Connect-XdrBySSO'
+                'Connect-XdrByTemporaryAccessPass', 'Set-XdrConnectionSettings', 'Invoke-XdrRestMethod'
+            )
+            $functions = @{}
+            $pending = [Collections.Generic.Queue[string]]::new()
+            foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter '*.ps1' -File -Recurse) {
+                $parseErrors = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
+                $parseErrors | Should -BeNullOrEmpty
+                foreach ($definition in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+                    $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name }
+                    $functions[$definition.Name] = $entry
+                    foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
+                        if ($attribute.TypeName.Name -notin 'Alias', 'AliasAttribute', 'System.Management.Automation.AliasAttribute') { continue }
+                        foreach ($argument in $attribute.PositionalArguments) {
+                            $functions[$argument.Value] = $entry
+                        }
+                    }
+                    if ($file.DirectoryName -eq $publicPath -and
+                        $file.BaseName -eq $definition.Name -and $definition.Name -notin $excluded) {
+                        $pending.Enqueue($definition.Name)
                     }
                 }
-                if ($file.DirectoryName -eq $publicPath -and
-                    $file.BaseName -eq $definition.Name -and $definition.Name -notin $excluded) {
-                    $pending.Enqueue($definition.Name)
-                }
             }
-        }
-        $pending.Count | Should -BeGreaterThan 100
+            $pending.Count | Should -BeGreaterThan 100
+            if ($Probe) {
+                $pending.Clear()
+                $functions['Invoke-TestPortalCaller'] = @{
+                    Name = 'Invoke-TestPortalCaller'
+                    File = 'Caller.ps1'
+                    Body = [System.Management.Automation.Language.Parser]::ParseInput('Invoke-TestPortalProbe', [ref]$null, [ref]$null)
+                }
+                $functions['Invoke-TestPortalProbe'] = @{
+                    Name = 'Invoke-TestPortalProbe'
+                    File = 'Probe.ps1'
+                    Body = [System.Management.Automation.Language.Parser]::ParseInput($Probe, [ref]$null, [ref]$null)
+                }
+                $pending.Enqueue('Invoke-TestPortalCaller')
+            }
 
-        $dispatch = @{
-            'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
-            'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
-            # Reports consumes the native status and response headers in the dispatch scope.
-            'Invoke-XdrKustainerRestRequest' = @('Invoke-RestMethod @request')
-            'Send-XdrAzureDataExplorerBlobUpload' = @('Invoke-WebRequest -UseBasicParsing -Uri $BlobUri -Method Put -InFile $FilePath -Headers $headers -ContentType $contentType -ErrorAction Stop -Verbose:$false')
-            'Invoke-XdrReportRequest' = @('Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders')
-            # Action-result downloads use external SAS URLs and omit portal credentials.
-            'Get-XdrEndpointDeviceActionResult' = @('Invoke-WebRequest -Uri $downloadUri -OutFile $outFile')
-        }
-        $dispatchFiles = @{
-            'Invoke-XdrPortalRequest' = 'PortalTransport.ps1'
-            'Invoke-XdrRedirectCapturingWebRequest' = 'PortalTransport.ps1'
-            'Invoke-XdrKustainerRestRequest' = 'Kustainer.ps1'
-            'Send-XdrAzureDataExplorerBlobUpload' = 'AzureDataExplorer.ps1'
-            'Invoke-XdrReportRequest' = 'Reports.ps1'
-            'Get-XdrEndpointDeviceActionResult' = 'Get-XdrEndpointDeviceActionResult.ps1'
-        }
-        $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $findings = while ($pending.Count -gt 0) {
-            $entry = $functions[$pending.Dequeue()]
-            if (-not $visited.Add($entry.Name)) { continue }
+            $dispatch = @{
+                'Invoke-XdrPortalRequest' = @('Invoke-RestMethod @request', 'Invoke-WebRequest @request -SkipHttpErrorCheck:$SkipHttpErrorCheck')
+                'Invoke-XdrRedirectCapturingWebRequest' = @('Invoke-WebRequest @request -ErrorVariable transportErrors')
+                # Reports consumes the native status and response headers in the dispatch scope.
+                'Invoke-XdrKustainerRestRequest' = @('Invoke-RestMethod @request')
+                'Send-XdrAzureDataExplorerBlobUpload' = @('Invoke-WebRequest -UseBasicParsing -Uri $BlobUri -Method Put -InFile $FilePath -Headers $headers -ContentType $contentType -ErrorAction Stop -Verbose:$false')
+                'Invoke-XdrReportRequest' = @('Invoke-RestMethod @request -StatusCodeVariable httpStatus -ResponseHeadersVariable responseHeaders')
+                # Action-result downloads use external SAS URLs and omit portal credentials.
+                'Get-XdrEndpointDeviceActionResult' = @('Invoke-WebRequest -Uri $downloadUri -OutFile $outFile')
+            }
+            $dispatchFiles = @{
+                'Invoke-XdrPortalRequest' = 'PortalTransport.ps1'
+                'Invoke-XdrRedirectCapturingWebRequest' = 'PortalTransport.ps1'
+                'Invoke-XdrKustainerRestRequest' = 'Kustainer.ps1'
+                'Send-XdrAzureDataExplorerBlobUpload' = 'AzureDataExplorer.ps1'
+                'Invoke-XdrReportRequest' = 'Reports.ps1'
+                'Get-XdrEndpointDeviceActionResult' = 'Get-XdrEndpointDeviceActionResult.ps1'
+            }
+            # These callbacks come from fixed worker code, typed scriptblock parameters, or recursive local helpers.
+            $dynamicCallbacks = @{
+                'Export-XdrCloudAppsActivityTimeline.ps1' = @('Export-XdrCloudAppsActivityTimeline: ([scriptblock]::Create($WorkerText))')
+                'Get-XdrCloudAppsActivityTimeline.ps1' = @('Get-XdrCloudAppsActivityTimeline: $invokeWorker')
+                'Invoke-XdrRateLimitedBatch.ps1' = @('Invoke-XdrRateLimitedBatch: $BatchStartedScript', 'Invoke-XdrRateLimitedBatch: $ItemCompletedScript')
+                'TimelineCommon.ps1' = @('Test-XdrTimelineRegularSidecar: $testFileType', 'Open-XdrTimelinePrivatePartialFile: $mktemp')
+                'PortalTransport.ps1' = @('Invoke-XdrPaginatedPortalRequest: $BuildUri')
+                'Export-XdrToSentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
+                'AzureDataExplorer.ps1' = @('Select-XdrAzureDataExplorerDiscoveredValue: $DisplayScript')
+            }
+            $dotNetDispatch = @{
+                'Invoke-XdrAzureDataExplorerTimedRequest' = @{
+                    File = 'AzureDataExplorer.ps1'
+                    Policy = '$handler.AllowAutoRedirect=$false'
+                    Calls = @('[Net.Http.HttpClient]::new($handler)', '$client.SendAsync($message,$cancel.Token)')
+                }
+                'New-XdrTimelineHttpClient' = @{
+                    File = 'TimelineCommon.ps1'
+                    Policy = '$handler.AllowAutoRedirect=$false'
+                    # Explicitly injected message handlers are used by worker tests.
+                    Calls = @('[System.Net.Http.HttpClient]::new($handler,$true)', '[System.Net.Http.HttpClient]::new($MessageHandler,$false)')
+                }
+                'Invoke-XdrTimelineJsonPost' = @{
+                    File = 'TimelineCommon.ps1'
+                    # Production callers use the redirect-disabled timeline client.
+                    Calls = @('$HttpClient.SendAsync($httpRequest,[System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,$linkedCts.Token)')
+                }
+                'Invoke-XdrLiveResponsePollRequest' = @{
+                    File = 'LiveResponse.ps1'
+                    Policy = '$handler.AllowAutoRedirect=$false'
+                    Calls = @('[Net.Http.HttpClient]::new($handler)', '$client.SendAsync($message,$cancel.Token)')
+                }
+                'Invoke-XdrRedirectCapturingWebRequest' = @{
+                    File = 'PortalTransport.ps1'
+                    Policy = '$legacyRequest.AllowAutoRedirect=$MaximumRedirection-gt0'
+                    Calls = @('[Net.HttpWebRequest]::Create($Uri)', '$legacyRequest.GetResponse()')
+                }
+            }
+            $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            while ($pending.Count -gt 0) {
+                $entry = $functions[$pending.Dequeue()]
+                if (-not $visited.Add($entry.Name)) { continue }
 
-            foreach ($command in $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
-                $name = $command.GetCommandName() -replace '^.*\\', ''
-                if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -notin $excluded) {
-                    $pending.Enqueue($name)
+                $assignments = $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)
+                foreach ($command in $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                    $name = $command.GetCommandName() -replace '^.*\\', ''
+                    if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -notin $excluded) {
+                        $pending.Enqueue($name)
+                    }
+                    if ($name -eq 'Set-XdrConnectionSettings' -and
+                        ($command.CommandElements.ParameterName -match '^Reset' -or $command.CommandElements.Splatted -contains $true)) {
+                        "$($entry.File) line $($command.Extent.StartLineNumber) can reset the portal session in $($entry.Name)"
+                    }
+                    if (-not $name) {
+                        $target = $command.CommandElements[0]
+                        $bindings = @($assignments | Where-Object { $_.Left.Extent.Text -eq $target.Extent.Text })
+                        $scriptblockBindings = @($bindings | Where-Object {
+                            $_.Right.Expression -is [System.Management.Automation.Language.ScriptBlockExpressionAst]
+                        })
+                        if ($target -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst] -and
+                            "$($entry.Name): $($target.Extent.Text)" -cnotin $dynamicCallbacks[$entry.File] -and
+                            ($scriptblockBindings.Count -eq 0 -or $bindings.Count -ne $scriptblockBindings.Count)) {
+                            "$($entry.File) line $($command.Extent.StartLineNumber) invokes a dynamic command in $($entry.Name): $($target.Extent.Text)"
+                        }
+                    }
+                    if ($name -in 'Invoke-Expression', 'iex') {
+                        "$($entry.File) line $($command.Extent.StartLineNumber) evaluates a dynamic command in $($entry.Name)"
+                    }
+                    if ($name -eq 'Invoke-XdrRestMethod') {
+                        "$($entry.File) line $($command.Extent.StartLineNumber) calls the generic REST wrapper in $($entry.Name)"
+                    }
+                    if ($name -eq 'Invoke-XdrRedirectCapturingWebRequest' -and
+                        ('MaximumRedirection' -in $command.CommandElements.ParameterName -or $command.CommandElements.Splatted -contains $true)) {
+                        "$($entry.File) line $($command.Extent.StartLineNumber) can override the authentication redirect limit"
+                    }
+                    if ($name -notin 'Invoke-RestMethod', 'Invoke-WebRequest', 'irm', 'iwr') { continue }
+                    if ($entry.File -eq $dispatchFiles[$entry.Name] -and $command.Extent.Text -cin $dispatch[$entry.Name]) { continue }
+                    "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
                 }
-                if ($name -eq 'Invoke-XdrRestMethod') {
-                    "$($entry.File) line $($command.Extent.StartLineNumber) calls the generic REST wrapper in $($entry.Name)"
+                $approved = $dotNetDispatch[$entry.Name]
+                $httpCalls = $entry.Body.FindAll({
+                    param($node)
+                    if ($node -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst]) { return $false }
+                    $node.Member.Value -in 'Send', 'SendAsync', 'GetAsync', 'PostAsync', 'PutAsync', 'PatchAsync', 'DeleteAsync',
+                        'GetStringAsync', 'GetByteArrayAsync', 'GetStreamAsync', 'GetResponse', 'GetResponseAsync', 'BeginGetResponse' -or
+                        ($node.Static -and $node.Member.Value -in 'new', 'Create', 'CreateHttp' -and
+                            $node.Expression.TypeName.FullName -match '(?:^|\.)(?:HttpClient|HttpWebRequest|WebRequest)$')
+                }, $true)
+                foreach ($call in $httpCalls) {
+                    $expression = $call.Extent.Text -replace '\s', ''
+                    if ($entry.File -eq $approved.File -and $expression -cin $approved.Calls) { continue }
+                    "$($entry.File) line $($call.Extent.StartLineNumber) uses unapproved .NET HTTP dispatch in $($entry.Name)"
                 }
-                if ($name -eq 'Invoke-XdrRedirectCapturingWebRequest' -and
-                    ('MaximumRedirection' -in $command.CommandElements.ParameterName -or $command.CommandElements.Splatted -contains $true)) {
-                    "$($entry.File) line $($command.Extent.StartLineNumber) can override the authentication redirect limit"
+                if ($approved.Policy) {
+                    $redirectPolicies = @($entry.Body.FindAll({
+                        $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                            $args[0].Left.Member.Value -eq 'AllowAutoRedirect'
+                    }, $true))
+                    if ($redirectPolicies.Count -ne 1 -or ($redirectPolicies[0].Extent.Text -replace '\s', '') -cne $approved.Policy) {
+                        "$($entry.File) has an unexpected .NET redirect policy in $($entry.Name)"
+                    }
                 }
-                if ($name -notin 'Invoke-RestMethod', 'Invoke-WebRequest', 'irm', 'iwr') { continue }
-                if ($entry.File -eq $dispatchFiles[$entry.Name] -and $command.Extent.Text -cin $dispatch[$entry.Name]) { continue }
-                "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
-            }
-            $strings = $entry.Body.FindAll({
-                $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
-                    $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
-            }, $true)
-            foreach ($literal in $strings) {
-                # Runspace worker manifests resolve literal function names at runtime.
-                if ($literal.Value -and $functions.ContainsKey($literal.Value) -and
-                    $functions[$literal.Value].Name -notin $excluded) {
-                    $pending.Enqueue($literal.Value)
+                if ($entry.Name -eq 'Invoke-XdrRedirectCapturingWebRequest') {
+                    $redirectParameter = $entry.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaximumRedirection' }
+                    if ($redirectParameter.DefaultValue.Extent.Text -cne '0') {
+                        "$($entry.File) no longer defaults to capturing redirects"
+                    }
                 }
-                if ($literal.Extent.Text -notlike '*https://security.microsoft.com*') { continue }
-                if ($entry.File -eq 'PortalTransport.ps1' -and $entry.Name -eq 'Get-XdrPortalBaseUrl' -and
-                    $literal.Extent.Text -ceq "'https://security.microsoft.com'") { continue }
-                "$($entry.File) line $($literal.Extent.StartLineNumber) hardcodes the public-cloud portal in $($entry.Name)"
+                $strings = $entry.Body.FindAll({
+                    $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                        $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
+                }, $true)
+                foreach ($literal in $strings) {
+                    # Runspace worker manifests resolve literal function names at runtime.
+                    if ($literal.Value -and $functions.ContainsKey($literal.Value) -and
+                        $functions[$literal.Value].Name -notin $excluded) {
+                        $pending.Enqueue($literal.Value)
+                    }
+                    $text = $literal.Value
+                    if ($entry.File -eq 'PortalTransport.ps1' -and $entry.Name -eq 'Get-XdrPortalBaseUrl' -and
+                        $text -ceq 'https://security.microsoft.com') { continue }
+                    if ($entry.File -eq 'Invoke-XdrMtoAdvancedHunting.ps1' -and $entry.Name -eq 'Invoke-XdrMtoAdvancedHunting') {
+                        if ($text -ceq 'security.microsoft.com' -and
+                            $literal.Parent.Extent.Text -ceq '$portalOrigin.Host -ne ''security.microsoft.com''') { continue }
+                        if ($text -ceq 'https://mto.security.microsoft.com' -and
+                            $literal.Parent.Parent.Extent.Text -ceq '$mtoBaseUrl = ''https://mto.security.microsoft.com''') { continue }
+                    }
+                    if ($text -match '(?i)(?<![a-z0-9.-])(?:[a-z0-9-]+\.)*security\.microsoft\.com(?![a-z0-9.-])') {
+                        "$($entry.File) line $($literal.Extent.StartLineNumber) hardcodes the public-cloud portal in $($entry.Name)"
+                    }
+                }
             }
         }
-        $findings | Should -BeNullOrEmpty
+    }
+
+    It 'routes HTTP calls from non-auth public cmdlets through the approved dispatch sites' {
+        Find-PortalTransportViolation | Should -BeNullOrEmpty
+    }
+
+    It 'rejects an injected <Kind>' -ForEach @(
+        @{ Kind = 'session reset'; Probe = 'Set-XdrConnectionSettings -ResetWebSession'; Message = '*can reset the portal session*' }
+        @{ Kind = 'HttpClient call'; Probe = '[Net.Http.HttpClient]::new().GetAsync($Uri)'; Message = '*unapproved .NET HTTP dispatch*' }
+        @{ Kind = 'HttpClient send'; Probe = '$client.Send($request)'; Message = '*unapproved .NET HTTP dispatch*' }
+        @{ Kind = 'HttpClient async send'; Probe = '$client.SendAsync($request)'; Message = '*unapproved .NET HTTP dispatch*' }
+        @{ Kind = 'commercial subdomain'; Probe = "'https://mto.security.microsoft.com/apiproxy/test'"; Message = '*hardcodes the public-cloud portal*' }
+        @{ Kind = 'constructed native command'; Probe = '& ("Invoke-" + "RestMethod") -Uri $Uri'; Message = '*invokes a dynamic command*' }
+        @{ Kind = 'variable native command'; Probe = '$Command = "Invoke-" + "RestMethod"; & $Command -Uri $Uri'; Message = '*invokes a dynamic command*' }
+    ) {
+        @(Find-PortalTransportViolation -Probe $Probe | Where-Object { $_ -like 'Probe.ps1*' -and $_ -like $Message }).Count |
+            Should -BeGreaterThan 0
     }
 }
 
@@ -110,6 +239,7 @@ Describe 'Migrated write and specialized portal requests' {
             $script:LiveResponseSession = $null
             Mock Update-XdrConnectionSettings {}
             Mock Get-XdrCache {}
+            Mock Set-XdrCache {}
             Mock Clear-XdrCache {}
             Mock Get-XdrIdentityExclusionPageSet {}
             Mock Get-XdrEndpointDevice {
@@ -159,7 +289,10 @@ Describe 'Migrated write and specialized portal requests' {
                 Command = { Get-XdrIsolationAllowRuleOrganization -Connection (Get-XdrPortalConnectionSnapshot) } }
             @{ Name = 'live response creation'; Verb = 'Post'; Path = '/apiproxy/mtp/liveResponseApi/create_session?useV3Api=true&tenantIds=undefined'
                 Command = { Connect-XdrEndpointDeviceLiveResponse -DeviceId ('a' * 40) -Confirm:$false -ErrorAction Stop } }
-            @{ Name = 'live response upload'; Verb = 'Post'; Path = '/apiproxy/mtp/liveResponseApi/library/upload_file?useV3Api=true'
+            @{ Name = 'cancel device action'; Verb = 'Post'; AmbiguousWrite = $true
+                Path = '/apiproxy/mtp/responseApiPortal/requests/cancelbyid?requestGuid=11111111-2222-3333-4444-555555555555&comment=fixture'
+                Command = { Stop-XdrEndpointDeviceAction -RequestGuid '11111111-2222-3333-4444-555555555555' -Comment fixture -Confirm:$false -ErrorAction Stop } }
+            @{ Name = 'live response upload'; AmbiguousWrite = $true; Verb = 'Post'; Path = '/apiproxy/mtp/liveResponseApi/library/upload_file?useV3Api=true'
                 Command = {
                     $file = Join-Path $TestDrive 'fixture.ps1'
                     [IO.File]::WriteAllBytes($file, [byte[]]@(0, 255, 128, 13, 10))
@@ -203,7 +336,8 @@ Describe 'Migrated write and specialized portal requests' {
                                 $reader = [IO.StreamReader]::new($stream)
                                 $reader.ReadLine()
                                 while ($reader.ReadLine()) {}
-                                $reply = "HTTP/1.1 302 Found`r`nLocation: /unexpected`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                                $body = '{"requestId":"ok"}'
+                                $reply = "HTTP/1.1 302 Found`r`nLocation: /unexpected`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
                                 $bytes = [Text.Encoding]::ASCII.GetBytes($reply)
                                 $stream.Write($bytes, 0, $bytes.Length)
                             } finally {
@@ -213,7 +347,12 @@ Describe 'Migrated write and specialized portal requests' {
                     }
                     $null = $server.AddScript($serve.ToString()).AddArgument($listener).AddArgument($finished)
                     $pending = $server.BeginInvoke()
-                    { & $Command } | Should -Throw
+                    $failure = { & $Command } | Should -Throw -PassThru
+                    if ($AmbiguousWrite) {
+                        $failure.Exception.Message | Should -Match 'HTTP 302.*write outcome is unconfirmed.*Verify the current state in the original tenant before retrying'
+                        $failure.ToString() | Should -Not -Match 'requestId'
+                        $failure.ErrorDetails.Message | Should -Not -Match 'requestId'
+                    }
                     $finished.Set()
                     @($server.EndInvoke($pending)) | Should -Be @("$($Verb.ToUpperInvariant()) $Path HTTP/1.1")
                     $server.Streams.Error | Should -BeNullOrEmpty
@@ -226,7 +365,27 @@ Describe 'Migrated write and specialized portal requests' {
             }
         }
 
-        It 'preserves the active session, headers and sovereign cookie during the MTO group lookup and query' {
+        It 'rejects <Origin> before any MTO or session refresh request' -ForEach @(
+            @{ Origin = 'https://security.microsoft.us/' }
+            @{ Origin = 'https://custom.example.test/' }
+            @{ Origin = 'http://security.microsoft.com' }
+            @{ Origin = 'https://security.microsoft.com:8443/' }
+            @{ Origin = 'https://security.microsoft.com@custom.example.test/' }
+        ) {
+            $script:XdrBaseUrl = $Origin
+            Mock Invoke-RestMethod { throw 'unexpected MTO request' }
+            Mock Invoke-WebRequest { throw 'unexpected portal request' }
+            { Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup fixture } |
+                Should -Throw '*supported only on the commercial Defender portal*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            Should -Invoke Invoke-WebRequest -Exactly -Times 0
+            Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
+        }
+
+        It 'preserves the active commercial session, headers and cookie during the MTO group lookup and query' {
+            $script:XdrBaseUrl = 'https://security.microsoft.com/'
+            $script:session.Cookies.Add([Net.Cookie]::new('qualification', 'commercial-fixture', '/', 'security.microsoft.com'))
+            $headerSnapshot = $script:headers.Clone()
             $originalSession = $script:session
             $originalHeaders = $script:headers
             Mock Set-XdrConnectionSettings { throw 'unexpected connection reset' }
@@ -247,12 +406,16 @@ Describe 'Migrated write and specialized portal requests' {
             $null = Invoke-XdrMtoAdvancedHunting -QueryText 'print 1' -TenantGroup fixture -ErrorAction Stop
             [object]::ReferenceEquals($originalSession, $script:session) | Should -BeTrue
             [object]::ReferenceEquals($originalHeaders, $script:headers) | Should -BeTrue
-            $script:session.Cookies.GetCookies('https://security.microsoft.us')['qualification'].Value | Should -BeExactly 'synthetic'
+            $script:session.Cookies.GetCookies('https://security.microsoft.com')['qualification'].Value | Should -BeExactly 'commercial-fixture'
+            $script:headers.Count | Should -Be $headerSnapshot.Count
+            foreach ($key in $headerSnapshot.Keys) {
+                $script:headers[$key] | Should -BeExactly $headerSnapshot[$key]
+            }
             Should -Invoke Set-XdrConnectionSettings -Exactly -Times 0
             Should -Invoke Invoke-RestMethod -Exactly -Times 3 -ParameterFilter {
                 $Headers['x-fixture'] -ceq 'custom' -and $MaximumRedirection -eq 0 -and $MaximumRetryCount -eq 0
             }
-            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Uri.Host -eq 'security.microsoft.us' }
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { $Uri.Host -eq 'security.microsoft.com' }
             Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
                 $Uri.Host -eq 'mto.security.microsoft.com' -and $Uri.AbsolutePath -like '*/tenantGroups' -and $Headers['mtoproxyurl'] -ceq 'MTO'
             }

@@ -578,7 +578,10 @@ function Invoke-XdrPortalWriteRequest {
         The HTTP method for the confirmed mutation.
 
     .PARAMETER Body
-        The request body prepared by the caller, when applicable.
+        The request body prepared by the caller, such as JSON text or a multipart byte array.
+
+    .PARAMETER ContentType
+        The request media type. Defaults to application/json when a body is supplied.
 
     .PARAMETER WebSession
         The current authenticated portal session.
@@ -601,7 +604,9 @@ function Invoke-XdrPortalWriteRequest {
         [ValidateSet('Post', 'Put', 'Patch', 'Delete')]
         [string]$Method,
 
-        [string]$Body,
+        [object]$Body,
+
+        [string]$ContentType = 'application/json',
 
         [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
 

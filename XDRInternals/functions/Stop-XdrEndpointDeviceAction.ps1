@@ -51,7 +51,7 @@
             try {
                 $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/cancelbyid?requestGuid=$RequestGuid&comment=$encodedComment"
                 Write-Verbose "Cancelling device action request $RequestGuid"
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to cancel device action: $_"

@@ -143,10 +143,22 @@
     )
 
     begin {
+        $portalBaseUrl = Get-XdrPortalBaseUrl
+        $portalOrigin = $null
+        if (-not [uri]::TryCreate($portalBaseUrl, [UriKind]::Absolute, [ref]$portalOrigin) -or
+            $portalOrigin.Scheme -ne 'https' -or $portalOrigin.Host -ne 'security.microsoft.com' -or
+            -not $portalOrigin.IsDefaultPort -or $portalOrigin.UserInfo -or
+            $portalOrigin.PathAndQuery -ne '/' -or $portalOrigin.Fragment) {
+            throw 'MTO Advanced Hunting is supported only on the commercial Defender portal.'
+        }
+        $mtoBaseUrl = 'https://mto.security.microsoft.com'
         Update-XdrConnectionSettings
     }
 
     process {
+        if ((Get-XdrPortalBaseUrl) -cne $portalBaseUrl) {
+            throw 'The Defender portal origin changed. Start a new MTO Advanced Hunting invocation.'
+        }
         $hasTenantIds = $PSBoundParameters.ContainsKey('TenantIds')
         if (($hasTenantIds -and ($TenantGroup -or $AllTenants)) -or ($TenantGroup -and $AllTenants)) {
             throw 'Specify only one of -TenantIds, -TenantGroup, and -AllTenants.'
@@ -164,7 +176,7 @@
             }
             $targetTenantIds = $accessibleTenantIds
         } elseif ($TenantGroup) {
-            $tenantGroupUri = 'https://mto.security.microsoft.com/apiproxy/mtoapi/tenantGroups'
+            $tenantGroupUri = "$mtoBaseUrl/apiproxy/mtoapi/tenantGroups"
             $groupHeaders = $script:headers.Clone()
             $groupHeaders['mtoproxyurl'] = 'MTO'
             $groups = Invoke-XdrPortalRequest -Uri $tenantGroupUri -Method Get -ContentType 'application/json' `
@@ -272,7 +284,7 @@
         $customHeaders["m-package"] = "hunting"
         $customHeaders["m-componentname"] = "createHuntingUsxMsecHost"
 
-        $Uri = "https://mto.security.microsoft.com/apiproxy/mtoapi/mtp/huntingService/queryExecutor?useFanOut=true"
+        $Uri = "$mtoBaseUrl/apiproxy/mtoapi/mtp/huntingService/queryExecutor?useFanOut=true"
         
         Write-Verbose "Executing MTO Advanced Hunting query across $($targetTenantIds.Count) tenant(s)"
         

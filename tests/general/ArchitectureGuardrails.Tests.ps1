@@ -1,4 +1,18 @@
 ﻿Describe 'Public cmdlet architecture guardrails' {
+    It 'defines exactly one script-scope function matching each public filename' {
+        $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
+        $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter '*.ps1' -File -Recurse) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+            $definitions = @($ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]
+            }, $false))
+            if ($definitions.Count -ne 1 -or $definitions[0].Name -cne $file.BaseName) {
+                '{0}: found [{1}]' -f $file.Name, ($definitions.Name -join ', ')
+            }
+        }
+        $violations | Should -BeNullOrEmpty
+    }
+
     It 'does not serialize function definitions through the Function drive' {
         $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
         $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter '*.ps1' -File -Recurse) {
@@ -37,8 +51,10 @@
                             { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } { $_.Value }
                         }
                         if (-not $typeName) { continue }
-                        $type = ([System.Management.Automation.PSTypeName]$typeName).Type ??
-                            ([System.Management.Automation.PSTypeName]"System.Management.Automation.$typeName").Type
+                        $type = ([System.Management.Automation.PSTypeName]$typeName).Type
+                        if ($null -eq $type) {
+                            $type = ([System.Management.Automation.PSTypeName]"System.Management.Automation.$typeName").Type
+                        }
                         while ($type.IsArray) { $type = $type.GetElementType() }
                         if ($type -in [System.Management.Automation.OrderedHashtable], [hashtable]) {
                             '{0}:{1}: {2}' -f $file.FullName, $attribute.Extent.StartLineNumber, $attribute.Extent.Text
@@ -88,6 +104,24 @@
                 }, $false) | ForEach-Object { '{0}:{1}: {2}' -f $file.FullName, $_.Extent.StartLineNumber, $_.Extent.Text }
             }
         }
+        $violations | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Internal architecture guardrails' {
+    It 'uses at most 34 internal function files' {
+        $internalFunctions = Join-Path $PSScriptRoot '../../XDRInternals/internal/functions'
+        @(Get-ChildItem -LiteralPath $internalFunctions -Filter '*.ps1' -File -Recurse).Count | Should -BeLessOrEqual 34
+    }
+
+    It 'finds no <Name> in module files' -ForEach @(
+        @{ Name = 'legacy array lists'; Pattern = '\bCollections\.ArrayList\b' }
+        @{ Name = 'Test-Path calls on the Variable drive'; Pattern = '\bTest-Path\b[^;|]*\bvariable:' }
+    ) {
+        $root = Join-Path $PSScriptRoot '../../XDRInternals'
+        $violations = Get-ChildItem -LiteralPath $root -File -Recurse |
+            Where-Object Extension -in '.ps1', '.psm1', '.psd1' |
+            Select-String -Pattern $Pattern
         $violations | Should -BeNullOrEmpty
     }
 }

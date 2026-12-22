@@ -814,11 +814,11 @@ function Get-XdrRequestContextSnapshot {
     [CmdletBinding()]
     param ()
 
-    if (-not (Test-Path variable:script:session) -or $null -eq $script:session) {
+    if ($null -eq $ExecutionContext.SessionState.PSVariable.GetValue('script:session')) {
         throw 'No active XDR web session is available. Authenticate first.'
     }
 
-    if (-not (Test-Path variable:script:headers) -or $null -eq $script:headers) {
+    if ($null -eq $ExecutionContext.SessionState.PSVariable.GetValue('script:headers')) {
         throw 'No active XDR request headers are available. Authenticate first.'
     }
 
@@ -864,8 +864,9 @@ function Get-XdrPortalBaseUrl {
     .OUTPUTS
         System.String
     #>
-    if ((Test-Path variable:script:XdrBaseUrl) -and $script:XdrBaseUrl) {
-        return "$($script:XdrBaseUrl)".TrimEnd('/')
+    $baseUrl = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrBaseUrl')
+    if ($baseUrl) {
+        return "$baseUrl".TrimEnd('/')
     }
 
     'https://security.microsoft.com'
@@ -974,4 +975,116 @@ function Initialize-XdrCollectionReadConnection {
     Update-XdrConnectionSettings -ErrorAction Stop
     Assert-XdrPortalConnection -Connection $connection
     $connection
+}
+
+function Get-XdrDefaultUserAgent {
+    <#
+    .SYNOPSIS
+        Returns the default browser-compatible User-Agent string used by non-browser auth flows.
+
+    .DESCRIPTION
+        Returns the shared Windows Edge-style User-Agent string used by the non-browser
+        authentication helpers when the caller does not explicitly override -UserAgent.
+        This avoids the native PowerShell User-Agent, which can be blocked by Conditional Access.
+
+    .OUTPUTS
+        String. The default User-Agent value.
+
+    .EXAMPLE
+        Get-XdrDefaultUserAgent
+
+        Returns the default browser-compatible User-Agent string.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param()
+
+    # The native WebRequestSession default advertises PowerShell/<version>, which can be blocked by Conditional Access.
+    # Use a browser-compatible Windows Edge UA for the non-browser auth flows unless the caller explicitly overrides it.
+    return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'
+}
+
+function Get-XdrParsedErrorDetail {
+    <#
+    .SYNOPSIS
+        Parses structured error details from an ErrorRecord.
+
+    .DESCRIPTION
+        Attempts to parse JSON content from ErrorDetails.Message first, then
+        falls back to Exception.Message. Handles non-standard numeric literals
+        returned by some services (Infinity, -Infinity, NaN).
+
+    .PARAMETER ErrorRecord
+        The ErrorRecord to parse.
+
+    .EXAMPLE
+        try {
+            Invoke-RestMethod -Uri "https://example.test/api" -ErrorAction Stop
+        } catch {
+            $detail = Get-XdrParsedErrorDetail -ErrorRecord $_
+        }
+        Parses structured JSON error details from a caught error when available.
+
+    .OUTPUTS
+        Object
+        Returns a deserialized object when parsing succeeds, otherwise $null.
+    #>
+    [OutputType([object])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+
+    $message = $null
+    if ($ErrorRecord -and $ErrorRecord.ErrorDetails -and $ErrorRecord.ErrorDetails.Message) {
+        $message = "$($ErrorRecord.ErrorDetails.Message)"
+    } elseif ($ErrorRecord -and $ErrorRecord.Exception -and $ErrorRecord.Exception.Message) {
+        $message = "$($ErrorRecord.Exception.Message)"
+    }
+
+    if ([string]::IsNullOrWhiteSpace($message)) {
+        return $null
+    }
+
+    try {
+        return ($message | ConvertFrom-Json -ErrorAction Stop)
+    } catch {
+        $sanitized = $message -replace '(:\s*)Infinity(?=[,}\]])', '$1null'
+        $sanitized = $sanitized -replace '(:\s*)-Infinity(?=[,}\]])', '$1null'
+        $sanitized = $sanitized -replace '(:\s*)NaN(?=[,}\]])', '$1null'
+        try {
+            return ($sanitized | ConvertFrom-Json -ErrorAction Stop)
+        } catch {
+            return $null
+        }
+    }
+}
+
+function Get-XdrEndpointFeatureConfiguration {
+    <#
+    .SYNOPSIS
+        Reads current Endpoint feature settings directly from Defender.
+
+    .DESCRIPTION
+        Reads Advanced Features or Live Response settings without updating the module cache.
+
+    .PARAMETER Area
+        The group of Endpoint settings to retrieve.
+
+    .EXAMPLE
+        Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateSet('AdvancedFeatures', 'LiveResponse')]
+        [string]$Area
+    )
+
+    $uri = switch ($Area) {
+        'AdvancedFeatures' { '/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' }
+        'LiveResponse' { '/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true' }
+    }
+    Invoke-XdrPortalRequest -Uri "$(Get-XdrPortalBaseUrl)$uri" -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
 }

@@ -867,6 +867,45 @@ Describe 'Export-XdrIdentityUserTimeline' {
         Test-Path -LiteralPath "$outputPath.parts" | Should -BeTrue
     }
 
+    It 'checks free space on the destination mount before merging' -Skip:(-not $IsLinux -or -not [IO.Directory]::Exists('/dev/shm')) {
+        $folder = Join-Path '/dev/shm' ('xdr-identity-test-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $null = [IO.Directory]::CreateDirectory($folder)
+            $destinationFree = [IO.DriveInfo]::new($folder).AvailableFreeSpace
+            $rootFree = [IO.DriveInfo]::new('/').AvailableFreeSpace
+            if ([math]::Abs($destinationFree - $rootFree) -lt 128MB) {
+                Set-ItResult -Skipped -Because 'The destination and root have similar available capacity.'
+                return
+            }
+
+            Mock New-XdrIdentityTimelineExportWorker {
+                {
+                    param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
+                    $destinationFree = [IO.DriveInfo]::new($sharedParameters.PartsPath).AvailableFreeSpace
+                    $rootFree = [IO.DriveInfo]::new('/').AvailableFreeSpace
+                    $minimum = [long](($destinationFree + $rootFree) / 2)
+                    $claimed = [long][math]::Min($minimum - 64MB, $minimum / 1.05)
+                    [PSCustomObject]@{
+                        Success = $true; ChunkIndex = [int]$chunk.Index; EventCount = 0L; PageCount = 1
+                        RetryCount = 0; RewindCount = 0; FileBytes = $claimed; FileSha256 = ('0' * 64)
+                        MissingTimestampCount = 0L; BoundaryTimestampCount = 0L
+                        DuplicateRepresentationCount = 0L; ElapsedSeconds = 0.01
+                    }
+                }
+            } -ModuleName XDRInternals
+            Mock Merge-XdrTimelineNdjsonPart { throw 'destination capacity accepted' } -ModuleName XDRInternals
+            $expected = if ($destinationFree -gt $rootFree) { '*destination capacity accepted*' } else { '*requires at least*GiB free*' }
+
+            $outputPath = Join-Path $folder 'mount.ndjson'
+            { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:FromDate.AddHours(1) -Path $outputPath } |
+                Should -Throw -ExpectedMessage $expected
+        }
+        finally {
+            if ([IO.Directory]::Exists($folder)) { [IO.Directory]::Delete($folder, $true) }
+        }
+    }
+
     It 'cancels sibling in-flight workers promptly when any chunk hits HTTP 401' {
         $server = Open-XdrTimelineLoopbackServer -State @{ Calls = 0 } -Handler {
             param($req, $st)

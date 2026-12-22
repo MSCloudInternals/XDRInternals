@@ -74,7 +74,7 @@
                 'Invoke-XdrRateLimitedBatch.ps1' = @('Invoke-XdrRateLimitedBatch: $BatchStartedScript', 'Invoke-XdrRateLimitedBatch: $ItemCompletedScript')
                 'TimelineCommon.ps1' = @('Test-XdrTimelineRegularSidecar: $testFileType', 'Open-XdrTimelinePrivatePartialFile: $mktemp')
                 'PortalTransport.ps1' = @('Invoke-XdrPaginatedPortalRequest: $BuildUri')
-                'Export-XdrToSentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
+                'Sentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
                 'AzureDataExplorer.ps1' = @('Select-XdrAzureDataExplorerDiscoveredValue: $DisplayScript')
             }
             $dotNetDispatch = @{

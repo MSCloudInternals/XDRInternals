@@ -231,11 +231,11 @@
                 }
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/settings/"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/settings/"
             Write-Verbose "Retrieving policy settings from $Uri"
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
                 return $result
             } catch {
@@ -248,10 +248,10 @@
         if ($Action) {
             if ($Type -eq "File") {
                 $CacheKey = "XdrCloudAppsFilePolicyAction"
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policy/file/actions/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/actions/"
             } elseif ($Type -eq "OAuth") {
                 $CacheKey = "XdrCloudAppsOAuthPolicyAction"
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policy/app_permissions/actions/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/app_permissions/actions/"
             } else {
                 Write-Error "-Action is only supported with -Type File or -Type OAuth"
                 return
@@ -268,7 +268,7 @@
             Write-Verbose "Retrieving $Type policy actions from $Uri"
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
                 return $result
             } catch {
@@ -294,11 +294,11 @@
                 }
             }
 
-            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policy/file/get_limit/"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/get_limit/"
             Write-Verbose "Retrieving file policy limits from $Uri"
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
                 return $result
             } catch {
@@ -313,7 +313,7 @@
                 # Type is specified, use the correct endpoint directly
                 if ($Type -eq "File") {
                     $CacheKey = "XdrCloudAppsFilePolicy_$PolicyId"
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"
                     $typeName = "XdrCloudAppsPolicyFile"
                 } else {
                     Write-Error "-PolicyId with -Type is currently only supported for File policies. For other types, omit -Type to use auto-discovery."
@@ -331,7 +331,7 @@
                 Write-Verbose "Retrieving $Type policy from $Uri"
 
                 try {
-                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $result = if ($null -ne $response.data) { $response.data } else { $response }
                     Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
                     return $result | Add-XdrCloudAppsTypeName -TypeName $typeName
@@ -342,13 +342,13 @@
             } else {
                 # Auto-discovery mode: try File endpoint first, then others
                 $discoveryEndpoints = @(
-                    @{ Type = "File"; Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"; TypeName = "XdrCloudAppsPolicyFile" }
+                    @{ Type = "File"; Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"; TypeName = "XdrCloudAppsPolicyFile" }
                 )
 
                 foreach ($endpoint in $discoveryEndpoints) {
                     Write-Verbose "Attempting to discover policy $PolicyId as $($endpoint.Type) type"
                     try {
-                        $response = Invoke-RestMethod -Uri $endpoint.Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                        $response = Invoke-XdrPortalRequest -Uri $endpoint.Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
                         $result = if ($null -ne $response.data) { $response.data } else { $response }
                         if ($null -ne $result) {
                             Write-Verbose "Found policy $PolicyId as $($endpoint.Type) type"
@@ -385,17 +385,17 @@
 
             # Different URL patterns for different types
             if ($Type -eq "Template") {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/${urlSegment}/metadata/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/${urlSegment}/metadata/"
             } elseif ($Type -eq "OAuth") {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/oauth/metadata/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/oauth/metadata/"
             } else {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/metadata/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/metadata/"
             }
 
             Write-Verbose "Retrieving $Type policy metadata from $Uri"
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
                 return $result
             } catch {
@@ -415,22 +415,22 @@
             $typeName = "XdrCloudAppsPolicy$Type"
 
             if ($Type -eq "Template") {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/${urlSegment}/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/${urlSegment}/"
             } elseif ($Type -eq "OAuth") {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/oauth/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/oauth/"
             } elseif ($Type -eq "File") {
                 # File policies use the general policies endpoint with type filter
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/"
                 # Add file type filter (uses 'type' filter with string value 'FILE')
                 if (-not $effectiveFilters.ContainsKey('type')) {
                     $effectiveFilters['type'] = @{ 'eq' = @('FILE') }
                 }
             } else {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/"
             }
         } else {
             $typeName = "XdrCloudAppsPolicy"
-            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/policies/"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/"
         }
 
         # Create cache key based on parameters
@@ -460,7 +460,7 @@
         Write-Verbose "Request body: $jsonBody"
 
         try {
-            $response = Invoke-RestMethod -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             $result = if ($null -ne $response.data) { $response.data } else { $response }
 

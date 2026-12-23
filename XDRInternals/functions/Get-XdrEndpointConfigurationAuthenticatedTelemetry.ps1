@@ -17,7 +17,7 @@
     .EXAMPLE
         Get-XdrEndpointConfigurationAuthenticatedTelemetry -Force
         Forces a fresh retrieval, bypassing the cache.
-    
+
     .OUTPUTS
         Object
         Returns the API response.
@@ -44,10 +44,10 @@
             Write-Verbose "GetXdrEndpointConfigurationAuthenticatedTelemetry cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
         Write-Verbose "Retrieving Defender for Endpoint Authenticated Telemetry configuration"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry" -Value $result -TTLMinutes 30
             return $result
         } catch {

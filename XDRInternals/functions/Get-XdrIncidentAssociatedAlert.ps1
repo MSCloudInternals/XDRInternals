@@ -79,7 +79,7 @@
 
     process {
         if ($PSBoundParameters.ContainsKey('PageIndex') -or $PSBoundParameters.ContainsKey('PageSize')) {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/incidents/$IncidentId/AssociatedAlerts?incidentId=$IncidentId"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidents/$IncidentId/AssociatedAlerts?incidentId=$IncidentId"
             $body = @{
                 LookBackInDays = 180
                 PageSize       = $PageSize
@@ -89,7 +89,7 @@
                 GroupType      = 'GroupHash'
             } | ConvertTo-Json
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType 'application/json' -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
                 $problem = Get-AssociatedAlertPageProblem $result $PageSize
                 if ($problem) { throw $problem }
                 return @($result.items)
@@ -118,7 +118,7 @@
         $completePageSize = 30
         $totalPages = 0
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/incidents/$IncidentId/AssociatedAlerts?incidentId=$IncidentId"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidents/$IncidentId/AssociatedAlerts?incidentId=$IncidentId"
 
         do {
             Write-Verbose "Retrieving associated alerts for incident $IncidentId (Page: $currentPageIndex)"
@@ -133,7 +133,7 @@
             } | ConvertTo-Json
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers -ErrorAction Stop
             } catch {
                 throw [System.InvalidOperationException]::new("Failed to retrieve associated alerts for incident $IncidentId on page $currentPageIndex.", $_.Exception)
             }
@@ -172,9 +172,9 @@
         } while ($currentPageIndex -le $totalPages)
 
         $finalResult = $allAlerts.ToArray()
-        
+
         Set-XdrCache -CacheKey $cacheKey -Value $finalResult -TTLMinutes 10
-        
+
         return $finalResult
     }
 

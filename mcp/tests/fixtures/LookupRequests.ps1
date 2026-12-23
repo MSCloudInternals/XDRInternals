@@ -1,9 +1,14 @@
-﻿. (Join-Path $PSScriptRoot 'Get-XdrAlert.ps1')
+﻿. (Join-Path $PSScriptRoot 'PortalTransport.ps1')
+. (Join-Path $PSScriptRoot 'Get-XdrAlert.ps1')
 . (Join-Path $PSScriptRoot 'Get-XdrEndpointDevice.ps1')
 
 function Invoke-RestMethod {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'This fixture replaces network I/O in the synthetic module.')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'The mock accepts the native connection parameters for command binding.')]
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'Get', [string]$ContentType, [string]$Body, $WebSession, $Headers)
+    param([string]$Uri, [string]$Method = 'Get', [string]$ContentType, [string]$Body, $WebSession, $Headers, [int]$MaximumRedirection, [int]$MaximumRetryCount)
+
+    if ($MaximumRedirection -ne 0 -or $MaximumRetryCount -ne 0) { throw 'Unexpected redirect or retry policy in lookup fixture.' }
 
     $target = [uri]$Uri
     $request = if ($Body) { ConvertFrom-Json -InputObject $Body -AsHashtable } else { $null }

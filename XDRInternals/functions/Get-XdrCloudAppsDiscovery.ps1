@@ -330,7 +330,7 @@
 
         switch ($Type) {
             "Category" {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/categories/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/categories/"
                 $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -346,7 +346,7 @@
                 Write-Verbose "Retrieving Cloud Apps discovery categories"
 
                 try {
-                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $result = if ($null -ne $response.data) { $response.data } else { $response }
                     if ($null -ne $result) {
                         foreach ($item in $result) {
@@ -378,7 +378,7 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
                     $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                     $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                     if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -396,7 +396,7 @@
                     Write-Verbose "Retrieving Cloud Apps discovery category statistics for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
-                        $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {
@@ -412,7 +412,7 @@
             }
 
             "Constant" {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/constants/"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/constants/"
                 $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -428,7 +428,7 @@
                 Write-Verbose "Retrieving Cloud Apps discovery constants"
 
                 try {
-                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $result = if ($null -ne $response.data) { $response.data } else { $response }
                     if ($null -ne $result) {
                         $result.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryConstant')
@@ -476,7 +476,7 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/$endpoint/"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/$endpoint/"
 
                     $bodyObj = [ordered]@{
                         filters           = $Filters
@@ -518,7 +518,7 @@
                     Write-Verbose "Retrieving Cloud Apps discovery ${EntityType}s for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
-                        $response = Invoke-RestMethod -Uri $Uri -Method Post -Body $Body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $Body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {
@@ -536,7 +536,7 @@
             }
 
             "Location" {
-                $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/get_locations/?locationId=$([uri]::EscapeDataString($LocationId))&locationType=$LocationType&search=$([uri]::EscapeDataString($Search))"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/get_locations/?locationId=$([uri]::EscapeDataString($LocationId))&locationType=$LocationType&search=$([uri]::EscapeDataString($Search))"
                 $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                 $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                 if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -552,7 +552,7 @@
                 Write-Verbose "Retrieving Cloud Apps discovery locations"
 
                 try {
-                    $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $result = if ($null -ne $response.data) { $response.data } else { $response }
                     if ($null -ne $result) {
                         foreach ($item in $result) {
@@ -588,7 +588,7 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
+                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
                             $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -606,7 +606,7 @@
                             Write-Verbose "Retrieving Cloud Apps discovery top apps for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
-                                $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                                 $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
@@ -632,7 +632,7 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
+                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
                             $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -650,7 +650,7 @@
                             Write-Verbose "Retrieving Cloud Apps discovery top categories for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
-                                $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                                 $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
@@ -670,7 +670,7 @@
                             $currentStreamId = $stream._id
                             $currentStreamName = $stream.displayName
 
-                            $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/discovery/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
+                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
                             $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                             $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                             if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -688,7 +688,7 @@
                             Write-Verbose "Retrieving Cloud Apps discovery top entities ($TopEntityField) for stream '$currentStreamName' ($currentStreamId)"
 
                             try {
-                                $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                                 $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                                 if ($null -ne $result) {
                                     foreach ($item in $result) {
@@ -723,7 +723,7 @@
                     $currentStreamId = $stream._id
                     $currentStreamName = $stream.displayName
 
-                    $Uri = "https://security.microsoft.com/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
                     $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
                     $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
                     if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
@@ -741,7 +741,7 @@
                     Write-Verbose "Retrieving Cloud Apps discovery unsanctioned apps for stream '$currentStreamName' ($currentStreamId)"
 
                     try {
-                        $response = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
                         if ($null -ne $result) {
                             foreach ($item in $result) {

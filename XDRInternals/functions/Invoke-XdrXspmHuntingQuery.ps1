@@ -96,7 +96,7 @@
             apiVersion = "v2"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/xspmatlas/attacksurface/query"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/attacksurface/query"
         Write-Verbose "Executing XSPM hunting query (Top: $Top, Skip: $Skip)"
         Write-Verbose "Query: $Query"
 
@@ -114,9 +114,7 @@
         Write-Verbose "Added x-ms-scenario-name header: $ScenarioName"
 
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $customHeaders
-            # Reset web session to avoid issues with custom headers in subsequent calls
-            Set-XdrConnectionSettings -ResetWebSession
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $customHeaders
 
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
             return $result

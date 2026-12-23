@@ -88,11 +88,11 @@
         do {
             try {
                 if ($byId) {
-                    $Uri = "https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/$CaseId"
-                    $result = Invoke-RestMethod -Uri $Uri -Method Get -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/CaseManagement/be/cases/incidents/$CaseId"
+                    $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -WebSession $script:session -Headers $script:headers -ErrorAction Stop
                 } else {
                     $pageNumber++
-                    $Uri = 'https://security.microsoft.com/apiproxy/mtp/CaseManagement/be/cases/incidents/list'
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/CaseManagement/be/cases/incidents/list"
                     $body = ConvertTo-Json -InputObject $requestBody -Compress
                     $request = @{ Uri = $Uri; Method = 'Post'; Body = $body; ContentType = 'application/json' }
                     if ($null -ne $script:session) { $request.WebSession = $script:session }

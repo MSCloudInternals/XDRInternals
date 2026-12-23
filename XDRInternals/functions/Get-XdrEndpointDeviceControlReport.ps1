@@ -62,7 +62,7 @@
 
     process {
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mdepdevicecontrol/m365/devicecontrolservice/$ReportType"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mdepdevicecontrol/m365/devicecontrolservice/$ReportType"
             if ($ReportType -eq 'SummaryStatistics') {
                 $Uri += "?lookbackInDays=$LookbackInDays"
             }

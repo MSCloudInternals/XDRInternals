@@ -141,14 +141,14 @@
             256 = "High"
         }
     }
-    
+
     process {
         # Handle single incident retrieval by ID
         if ($PSCmdlet.ParameterSetName -eq 'ById') {
             Write-Verbose "Retrieving incident with ID: $IncidentId"
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/incidentQueue/incidents/$IncidentId"
-                $incident = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidentQueue/incidents/$IncidentId"
+                $incident = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
                 # Add severity name
                 $IncidentSeverity = [int]$incident.Severity
@@ -231,7 +231,7 @@
                 try {
                     Write-Verbose "Request body: $(($body | ConvertTo-Json -Compress))"
                     $bodyJson = $body | ConvertTo-Json -Compress
-                    $incidents = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/incidentQueue/incidents/alerts" -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
+                    $incidents = Invoke-XdrPortalRequest -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidentQueue/incidents/alerts" -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
                     Set-XdrCache -CacheKey $cacheKey -Value $incidents -TTLMinutes 10
                     Write-Verbose "Found $($incidents.Count) incidents on page $currentPageIndex"
                 } catch {
@@ -271,7 +271,7 @@
 
         return $allIncidents
     }
-    
+
     end {
     }
 }

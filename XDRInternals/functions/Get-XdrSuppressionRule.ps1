@@ -2,35 +2,35 @@
     <#
     .SYNOPSIS
         Retrieves alert suppression rules from Microsoft Defender XDR.
-    
+
     .DESCRIPTION
         Gets the list of alert suppression rules configured in the Microsoft Defender XDR portal,
         including rule details such as title, conditions, scope, status, and matching alert counts.
         This function includes caching support with a 30-minute TTL to reduce API calls.
-    
+
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
-    
+
     .EXAMPLE
         Get-XdrSuppressionRule
         Retrieves all suppression rules using cached data if available.
-    
+
     .EXAMPLE
         Get-XdrSuppressionRule -Force
         Forces a fresh retrieval of suppression rules, bypassing the cache.
-    
+
     .EXAMPLE
         Get-XdrSuppressionRule | Where-Object { $_.IsEnabled }
         Retrieves only enabled suppression rules.
-    
+
     .EXAMPLE
         Get-XdrSuppressionRule | Where-Object { $_.CreatedBy -eq 'Microsoft' }
         Retrieves only Microsoft-created suppression rules.
-    
+
     .EXAMPLE
         Get-XdrSuppressionRule | Where-Object { $_.MatchingAlertsCount -gt 0 }
         Retrieves suppression rules that have matched alerts.
-    
+
     .OUTPUTS
         Object[]
         Returns an array of suppression rule objects with properties:
@@ -87,14 +87,14 @@
         }
         Write-Verbose "Retrieving XDR Suppression Rules"
         try {
-            $XdrSuppressionRules = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/suppressionRulesService/suppressionRules" -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $XdrSuppressionRules = Invoke-XdrPortalRequest -Method Get -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/suppressionRulesService/suppressionRules" -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrSuppressionRule" -Value $XdrSuppressionRules -TTLMinutes 30
             return $XdrSuppressionRules
         } catch {
             throw "Failed to retrieve XDR Suppression Rules: $($_.Exception.Message)"
         }
     }
-    
+
     end {
     }
 }

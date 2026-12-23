@@ -47,20 +47,20 @@
         }
 
         Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Microsoft Defender XDR + Microsoft Defender for Identity"
-        $XdrAndMdi = "https://security.microsoft.com/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext"
-        $XdrAndMdiResult = Invoke-RestMethod -Uri $XdrAndMdi -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-        
+        $XdrAndMdi = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext"
+        $XdrAndMdiResult = Invoke-XdrPortalRequest -Uri $XdrAndMdi -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+
         Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Microsoft Defender for Endpoint"
-        $Mde = "https://security.microsoft.com/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext"
-        $MdeResult = Invoke-RestMethod -Uri $Mde -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-        
+        $Mde = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext"
+        $MdeResult = Invoke-XdrPortalRequest -Uri $Mde -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+
         Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Defender for Cloud Apps"
-        $Mda = "https://security.microsoft.com/apiproxy/mcas/cas/api/v1/preview_features/get/"
-        $MdaResult = Invoke-RestMethod -Uri $Mda -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+        $Mda = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/preview_features/get/"
+        $MdaResult = Invoke-XdrPortalRequest -Uri $Mda -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
         Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Defender for Cloud"
-        $Mdc = "https://security.microsoft.com/apiproxy/mdc/management/optin"
-        $MdcResult = Invoke-RestMethod -Uri $Mdc -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+        $Mdc = "$(Get-XdrPortalBaseUrl)/apiproxy/mdc/management/optin"
+        $MdcResult = Invoke-XdrPortalRequest -Uri $Mdc -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
         $result = [ordered]@{
             "XDR+MDI" = if ($XdrAndMdiResult.IsOptIn -eq $true) { "Enabled" } elseif ($XdrAndMdiResult.IsOptIn -eq $false) { "Disabled" } else { "Unknown" }

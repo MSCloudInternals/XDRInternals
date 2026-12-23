@@ -47,10 +47,10 @@
         }
 
         if ($Hidden) {
-            $uri = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden'
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/ListHidden"
             $cacheKey = 'GetXdrEndpointOnboardingActivatorListHidden'
         } else {
-            $uri = 'https://security.microsoft.com/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List'
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/packages/DownloadOnboardingWindowsActivator/List"
             $cacheKey = 'GetXdrEndpointOnboardingActivatorList'
         }
 

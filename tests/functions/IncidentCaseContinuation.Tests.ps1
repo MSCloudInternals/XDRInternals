@@ -1,5 +1,6 @@
 ﻿Describe 'Get-XdrIncidentCase continuation safety' {
     BeforeEach {
+        Mock Get-XdrPortalBaseUrl -ModuleName XDRInternals { 'https://security.microsoft.com' }
         $script:requests = [System.Collections.Generic.List[object]]::new()
         $script:pages = [System.Collections.Generic.Queue[object]]::new()
         $script:initialCase = [pscustomobject]@{ id = '9007199254740993'; incidentId = 101; caseType = 'Incident' }
@@ -162,9 +163,11 @@ Describe 'Incident HTTP responses' {
         $job = $null
         try {
             $uri = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/list"
-            $job = Start-ThreadJob -ArgumentList $listener, $Status, $Json -ScriptBlock {
-                param($Server, $Status, $Json)
-                $client = $Server.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+            $job = Start-ThreadJob -ScriptBlock {
+                $server = $using:listener
+                $status = $using:Status
+                $json = $using:Json
+                $client = $server.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
                 try {
                     $client.ReceiveTimeout = 4000
                     $stream = $client.GetStream()

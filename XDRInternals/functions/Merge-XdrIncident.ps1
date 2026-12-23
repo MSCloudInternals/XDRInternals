@@ -125,7 +125,7 @@
             }
         } | ConvertTo-Json -Depth 10
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/incidents/merge"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidents/merge"
 
         # If WhatIf is specified, output the JSON body
         if ($WhatIfPreference) {
@@ -138,7 +138,7 @@
             Write-Verbose "Merging incidents: $($IncidentIds -join ', ')"
 
             try {
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
 
                 Write-Verbose "Successfully merged $($validatedIncidents.Count) incidents"
                 return $result

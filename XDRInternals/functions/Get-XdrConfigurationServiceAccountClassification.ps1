@@ -45,10 +45,10 @@
             Write-Verbose "XDR service account classification rules cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
         Write-Verbose "Retrieving XDR service account classification rules"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrConfigurationServiceAccountClassification" -Value $result -TTLMinutes 30
             return $result
         } catch {

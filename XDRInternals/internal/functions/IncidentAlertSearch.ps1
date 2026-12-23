@@ -1,4 +1,55 @@
-﻿function Get-XdrIncidentSearch {
+﻿function Get-XdrAlertSearch {
+    <#
+    .SYNOPSIS
+        Internal helper function to search for alerts by ID or title.
+
+    .DESCRIPTION
+        Searches for alerts using a search term (ID or title).
+        This is an internal function used for alert validation and lookup.
+
+    .PARAMETER SearchTerm
+        The term to search for (Alert ID or Title).
+
+    .PARAMETER Limit
+        Number of results to return. Default is 10.
+
+    .EXAMPLE
+        Get-XdrAlertSearch -SearchTerm "ed638962183442188554_-691007355"
+        Searches for alerts matching the specified alert ID.
+
+    .OUTPUTS
+        Object[]
+        Returns an array of alert objects with name and id properties.
+    #>
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$SearchTerm,
+
+        [Parameter()]
+        [int]$Limit = 10
+    )
+
+    begin {
+        Update-XdrConnectionSettings
+    }
+
+    process {
+        try {
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alerts/searchAlertTitlesandId?searchTerm=$([System.Web.HttpUtility]::UrlEncode($SearchTerm))&limit=$Limit"
+
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method GET -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+
+            return $response
+        } catch {
+            Write-Error "Failed to search for alert: $_"
+        }
+    }
+}
+
+function Get-XdrIncidentSearch {
     <#
     .SYNOPSIS
         Internal helper function to search for incidents by partial ID or term.
@@ -47,10 +98,10 @@
 
     process {
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/incidentSearch?term=$([System.Web.HttpUtility]::UrlEncode($Term))&pageSize=$PageSize"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/incidentSearch?term=$([System.Web.HttpUtility]::UrlEncode($Term))&pageSize=$PageSize"
             Write-Verbose "Searching for incidents with term: $Term (PageSize: $PageSize)"
-            
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             if ($result) {
                 Write-Verbose "Found $($result.Count) incident(s) matching term: $Term"

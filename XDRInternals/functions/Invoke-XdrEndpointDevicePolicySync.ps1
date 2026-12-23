@@ -57,9 +57,9 @@
 
         if ($PSCmdlet.ShouldProcess("Device $($device.ComputerDnsName) ($DeviceId)", "Force policy sync")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/siamApi/machines/$DeviceId/forceDeviceSync"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/siamApi/machines/$DeviceId/forceDeviceSync"
                 Write-Verbose "Forcing policy sync on device $DeviceId"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to force policy sync: $_"

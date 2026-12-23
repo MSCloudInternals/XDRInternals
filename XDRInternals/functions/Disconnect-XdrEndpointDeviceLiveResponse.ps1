@@ -52,12 +52,13 @@
         } | ConvertTo-Json -Depth 10
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/close_session?useV2Api=false&useV3Api=true"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/close_session?useV2Api=false&useV3Api=true"
             Write-Verbose "Closing Live Response session $SessionId"
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
 
             # Clear script-scoped session if it matches
-            if ((Test-Path variable:script:LiveResponseSession) -and $script:LiveResponseSession -and $script:LiveResponseSession.SessionId -eq $SessionId) {
+            $activeSession = $ExecutionContext.SessionState.PSVariable.GetValue('script:LiveResponseSession')
+            if ($activeSession -and $activeSession.SessionId -eq $SessionId) {
                 $script:LiveResponseSession = $null
             }
 

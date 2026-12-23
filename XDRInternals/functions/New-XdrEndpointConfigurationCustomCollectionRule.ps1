@@ -165,7 +165,7 @@
                             createdBy       = $createdBy
                         } | ConvertTo-Json -Depth 20
 
-                        $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
+                        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
 
                         Assert-XdrPortalConnection -Connection $connection
 
@@ -180,7 +180,7 @@
                             Write-Verbose "Creating custom collection rule: $($rule.name)"
 
                             Assert-XdrPortalConnection -Connection $connection
-                            $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $connection.Session -Headers $requestHeaders
+                            $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $connection.Session -Headers $requestHeaders
 
                             # Clear the cache for the tenant that received the POST.
                             Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" -TenantId $connection.CacheTenantId -ExactTenant -ErrorAction SilentlyContinue

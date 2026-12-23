@@ -388,7 +388,7 @@
                 $currentConfig.UseSimplifiedConnectivityViaApi = $ApplyStreamlinedConnectivitySettingsToDevicesManagedByIntuneAndDefenderForCloud
             }
 
-            $uri = "https://security.microsoft.com/apiproxy/mtp/settings/SaveAdvancedFeaturesSetting"
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/SaveAdvancedFeaturesSetting"
             $method = "POST"
             $body = $currentConfig | ConvertTo-Json -Depth 10
 
@@ -435,7 +435,7 @@
                 $currentConfig.AutomatedIrUnsignedScripts = $LiveResponseUnsignedScriptExecution
             }
 
-            $uri = "https://security.microsoft.com/apiproxy/mtp/liveResponseApi/update_properties?useV2Api=true&useV3Api=true"
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/liveResponseApi/update_properties?useV2Api=true&useV3Api=true"
             $method = "PATCH"
             $currentConfig = @{"properties" = $currentConfig }
             $body = $currentConfig | ConvertTo-Json -Depth 10
@@ -465,7 +465,7 @@
         if ($hasPreviewFeatures) {
             Write-Verbose "Updating Preview Features configuration"
 
-            $uri = "https://security.microsoft.com/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext"
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext"
             $method = "POST"
             $body = @{"IsOptIn" = $PreviewFeatures } | ConvertTo-Json -Depth 10
 
@@ -491,7 +491,7 @@
         if ($hasPurviewSharing) {
             Write-Verbose "Updating Purview Sharing configuration"
 
-            $uri = "https://security.microsoft.com/apiproxy/mtp/wdatpInternalApi/compliance/alertSharing/status/"
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/wdatpInternalApi/compliance/alertSharing/status/"
             $method = "POST"
             $body = $PurviewSharing.ToString().ToLower()
 
@@ -519,9 +519,9 @@
             Write-Verbose "Updating Microsoft Intune Connection configuration"
             # Determine URI based on whether enabling or disabling the Intune connection
             if ($MicrosoftIntuneConnection -eq $true) {
-                $uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/onboarding/intune/provision"
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/onboarding/intune/provision"
             } else {
-                $uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/onboarding/intune/deprovision"
+                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/onboarding/intune/deprovision"
             }
             $method = "POST"
             $body = @{
@@ -550,7 +550,7 @@
         # Update Authenticated Telemetry
         if ($hasAuthenticatedTelemetry) {
             Write-Verbose "Updating Authenticated Telemetry configuration"
-            $uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
+            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
             $method = "POST"
             # Convert boolean to string (false = allow non-authenticated, true = disallow non-authenticated)
             $body = @{

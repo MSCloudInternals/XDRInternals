@@ -80,7 +80,7 @@
         if (-not $Path.StartsWith('/')) {
             $Path = "/$Path"
         }
-        $Path = "https://security.microsoft.com/apiproxy$Path"
+        $Path = "$(Get-XdrPortalBaseUrl)/apiproxy$Path"
     }
 
     $requestParams = @{
@@ -124,7 +124,7 @@
     }
 
     try {
-        $response = Invoke-RestMethod @requestParams
+        $response = Invoke-XdrPortalRequest @requestParams
     }
     catch {
         $statusCode = $null

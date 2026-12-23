@@ -45,7 +45,7 @@
     }
 
     process {
-        $Uri = "https://security.microsoft.com/apiproxy/aatp/api/remediationActions/configuration"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/remediationActions/configuration"
 
         $body = @{
             IsRemediationWithLocalSystemEnabled = $UseLocalSystem
@@ -56,7 +56,7 @@
         if ($PSCmdlet.ShouldProcess("MDI Remediation Action Configuration", "Set remediation account type to $accountType")) {
             try {
                 Write-Verbose "Configuring MDI remediation to use $accountType"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
 
                 # Clear the cache for the Get cmdlet
                 Clear-XdrCache -CacheKey "XdrIdentityConfigurationRemediationActionAccount" -ErrorAction SilentlyContinue

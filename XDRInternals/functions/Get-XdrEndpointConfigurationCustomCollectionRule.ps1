@@ -132,10 +132,10 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/mdeCustomCollection/rules"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
             Write-Verbose "Retrieving XDR Endpoint custom collection rules"
             Assert-XdrPortalConnection -Connection $connection
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
         } catch {
             Write-Error "Failed to retrieve custom collection rules: $_"
             return
@@ -164,116 +164,4 @@
     end {
 
     }
-}
-
-function ConvertTo-CustomCollectionYaml {
-    <#
-    .SYNOPSIS
-        Converts custom collection rules to YAML format.
-
-    .DESCRIPTION
-        Internal helper function to convert rule objects to YAML format using ConvertTo-Yaml.
-
-    .PARAMETER Rules
-        Array of rule objects to convert.
-    #>
-    [OutputType([System.String])]
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [AllowEmptyCollection()]
-        [object[]]$Rules
-    )
-
-    if ($Rules.Count -eq 0) {
-        return "# No custom collection rules found"
-    }
-
-    $yamlOutput = [System.Text.StringBuilder]::new()
-
-    foreach ($rule in $Rules) {
-        # Add rule header with separator
-        if ($yamlOutput.Length -gt 0) {
-            [void]$yamlOutput.AppendLine("---")
-        }
-
-        # Prepare rule object for YAML conversion (exclude metadata, only keep schema fields)
-        $yamlRule = [ordered]@{ name = $rule.ruleName }
-
-        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
-            $yamlRule.description = $rule.ruleDescription
-        }
-
-        $yamlRule.enabled = $rule.isEnabled
-        $yamlRule.platform = $rule.platform
-        $yamlRule.scope = $rule.scope
-
-        # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
-        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
-            $yamlRule.tags = $rule.tags
-        }
-
-        $yamlRule.table = $rule.table
-        $yamlRule.actionType = $rule.actionType
-
-        # Convert filters to simplified format (remove expressionType properties)
-        $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters
-
-        # Convert to YAML
-        $ruleYaml = ConvertTo-Yaml -Data $yamlRule
-        [void]$yamlOutput.Append($ruleYaml)
-
-        # Add metadata as comments
-        [void]$yamlOutput.AppendLine("# Metadata:")
-        [void]$yamlOutput.AppendLine("# ruleId: $($rule.ruleId)")
-        [void]$yamlOutput.AppendLine("# createdBy: $($rule.createdBy)")
-        [void]$yamlOutput.AppendLine("# creationDateTimeUtc: $($rule.creationDateTimeUtc)")
-        [void]$yamlOutput.AppendLine("# lastModifiedBy: $($rule.lastModifiedBy)")
-        [void]$yamlOutput.AppendLine("# lastModificationDateTimeUtc: $($rule.lastModificationDateTimeUtc)")
-        [void]$yamlOutput.AppendLine("# version: $($rule.version)")
-    }
-
-    return $yamlOutput.ToString()
-}
-
-function ConvertTo-YamlFilterFormat {
-    <#
-    .SYNOPSIS
-        Converts API filter format to simplified YAML format.
-
-    .DESCRIPTION
-        Removes expressionType properties and simplifies the filter structure for YAML export.
-
-    .PARAMETER Expression
-        The filter expression object to convert.
-    #>
-    [OutputType([System.Collections.Specialized.OrderedDictionary])]
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [object]$Expression
-    )
-
-    $result = [ordered]@{
-        operator    = $Expression.operator
-        expressions = @()
-    }
-
-    foreach ($expr in $Expression.expressions) {
-        if ($expr.expressionType -eq "Predicate") {
-            # Predicate expression - remove expressionType
-            $result.expressions += [ordered]@{
-                source = $expr.source
-                filter = $expr.filter
-                values = $expr.values
-            }
-        } elseif ($expr.expressionType -eq "Nested") {
-            # Nested group - recurse and wrap in group key
-            $result.expressions += [ordered]@{
-                group = ConvertTo-YamlFilterFormat -Expression $expr
-            }
-        }
-    }
-
-    return $result
 }

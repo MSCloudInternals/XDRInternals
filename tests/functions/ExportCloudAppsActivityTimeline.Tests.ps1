@@ -1,703 +1,863 @@
 ﻿Describe 'Export-XdrCloudAppsActivityTimeline worker' {
-    BeforeEach {
-        InModuleScope XDRInternals {
-            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            $script:headers = @{}
+    BeforeAll {
+        $script:timelineTestModule = Get-Module XDRInternals | Select-Object -First 1
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.TimelineTestHelpers.ps1')
+
+        function Invoke-TestCloudAppsWorker {
+            param($Worker, $Chunk, $Shared, $Status, [scriptblock]$Handler, [hashtable]$State)
+
+            $server = $client = $cancellation = $null
+            try {
+                $State.HandlerText = $Handler.ToString()
+                $server = Open-XdrTimelineLoopbackServer -State $State -Handler {
+                    param($Request, $State)
+                    $response = & ([scriptblock]::Create($State.HandlerText)) $Request $State
+                    if ($response.StatusCode -or $response.AbortConnection) { return $response }
+                    if ($response -isnot [string]) { $response = ConvertTo-Json -InputObject $response -Depth 30 -Compress }
+                    return @{ Body = $response }
+                }
+                $client = New-XdrTestLoopbackHttpClient -TargetBaseUrl $server.BaseUrl
+                $cancellation = [Threading.CancellationTokenSource]::new()
+                $Shared.HttpClient = $client
+                $Shared.CancellationTokenSource = $cancellation
+                $Shared.RetryDelaySeconds = 0
+                $result = & $Worker $Chunk $Shared $Status
+                $result | Add-Member -NotePropertyName RequestCount -NotePropertyValue $server.Requests.Count
+                return $result
+            }
+            finally {
+                if ($cancellation) { $cancellation.Dispose() }
+                if ($client) { $client.Dispose() }
+                Close-XdrTimelineLoopbackServer $server
+            }
         }
     }
 
     It 'checks replay and response integrity for <_>' -ForEach @(
         'timestamp', 'recent dense', 'archived dense', 'created', 'page size one', 'list errors', 'count errors', 'invalid continuation', 'primary collision'
     ) {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Scenario = $_ } {
-            $from = [datetime]'2026-01-01T00:00:00Z'
-            $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
-            $a = @{ _id = 'A'; timestamp = $t; created = $t + 3 }
-            $b = @{ _id = 'B'; timestamp = $t; created = $t + 2 }
-            $c = @{ _id = 'C'; timestamp = $t; created = $t + 1 }
-            if ($Scenario -eq 'timestamp') { $a.timestamp += 3; $b.timestamp += 2; $c.timestamp++ }
-            $script:Page = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    $count = @{ total = 2; moreThanTotal = $false }
-                    if ($Scenario -eq 'count errors') { $count.errors = @('partial') }
-                    if ($Scenario -eq 'page size one') { $count.total = 1 }
-                    return $count
-                }
-                $script:Page++
-                if ($Scenario -eq 'invalid continuation') { return @{ data = @($a); hasNext = 'bad' } }
-                if ($Scenario -eq 'primary collision') {
-                    $b._id = $a._id
-                    if ($script:Page -eq 1) { return @{ data = @($a, $b); hasNext = $true } }
-                    return @{ data = @($a, $c); hasNext = $false }
-                }
-                if ($Scenario -eq 'page size one') { return @{ data = @($a); hasNext = $false } }
-                if ($Scenario -eq 'count errors') { return @{ data = @($a); hasNext = $false } }
-                if ($Scenario -like '*errors') {
-                    return @{ data = @($a); hasNext = $false; errors = @('partial') }
-                }
-                if ($script:Page -eq 1 -or ($Scenario -eq 'created' -and $script:Page -eq 2)) {
+        $scenario = [string]$_
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $a = @{ _id = 'A'; timestamp = $t; created = $t + 3 }
+        $b = @{ _id = 'B'; timestamp = $t; created = $t + 2 }
+        $c = @{ _id = 'C'; timestamp = $t; created = $t + 1 }
+        if ($scenario -eq 'timestamp') { $a.timestamp += 3; $b.timestamp += 2; $c.timestamp++ }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                $count = @{ total = 2; moreThanTotal = $false }
+                if ($State.Scenario -eq 'count errors') { $count.errors = @('partial') }
+                if ($State.Scenario -eq 'page size one') { $count.total = 1 }
+                return $count
+            }
+            $State.Page++
+            if ($State.Scenario -eq 'invalid continuation') { return @{ data = @($State.a); hasNext = 'bad' } }
+            if ($State.Scenario -eq 'primary collision') {
+                $State.b._id = $State.a._id
+                if ($State.Page -eq 1) { return @{ data = @($State.a, $State.b); hasNext = $true } }
+                return @{ data = @($State.a, $State.c); hasNext = $false }
+            }
+            if ($State.Scenario -eq 'page size one') { return @{ data = @($State.a); hasNext = $false } }
+            if ($State.Scenario -eq 'count errors') { return @{ data = @($State.a); hasNext = $false } }
+            if ($State.Scenario -like '*errors') {
+                return @{ data = @($State.a); hasNext = $false; errors = @('partial') }
+            }
+            if ($State.Page -eq 1 -or ($State.Scenario -eq 'created' -and $State.Page -eq 2)) {
+                return @{ data = @($State.a, $State.b); hasNext = $true }
+            }
+            return @{ data = @($State.c); hasNext = $false }
+        }
+        $requestState = @{ a = $a; b = $b; c = $c; Scenario = $scenario; Page = 0 }
+        $chunk = @{ Index = 0; Attempt = 1; FromDate = $from; ToDate = $from.AddHours(1); Archived = ($scenario -in @('archived dense', 'primary collision')); FileName = "scenario-$scenario.ndjson" }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100; MaxCountMismatchRestarts = 1 }
+        if ($scenario -eq 'page size one') { $shared.PageSize = 1 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker (& $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }) -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        if ($scenario -eq 'page size one') {
+            $result.Error | Should -BeNullOrEmpty
+            $result.Success | Should -BeTrue
+            $result.EventCount | Should -Be 1
+        }
+        else {
+            $result.Success | Should -BeFalse
+            if ($scenario -in @('primary collision','timestamp','recent dense','archived dense','created')) { $result.FailureClass | Should -Be 'UnpageableBoundary' }
+            else { $result.FailureClass | Should -Be 'PartialResponse' }
+            Test-Path (Join-Path $TestDrive $chunk.FileName) | Should -BeFalse
+        }
+    }
+
+    It 'canonicalizes reordered activity properties for <_>' -ForEach @('deduplication', 'withheld replay') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                return @{ total = $State.Total; moreThanTotal = $false }
+            }
+            $State.Page++
+            $wire = '{"_id":"A","timestamp":' + $State.T + ',"details":{"b":2,"a":1},"Level":"High","level":"low"}'
+            $reordered = '{"level":"low","Level":"High","details":{"a":1,"b":2},"timestamp":' + $State.T + ',"_id":"A"}'
+            if ($State.Total -eq 1) { return ('{"data":[' + $wire + ',' + $reordered + '],"hasNext":false}') }
+            if ($State.Page -eq 1) {
+                $newer = '{"_id":"B","timestamp":' + ($State.T + 1) + '}'
+                return ('{"data":[' + $newer + ',' + $wire + '],"hasNext":true}')
+            }
+            return ('{"data":[' + $reordered + '],"hasNext":false}')
+        }
+        $replay = $_ -eq 'withheld replay'
+        $total = if ($replay) { 2 } else { 1 }
+        $pageSize = if ($replay) { 2 } else { 3 }
+        $fixture = @{ Page = 0; T = $t; Total = $total }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = "ordinal-$_.ndjson" }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = $pageSize; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Error | Should -BeNullOrEmpty
+        $result.EventCount | Should -Be $total
+        $result.CountDelta | Should -Be 0
+        $lines = [IO.File]::ReadAllLines($result.FilePath)
+        $lines | Should -HaveCount $total
+        if ($replay) { $lines[-1] | Should -Match '^\{"level":"low","Level":"High","details":\{"a":1,"b":2\}' }
+        else { $lines[0] | Should -Match '^\{"_id":"A".*"details":\{"b":2,"a":1\},"Level":"High","level":"low"\}$' }
+    }
+
+    It 'preserves a foreign <_> arriving during the worker request' -ForEach @('final part', 'partial') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $finalPath = Join-Path $TestDrive "collision-$_.ndjson"
+        $path = if ($_ -eq 'partial') { "$finalPath.partial" } else { $finalPath }
+        $fixture = @{ Path = $path; Timestamp = [datetimeoffset]::new($from).ToUnixTimeMilliseconds(); AtCount = $_ -eq 'partial' }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                if ($State.AtCount) { [IO.File]::WriteAllText($State.Path, 'foreign') }
+                return @{ total = 1; moreThanTotal = $false }
+            }
+            [IO.File]::WriteAllText($State.Path, 'foreign')
+            return @{ data = @(@{ timestamp = $State.Timestamp }); hasNext = $false }
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = [IO.Path]::GetFileName($finalPath) }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'OwnershipCollision'
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'foreign'
+        if ($fixture.AtCount) { [IO.File]::Exists($finalPath) | Should -BeFalse }
+        else { [IO.File]::Exists("$finalPath.partial") | Should -BeFalse }
+    }
+
+    It 'preserves a same-length swapped partial on <_>' -Skip:$IsWindows -ForEach @('null-activity failure', 'valid completion') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $name = "swap-$_.ndjson"
+        $partial = Join-Path $TestDrive "$name.partial"
+        $fixture = @{
+            Page = 0; FromMilliseconds = $t; FailOnNull = $_ -eq 'null-activity failure'
+            Partial = $partial; Detached = "$partial.detached"
+        }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                $total = if ($State.FailOnNull) { 2 } else { 1 }
+                return @{ total = $total; moreThanTotal = $false }
+            }
+            $State.Page++
+            $older = '{"timestamp":' + $State.FromMilliseconds + '}'
+            $newer = '{"timestamp":' + ($State.FromMilliseconds + 1) + '}'
+            if ($State.FailOnNull -and $State.Page -eq 1) {
+                return ('{"data":[' + $newer + ',' + $older + '],"hasNext":true}')
+            }
+            [IO.File]::Move($State.Partial, $State.Detached)
+            $length = if ($State.FailOnNull) { $newer.Length + 1 } else { $older.Length + 1 }
+            [IO.File]::WriteAllText($State.Partial, ('X' * $length))
+            if ($State.FailOnNull) { return '{"data":[null],"hasNext":false}' }
+            return ('{"data":[' + $older + '],"hasNext":false}')
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = $name }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'OwnershipCollision'
+        [IO.File]::Exists((Join-Path $TestDrive $name)) | Should -BeFalse
+        $detached = [IO.File]::ReadAllText($fixture.Detached)
+        $detached | Should -Match '^\{"timestamp":\d+\}\s$'
+        [IO.File]::ReadAllText($partial) | Should -BeExactly ('X' * $detached.Length)
+    }
+
+    It 'rejects a dense row outside <_> bounds' -ForEach @('refined lte', 'caller gte', 'caller gt', 'caller lt') {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $scenario = [string]$_
+        $filter = switch ($scenario) {
+            'caller gte' { [PSCustomObject]@{ gte = $t + 1 } }
+            'caller gt' { @{ gt = $t } }
+            'caller lt' { @{ lt = $t + 3 } }
+            default { @{ lte = $t + 3 } }
+        }
+        $fixture = @{ T = $t; Scenario = $scenario }
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return @{ total = 2; moreThanTotal = $false } }
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            $a = @{ _id = 'A'; timestamp = $State.T; created = $State.T + 3 }
+            $b = @{ _id = 'B'; timestamp = $State.T; created = $State.T + 1 }
+            if ($payload.sortField -eq 'date') { return @{ data = @($a, $b); hasNext = $true } }
+            if ($State.Scenario -eq 'refined lte') {
+                if ($payload.filters.created.lte -eq $State.T + 3) {
                     return @{ data = @($a, $b); hasNext = $true }
                 }
-                return @{ data = @($c); hasNext = $false }
+                if ($payload.filters.created.lte -ne $State.T + 1) { throw 'Unexpected created cursor.' }
+                $a.created = $State.T + 4
             }
-            $chunk = @{ Index = 0; Attempt = 1; FromDate = $from; ToDate = $from.AddHours(1); Archived = ($Scenario -in @('archived dense', 'primary collision')); FileName = "$Scenario.ndjson" }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100; MaxCountMismatchRestarts = 1 }
-            if ($Scenario -eq 'page size one') { $shared.PageSize = 1 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
-            if ($Scenario -eq 'page size one') {
-                $result.Success | Should -BeTrue
-                $result.EventCount | Should -Be 1
-            }
-            else {
-                $result.Success | Should -BeFalse
-                if ($Scenario -in @('primary collision','timestamp','recent dense','archived dense','created')) { $result.FailureClass | Should -Be 'UnpageableBoundary' }
-                else { $result.FailureClass | Should -Be 'PartialResponse' }
-                Test-Path (Join-Path $TestRoot $chunk.FileName) | Should -BeFalse
-            }
+            elseif ($State.Scenario -ne 'caller lt') { $a.created = $State.T }
+            return @{ data = @($a); hasNext = $false }
         }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = "bounds-$scenario.ndjson" }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{ created = $filter }; HeadersData = @{}; PageSize = 2; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 10 }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int,object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $fixture
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'Protocol' -Because $result.Error
+        $result.Error | Should -Match 'outside its effective created bounds'
     }
 
     It 'uses timestamp keyset pagination and writes every counted activity once' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2026-01-01T00:00:00Z'
-            $to = $from.AddHours(1)
-            $firstTimestamp = [datetimeoffset]::new($from.AddMinutes(50)).ToUnixTimeMilliseconds()
-            $firstPage = @(
-                for ($i = 0; $i -lt 250; $i++) {
-                    [ordered]@{ _id = "activity-$i"; timestamp = $firstTimestamp - $i; date = [datetimeoffset]::FromUnixTimeMilliseconds($firstTimestamp - $i).ToString('o') }
-                }
-            )
-            $oldestTimestamp = [long]$firstPage[-1].timestamp
-            $secondPage = @(
-                $firstPage[-1],
-                [ordered]@{ _id = 'activity-250'; timestamp = $oldestTimestamp - 1; date = [datetimeoffset]::FromUnixTimeMilliseconds($oldestTimestamp - 1).ToString('o') }
-            )
-            $script:ActivityRequest = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $script:ActivityRequest++
-                if ($script:ActivityRequest -eq 1) {
-                    return [PSCustomObject]@{ data = $firstPage; hasNext = $true; performAsyncTotal = $true }
-                }
-                $request = $Body | ConvertFrom-Json
-                $request.filters.date.lte | Should -Be $oldestTimestamp
-                return [PSCustomObject]@{ data = $secondPage; hasNext = $false; performAsyncTotal = $true }
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $to = $from.AddHours(1)
+        $firstTimestamp = [datetimeoffset]::new($from.AddMinutes(50)).ToUnixTimeMilliseconds()
+        $firstPage = @(
+            for ($i = 0; $i -lt 250; $i++) {
+                [ordered]@{ _id = "activity-$i"; timestamp = $firstTimestamp - $i; date = [datetimeoffset]::FromUnixTimeMilliseconds($firstTimestamp - $i).ToString('o') }
             }
-
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $to; Archived = $false; FileName = 'part.ndjson' }
-            $shared = @{
-                PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}
-                CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1
-                RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100
+        )
+        $oldestTimestamp = [long]$firstPage[-1].timestamp
+        $secondPage = @(
+            $firstPage[-1],
+            [ordered]@{ _id = 'activity-250'; timestamp = $oldestTimestamp - 1; date = [datetimeoffset]::FromUnixTimeMilliseconds($oldestTimestamp - 1).ToString('o') }
+        )
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' }
             }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 251
-            $result.ExpectedEventCount | Should -Be 251
-            $result.PageCount | Should -Be 2
-            $result.RewindCount | Should -Be 1
-            @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
-            Should -Invoke Invoke-RestMethod -Times 3 -Exactly
+            $State.ActivityRequest++
+            if ($State.ActivityRequest -eq 1) {
+                return [PSCustomObject]@{ data = $State.firstPage; hasNext = $true; performAsyncTotal = $true }
+            }
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if ($payload.filters.date.lte -ne $State.oldestTimestamp) { throw 'Unexpected Cloud Apps request.' }
+            return [PSCustomObject]@{ data = $State.secondPage; hasNext = $false; performAsyncTotal = $true }
         }
+        $requestState = @{ firstPage = $firstPage; oldestTimestamp = $oldestTimestamp; secondPage = $secondPage; ActivityRequest = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $to; Archived = $false; FileName = 'part.ndjson' }
+        $shared = @{
+            PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}
+            CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1
+            RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100
+        }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 251
+        $result.ExpectedEventCount | Should -Be 251
+        $result.PageCount | Should -Be 2
+        $result.RewindCount | Should -Be 1
+        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
+        $result.RequestCount | Should -Be 3
     }
 
     It 'continues timestamp keyset pagination when a short page reports more data' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2026-01-01T00:00:00Z'
-            $newer = [datetimeoffset]::new($from.AddMinutes(40)).ToUnixTimeMilliseconds()
-            $boundary = [datetimeoffset]::new($from.AddMinutes(30)).ToUnixTimeMilliseconds()
-            $older = [datetimeoffset]::new($from.AddMinutes(20)).ToUnixTimeMilliseconds()
-            $script:ActivityRequest = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 3; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $script:ActivityRequest++
-                if ($script:ActivityRequest -eq 1) {
-                    return [PSCustomObject]@{
-                        data = @(
-                            [PSCustomObject]@{ _id = 'newer'; timestamp = $newer },
-                            [PSCustomObject]@{ _id = 'boundary'; timestamp = $boundary }
-                        )
-                        hasNext = $true
-                    }
-                }
-                $request = $Body | ConvertFrom-Json
-                $request.filters.date.lte | Should -Be $boundary
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $newer = [datetimeoffset]::new($from.AddMinutes(40)).ToUnixTimeMilliseconds()
+        $boundary = [datetimeoffset]::new($from.AddMinutes(30)).ToUnixTimeMilliseconds()
+        $older = [datetimeoffset]::new($from.AddMinutes(20)).ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 3; moreThanTotal = $false; searchedSince = 'test' }
+            }
+            $State.ActivityRequest++
+            if ($State.ActivityRequest -eq 1) {
                 return [PSCustomObject]@{
                     data = @(
-                        [PSCustomObject]@{ _id = 'boundary'; timestamp = $boundary },
-                        [PSCustomObject]@{ _id = 'older'; timestamp = $older }
+                        [PSCustomObject]@{ _id = 'newer'; timestamp = $State.newer },
+                        [PSCustomObject]@{ _id = 'boundary'; timestamp = $State.boundary }
                     )
-                    hasNext = $false
+                    hasNext = $true
                 }
             }
-
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'short-page.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 3
-            $result.PageCount | Should -Be 2
-            $result.RewindCount | Should -Be 1
-            @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 3
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if ($payload.filters.date.lte -ne $State.boundary) { throw 'Unexpected Cloud Apps request.' }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'boundary'; timestamp = $State.boundary },
+                    [PSCustomObject]@{ _id = 'older'; timestamp = $State.older }
+                )
+                hasNext = $false
+            }
         }
+        $requestState = @{ newer = $newer; boundary = $boundary; older = $older; ActivityRequest = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'short-page.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 3
+        $result.PageCount | Should -Be 2
+        $result.RewindCount | Should -Be 1
+        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 3
     }
 
     It 'preserves response keys that differ only by case' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2026-01-01T00:00:00Z'
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 1; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                return '{"data":[{"_id":"activity-1","timestamp":1767227400000,"level":"low","Level":"High"}],"hasNext":false,"performAsyncTotal":true}'
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $handler = {
+            param($Request)
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 1; moreThanTotal = $false; searchedSince = 'test' }
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'case.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-            $line = Get-Content -LiteralPath $result.FilePath -Raw
-
-            $result.Success | Should -BeTrue
-            $line | Should -Match '"level":"low"'
-            $line | Should -Match '"Level":"High"'
+            return '{"data":[{"_id":"activity-1","timestamp":1767227400000,"level":"low","Level":"High"}],"hasNext":false,"performAsyncTotal":true}'
         }
+        $requestState = @{}
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'case.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        $line = Get-Content -LiteralPath $result.FilePath -Raw
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $line | Should -Match '"level":"low"'
+        $line | Should -Match '"Level":"High"'
     }
 
     It 'uses the archived range filter for archived chunks' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2025-01-01T00:00:00Z'
-            Mock Invoke-RestMethod {
-                $request = $Body | ConvertFrom-Json
-                $request.filters.date.range | Should -Not -BeNullOrEmpty
-                $request.filters.date.PSObject.Properties.Name | Should -Not -Contain 'gte'
-                if ($Uri -like '*/count/') {
-                    $Uri | Should -BeLike '*/archived_activities/count/'
-                    return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $Uri | Should -BeLike '*/archived_activities/'
-                return [PSCustomObject]@{ data = @(); hasNext = $false }
+        $from = [datetime]'2025-01-01T00:00:00Z'
+        $handler = {
+            param($Request)
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if (-not $payload.filters.date.range) { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.filters.date.PSObject.Properties.Name -contains 'gte') { throw 'Unexpected Cloud Apps request.' }
+            if ($Request.Path -like '*/count/') {
+                if ($Request.Path -notlike '*/archived_activities/count/') { throw 'Unexpected Cloud Apps request.' }
+                return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $true; FileName = 'archived.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.Archived | Should -BeTrue
-            $result.EventCount | Should -Be 0
+            if ($Request.Path -notlike '*/archived_activities/') { throw 'Unexpected Cloud Apps request.' }
+            return [PSCustomObject]@{ data = @(); hasNext = $false }
         }
+        $requestState = @{}
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $true; FileName = 'archived.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.Archived | Should -BeTrue
+        $result.EventCount | Should -Be 0
     }
 
     It 'rejects malformed <_> even at zero count after a retry' -ForEach @('null row', 'null data', 'null count', 'count array', 'list array', 'timestamp array') {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive; Scenario = $_ } {
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    if ($Scenario -eq 'count array') { return '[{"total":0,"moreThanTotal":false}]' }
-                    return @{ total = $(if ($Scenario -ne 'null count') { 0 }); moreThanTotal = $false }
-                }
-                if ($Scenario -eq 'list array') { return '[{"data":[],"hasNext":false}]' }
-                if ($Scenario -eq 'timestamp array') { return '{"data":[{"timestamp":[1767227400000]}],"hasNext":false}' }
-                $page = @{ data = @(); hasNext = $false }
-                if ($Scenario -eq 'null data') { $page.data = $null }
-                if ($Scenario -eq 'null row') { $page.data = @($null) }
-                return $page
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                if ($State.Scenario -eq 'count array') { return '[{"total":0,"moreThanTotal":false}]' }
+                return @{ total = $(if ($State.Scenario -ne 'null count') { 0 }); moreThanTotal = $false }
             }
-            $chunk = @{ Index = 0; Attempt = 1; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'bad.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
-            $result.Success | Should -BeFalse
-            $result.FailureClass | Should -Be 'PartialResponse'
+            if ($State.Scenario -eq 'list array') { return '[{"data":[],"hasNext":false}]' }
+            if ($State.Scenario -eq 'timestamp array') { return '{"data":[{"timestamp":[1767227400000]}],"hasNext":false}' }
+            $page = @{ data = @(); hasNext = $false }
+            if ($State.Scenario -eq 'null data') { $page.data = $null }
+            if ($State.Scenario -eq 'null row') { $page.data = @($null) }
+            return $page
         }
+        $requestState = @{ Scenario = [string]$_ }
+        $chunk = @{ Index = 0; Attempt = 1; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'bad.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker (& $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }) -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'PartialResponse'
     }
 
     It 'preserves ISO milliseconds and interprets numeric dates consistently in the worker and getter' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = ([datetime]'2026-01-01T00:00:00.123Z').ToUniversalTime()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return @{ total = 1; moreThanTotal = $false } }
-                return '{"data":[{"timestamp":"2026-01-01T00:00:00.123Z"}],"hasNext":false}'
-            }
-            $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddMilliseconds(1); Archived = $false; FileName = 'millisecond.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-            $result = & (New-XdrCloudAppsActivityTimelineExportWorker) $chunk $shared $status
-            $result.Success | Should -BeTrue
-            Get-XdrCloudAppsActivityEventTime -Activity @{ timestamp = $from.ToString('o') } | Should -Be $from
-            Get-XdrCloudAppsActivityEventTime -Activity @{ date = [datetimeoffset]::new($from).ToUnixTimeMilliseconds() } | Should -Be $from
+        $from = ([datetime]'2026-01-01T00:00:00.123Z').ToUniversalTime()
+        $handler = {
+            param($Request)
+            if ($Request.Path -like '*/count/') { return @{ total = 1; moreThanTotal = $false } }
+            return '{"data":[{"timestamp":"2026-01-01T00:00:00.123Z"}],"hasNext":false}'
         }
+        $requestState = @{}
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddMilliseconds(1); Archived = $false; FileName = 'millisecond.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker (& $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }) -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        & $script:timelineTestModule { Get-XdrCloudAppsActivityEventTime -Activity $args[0] } @{ timestamp = $from.ToString('o') } | Should -Be $from
+        & $script:timelineTestModule { Get-XdrCloudAppsActivityEventTime -Activity $args[0] } @{ date = [datetimeoffset]::new($from).ToUnixTimeMilliseconds() } | Should -Be $from
     }
 
     It 'accepts an empty response only when the count is zero' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{}
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'empty.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 0
-            (Get-Item -LiteralPath $result.FilePath).Length | Should -Be 0
+        $handler = {
+            param($Request)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{}
         }
+        $requestState = @{}
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'empty.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 0
+        (Get-Item -LiteralPath $result.FilePath).Length | Should -Be 0
     }
 
     It 'fails closed when the list does not match the count API' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'one'; timestamp = $timestamp }); hasNext = $false }
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'mismatch.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.FailureClass | Should -Be 'PartialResponse'
-            Test-Path -LiteralPath $result.FilePath | Should -BeFalse
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'one'; timestamp = $State.timestamp }); hasNext = $false }
         }
+        $requestState = @{ timestamp = $timestamp }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'mismatch.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'PartialResponse'
+        Test-Path -LiteralPath $result.FilePath | Should -BeFalse
     }
 
     It 'records a persistent count overestimate after fresh-window retries are exhausted' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'one'; timestamp = $timestamp }); hasNext = $false }
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'stable-mismatch.ndjson'; Attempt = 2 }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100; MaxCountMismatchRestarts = 2 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 1
-            $result.ExpectedEventCount | Should -Be 2
-            $result.CountDelta | Should -Be -1
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'one'; timestamp = $State.timestamp }); hasNext = $false }
         }
+        $requestState = @{ timestamp = $timestamp }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'stable-mismatch.ndjson'; Attempt = 2 }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100; MaxCountMismatchRestarts = 2 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 1
+        $result.ExpectedEventCount | Should -Be 2
+        $result.CountDelta | Should -Be -1
     }
 
     It 'suppresses repeated stable activity representations before count validation' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $newer = [datetimeoffset]::new([datetime]'2026-01-01T00:40:00Z').ToUnixTimeMilliseconds()
-            $older = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{
-                    data = @(
-                        [PSCustomObject]@{ _id = 'one'; timestamp = $newer },
-                        [PSCustomObject]@{ _id = 'one'; timestamp = $newer },
-                        [PSCustomObject]@{ _id = 'two'; timestamp = $older }
-                    )
-                    hasNext = $false
-                }
+        $newer = [datetimeoffset]::new([datetime]'2026-01-01T00:40:00Z').ToUnixTimeMilliseconds()
+        $older = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'one'; timestamp = $State.newer },
+                    [PSCustomObject]@{ _id = 'one'; timestamp = $State.newer },
+                    [PSCustomObject]@{ _id = 'two'; timestamp = $State.older }
+                )
+                hasNext = $false
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'duplicates.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 2
-            $result.DuplicateRepresentationCount | Should -Be 1
-            @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 2
         }
+        $requestState = @{ newer = $newer; older = $older }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'duplicates.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 2
+        $result.DuplicateRepresentationCount | Should -Be 1
+        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 2
     }
 
     It 'preserves unique activities returned beyond the count API snapshot' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{
-                    data = @(
-                        [PSCustomObject]@{ _id = 'one'; timestamp = $timestamp + 2 },
-                        [PSCustomObject]@{ _id = 'two'; timestamp = $timestamp + 1 },
-                        [PSCustomObject]@{ _id = 'three'; timestamp = $timestamp }
-                    )
-                    hasNext = $false
-                }
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'one'; timestamp = $State.timestamp + 2 },
+                    [PSCustomObject]@{ _id = 'two'; timestamp = $State.timestamp + 1 },
+                    [PSCustomObject]@{ _id = 'three'; timestamp = $State.timestamp }
+                )
+                hasNext = $false
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'count-delta.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 3
-            $result.ExpectedEventCount | Should -Be 2
-            $result.CountDelta | Should -Be 1
         }
+        $requestState = @{ timestamp = $timestamp }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'count-delta.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 3
+        $result.ExpectedEventCount | Should -Be 2
+        $result.CountDelta | Should -Be 1
     }
 
     It 'preserves identifier reuse at different timestamps' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{
-                    data = @(
-                        [PSCustomObject]@{ _id = 'reused'; timestamp = $timestamp + 1 },
-                        [PSCustomObject]@{ _id = 'reused'; timestamp = $timestamp }
-                    )
-                    hasNext = $false
-                }
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'reused'; timestamp = $State.timestamp + 1 },
+                    [PSCustomObject]@{ _id = 'reused'; timestamp = $State.timestamp }
+                )
+                hasNext = $false
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'reused.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 2
-            $result.DuplicateRepresentationCount | Should -Be 0
         }
+        $requestState = @{ timestamp = $timestamp }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'reused.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 2
+        $result.DuplicateRepresentationCount | Should -Be 0
     }
 
     It 'preserves distinct payloads that share an identifier and timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{
-                    data = @(
-                        [PSCustomObject]@{ _id = 'shared'; timestamp = $timestamp; detail = 'first' },
-                        [PSCustomObject]@{ _id = 'shared'; timestamp = $timestamp; detail = 'second' }
-                    )
-                    hasNext = $false
-                }
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 2; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'shared'; timestamp = $State.timestamp; detail = 'first' },
+                    [PSCustomObject]@{ _id = 'shared'; timestamp = $State.timestamp; detail = 'second' }
+                )
+                hasNext = $false
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'shared.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 2
-            $result.DuplicateRepresentationCount | Should -Be 0
         }
+        $requestState = @{ timestamp = $timestamp }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'shared.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 2
+        $result.DuplicateRepresentationCount | Should -Be 0
     }
 
     It 'fails closed on a missing activity timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 1; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'missing' }); hasNext = $false }
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'missing.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.MissingTimestampCount | Should -Be 1
+        $handler = {
+            param($Request)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 1; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{ data = @([PSCustomObject]@{ _id = 'missing' }); hasNext = $false }
         }
+        $requestState = @{}
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'missing.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.MissingTimestampCount | Should -Be 1
     }
 
     It 'classifies authentication failures without retrying them' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            Mock Invoke-RestMethod {
-                $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::Forbidden)
-                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Forbidden', $response)
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'denied.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 3; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.FailureClass | Should -Be 'Authentication'
-            $result.RetryCount | Should -Be 0
-            Should -Invoke Invoke-RestMethod -Times 1 -Exactly
+        $handler = {
+            return @{ StatusCode = 403 }
         }
+        $requestState = @{}
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'denied.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 3; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'Authentication'
+        $result.RetryCount | Should -Be 0
+        $result.RequestCount | Should -Be 1
     }
 
     It 'honors Retry-After when retrying a throttled request' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:RequestCount = 0
-            Mock Start-Sleep {}
-            Mock Invoke-RestMethod {
-                $script:RequestCount++
-                if ($script:RequestCount -eq 1) {
-                    $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::TooManyRequests)
-                    $response.Headers.RetryAfter = [System.Net.Http.Headers.RetryConditionHeaderValue]::new([timespan]::FromSeconds(7))
-                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Throttled', $response)
-                }
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                return [PSCustomObject]@{ data = @(); hasNext = $false }
+        $handler = {
+            param($Request, $State)
+            $State.RequestCount++
+            if ($State.RequestCount -eq 1) {
+                return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '1' } }
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'throttled.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 2; RetryDelaySeconds = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.RetryCount | Should -Be 1
-            Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -ge 7 }
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
+            }
+            return [PSCustomObject]@{ data = @(); hasNext = $false }
         }
+        $requestState = @{ RequestCount = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'throttled.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 2; RetryDelaySeconds = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.RetryCount | Should -Be 1
+        $result.ElapsedSeconds | Should -BeGreaterOrEqual 1
     }
 
     It 'retries transport and server failures before succeeding' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $script:RequestCount = 0
-            Mock Start-Sleep {}
-            Mock Invoke-RestMethod {
-                $script:RequestCount++
-                if ($script:RequestCount -eq 1) { throw [System.TimeoutException]::new('simulated timeout') }
-                if ($script:RequestCount -eq 2) {
-                    $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::InternalServerError)
-                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('server failure', $response)
-                }
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                return [PSCustomObject]@{ data = @(); hasNext = $false }
+        $handler = {
+            param($Request, $State)
+            $State.RequestCount++
+            if ($State.RequestCount -eq 1) { return @{ AbortConnection = $true } }
+            if ($State.RequestCount -eq 2) {
+                return @{ StatusCode = 500 }
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'transient.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 3; RetryDelaySeconds = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeTrue
-            $result.RetryCount | Should -Be 2
-            Should -Invoke Start-Sleep -Times 2 -Exactly
-            Should -Invoke Invoke-RestMethod -Times 4 -Exactly
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 0; moreThanTotal = $false; searchedSince = 'test' }
+            }
+            return [PSCustomObject]@{ data = @(); hasNext = $false }
         }
+        $requestState = @{ RequestCount = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'transient.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 3; RetryDelaySeconds = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.RetryCount | Should -Be 2
+        $result.RequestCount | Should -Be 4
     }
 
     It 'uses created keyset pagination when one activity timestamp fills a complete page' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2026-01-01T00:00:00Z'
-            $expectedTimestampMilliseconds = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
-            $firstCreated = $expectedTimestampMilliseconds + 1000
-            $firstPage = @(
-                for ($i = 0; $i -lt 250; $i++) {
-                    [PSCustomObject]@{ _id = "dense-$i"; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - $i }
-                }
-            )
-            $oldestCreated = [long]$firstPage[-1].created
-            $secondPage = @(
-                $firstPage[-1],
-                [PSCustomObject]@{ _id = 'dense-250'; timestamp = $expectedTimestampMilliseconds; created = $oldestCreated - 1 }
-            )
-            $script:ActivityRequest = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $script:ActivityRequest++
-                $request = $Body | ConvertFrom-Json
-                if ($script:ActivityRequest -eq 1) {
-                    $request.sortField | Should -Be 'date'
-                    return [PSCustomObject]@{ data = $firstPage; hasNext = $true }
-                }
-                $request.sortField | Should -Be 'created'
-                $request.filters.date.gte | Should -Be $expectedTimestampMilliseconds
-                $request.filters.date.lte | Should -Be $expectedTimestampMilliseconds
-                if ($script:ActivityRequest -eq 2) {
-                    $request.filters.PSObject.Properties.Name | Should -Not -Contain 'created'
-                    return [PSCustomObject]@{ data = $firstPage; hasNext = $true }
-                }
-                $request.filters.created.lte | Should -Be $oldestCreated
-                return [PSCustomObject]@{ data = $secondPage; hasNext = $false }
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $expectedTimestampMilliseconds = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $firstCreated = $expectedTimestampMilliseconds + 1000
+        $firstPage = @(
+            for ($i = 0; $i -lt 250; $i++) {
+                [PSCustomObject]@{ _id = "dense-$i"; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - $i }
             }
-
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'dense.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Error | Should -BeNullOrEmpty
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 251
-            $result.PageCount | Should -Be 3
-            $result.RewindCount | Should -Be 2
-            @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
-            Should -Invoke Invoke-RestMethod -Times 4 -Exactly
+        )
+        $oldestCreated = [long]$firstPage[-1].created
+        $secondPage = @(
+            $firstPage[-1],
+            [PSCustomObject]@{ _id = 'dense-250'; timestamp = $expectedTimestampMilliseconds; created = $oldestCreated - 1 }
+        )
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' }
+            }
+            $State.ActivityRequest++
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if ($State.ActivityRequest -eq 1) {
+                if ($payload.sortField -ne 'date') { throw 'Unexpected Cloud Apps request.' }
+                return [PSCustomObject]@{ data = $State.firstPage; hasNext = $true }
+            }
+            if ($payload.sortField -ne 'created') { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.filters.date.gte -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.filters.date.lte -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
+            if ($State.ActivityRequest -eq 2) {
+                if ($payload.filters.PSObject.Properties.Name -contains 'created') { throw 'Unexpected Cloud Apps request.' }
+                return [PSCustomObject]@{ data = $State.firstPage; hasNext = $true }
+            }
+            if ($payload.filters.created.lte -ne $State.oldestCreated) { throw 'Unexpected Cloud Apps request.' }
+            return [PSCustomObject]@{ data = $State.secondPage; hasNext = $false }
         }
+        $requestState = @{ expectedTimestampMilliseconds = $expectedTimestampMilliseconds; firstPage = $firstPage; oldestCreated = $oldestCreated; secondPage = $secondPage; ActivityRequest = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $false; FileName = 'dense.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 251
+        $result.PageCount | Should -Be 3
+        $result.RewindCount | Should -Be 2
+        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
+        $result.RequestCount | Should -Be 4
     }
 
     It 'uses stable activity IDs to complete an archived dense timestamp' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $from = [datetime]'2025-01-01T00:00:00Z'
-            $expectedTimestampMilliseconds = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
-            $firstCreated = $expectedTimestampMilliseconds + 1000
-            $firstPage = @(
-                for ($i = 0; $i -lt 250; $i++) {
-                    [PSCustomObject]@{ _id = "archived-$i"; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - $i }
-                }
-            )
-            $lastPage = @(
-                [PSCustomObject]@{ _id = 'archived-250'; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - 250 }
-            )
-            $ascendingFirstPage = @($firstPage[249..0])
-            $script:ActivityRequest = 0
-            $script:CountRequest = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    $script:CountRequest++
-                    $count = if ($script:CountRequest -eq 1) { 251 } else { 252 }
-                    return [PSCustomObject]@{ total = $count; moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $script:ActivityRequest++
-                $request = $Body | ConvertFrom-Json
-                if ($script:ActivityRequest -eq 1) {
-                    $request.sortField | Should -Be 'date'
-                    return [PSCustomObject]@{ data = $firstPage; hasNext = $true }
-                }
-                $request.sortField | Should -Be 'created'
-                $request.filters.date.range[0].start | Should -Be $expectedTimestampMilliseconds
-                $request.filters.date.range[0].end | Should -Be $expectedTimestampMilliseconds
-                if ($request.skip -eq 0) {
-                    $request.skip | Should -Be 0
-                    $page = if ($request.sortDirection -eq 'asc') { $ascendingFirstPage } else { $firstPage }
-                    return [PSCustomObject]@{ data = $page; hasNext = $true }
-                }
-                $request.skip | Should -Be 250
-                return [PSCustomObject]@{ data = $lastPage; hasNext = $false }
+        $from = [datetime]'2025-01-01T00:00:00Z'
+        $expectedTimestampMilliseconds = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()
+        $firstCreated = $expectedTimestampMilliseconds + 1000
+        $firstPage = @(
+            for ($i = 0; $i -lt 250; $i++) {
+                [PSCustomObject]@{ _id = "archived-$i"; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - $i }
             }
-
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $true; FileName = 'archived-dense.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Error | Should -BeNullOrEmpty
-            $result.Success | Should -BeTrue
-            $result.EventCount | Should -Be 251
-            $result.PageCount | Should -Be 7
-            $result.RewindCount | Should -Be 1
-            @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
-            Should -Invoke Invoke-RestMethod -Times 9 -Exactly
+        )
+        $lastPage = @(
+            [PSCustomObject]@{ _id = 'archived-250'; timestamp = $expectedTimestampMilliseconds; created = $firstCreated - 250 }
+        )
+        $ascendingFirstPage = @($firstPage[249..0])
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                $State.CountRequest++
+                $count = if ($State.CountRequest -eq 1) { 251 } else { 252 }
+                return [PSCustomObject]@{ total = $count; moreThanTotal = $false; searchedSince = 'test' }
+            }
+            $State.ActivityRequest++
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if ($State.ActivityRequest -eq 1) {
+                if ($payload.sortField -ne 'date') { throw 'Unexpected Cloud Apps request.' }
+                return [PSCustomObject]@{ data = $State.firstPage; hasNext = $true }
+            }
+            if ($payload.sortField -ne 'created') { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.filters.date.range[0].start -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.filters.date.range[0].end -ne $State.expectedTimestampMilliseconds) { throw 'Unexpected Cloud Apps request.' }
+            if ($payload.skip -eq 0) {
+                $page = if ($payload.sortDirection -eq 'asc') { $State.ascendingFirstPage } else { $State.firstPage }
+                return [PSCustomObject]@{ data = $page; hasNext = $true }
+            }
+            if ($payload.skip -ne 250) { throw 'Unexpected Cloud Apps request.' }
+            return [PSCustomObject]@{ data = $State.lastPage; hasNext = $false }
         }
+        $requestState = @{ expectedTimestampMilliseconds = $expectedTimestampMilliseconds; firstPage = $firstPage; lastPage = $lastPage; ascendingFirstPage = $ascendingFirstPage; ActivityRequest = 0; CountRequest = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); Archived = $true; FileName = 'archived-dense.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Error | Should -BeNullOrEmpty
+        $result.Success | Should -BeTrue
+        $result.EventCount | Should -Be 251
+        $result.PageCount | Should -Be 7
+        $result.RewindCount | Should -Be 1
+        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
+        $result.RequestCount | Should -Be 9
     }
 
     It 'fails closed when a recent created timestamp also fills a complete page' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            $created = $timestamp + 1000
-            $events = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "created-$i"; timestamp = $timestamp; created = $created } })
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{ data = $events; hasNext = $true }
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'dense-created.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.FailureClass | Should -Be 'UnpageableBoundary'
-            $result.Error | Should -BeLike '*one created timestamp millisecond filled*'
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $created = $timestamp + 1000
+        $events = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "created-$i"; timestamp = $timestamp; created = $created } })
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 251; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{ data = $State.events; hasNext = $true }
         }
+        $requestState = @{ events = $events }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'dense-created.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'UnpageableBoundary'
+        $result.Error | Should -BeLike '*one created timestamp millisecond filled*'
     }
 
     It 'fails closed when an archived stable identifier maps to different dense payloads' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $expectedTimestampMilliseconds = [datetimeoffset]::new([datetime]'2025-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            $primaryEvents = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "primary-$i"; timestamp = $expectedTimestampMilliseconds; created = ($expectedTimestampMilliseconds + 1000 - $i) } })
-            $script:CountRequest = 0
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') {
-                    $script:CountRequest++
-                    return [PSCustomObject]@{ total = $(if ($script:CountRequest -eq 1) { 250 } else { 2 }); moreThanTotal = $false; searchedSince = 'test' }
-                }
-                $request = $Body | ConvertFrom-Json
-                if ($request.sortField -eq 'date') {
-                    return [PSCustomObject]@{ data = $primaryEvents; hasNext = $true }
-                }
-                return [PSCustomObject]@{
-                    data = @(
-                        [PSCustomObject]@{ _id = 'reused'; timestamp = $expectedTimestampMilliseconds; created = ($expectedTimestampMilliseconds + 2); detail = 'first' },
-                        [PSCustomObject]@{ _id = 'reused'; timestamp = $expectedTimestampMilliseconds; created = ($expectedTimestampMilliseconds + 1); detail = 'second' }
-                    )
-                    hasNext = $false
-                }
+        $expectedTimestampMilliseconds = [datetimeoffset]::new([datetime]'2025-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $primaryEvents = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "primary-$i"; timestamp = $expectedTimestampMilliseconds; created = ($expectedTimestampMilliseconds + 1000 - $i) } })
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') {
+                $State.CountRequest++
+                return [PSCustomObject]@{ total = $(if ($State.CountRequest -eq 1) { 250 } else { 2 }); moreThanTotal = $false; searchedSince = 'test' }
             }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2025-01-01Z'; ToDate = [datetime]'2025-01-01T01:00:00Z'; Archived = $true; FileName = 'dense-id-collision.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.Error | Should -BeLike '*different archived dense-timestamp payloads*'
-            $result.FailureClass | Should -Be 'UnpageableBoundary'
+            $payload = ConvertFrom-Json -InputObject $Request.Body
+            if ($payload.sortField -eq 'date') {
+                return [PSCustomObject]@{ data = $State.primaryEvents; hasNext = $true }
+            }
+            return [PSCustomObject]@{
+                data = @(
+                    [PSCustomObject]@{ _id = 'reused'; timestamp = $State.expectedTimestampMilliseconds; created = ($State.expectedTimestampMilliseconds + 2); detail = 'first' },
+                    [PSCustomObject]@{ _id = 'reused'; timestamp = $State.expectedTimestampMilliseconds; created = ($State.expectedTimestampMilliseconds + 1); detail = 'second' }
+                )
+                hasNext = $false
+            }
         }
+        $requestState = @{ expectedTimestampMilliseconds = $expectedTimestampMilliseconds; primaryEvents = $primaryEvents; CountRequest = 0 }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2025-01-01Z'; ToDate = [datetime]'2025-01-01T01:00:00Z'; Archived = $true; FileName = 'dense-id-collision.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.Error | Should -BeLike '*different archived dense-timestamp payloads*'
+        $result.FailureClass | Should -Be 'UnpageableBoundary'
     }
 
     It 'fails when created cannot disambiguate a full activity timestamp page' {
-        InModuleScope XDRInternals -Parameters @{ TestRoot = $TestDrive } {
-            $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
-            $events = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "same-$i"; timestamp = $timestamp } })
-            Mock Invoke-RestMethod {
-                if ($Uri -like '*/count/') { return [PSCustomObject]@{ total = 250; moreThanTotal = $false; searchedSince = 'test' } }
-                return [PSCustomObject]@{ data = $events; hasNext = $false }
-            }
-            $worker = New-XdrCloudAppsActivityTimelineExportWorker
-            $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'unpageable.ndjson' }
-            $shared = @{ PartsPath = $TestRoot; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
-            $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-
-            $result = & $worker $chunk $shared $status
-
-            $result.Success | Should -BeFalse
-            $result.FailureClass | Should -Be 'UnpageableBoundary'
+        $timestamp = [datetimeoffset]::new([datetime]'2026-01-01T00:30:00Z').ToUnixTimeMilliseconds()
+        $events = @(for ($i = 0; $i -lt 250; $i++) { [PSCustomObject]@{ _id = "same-$i"; timestamp = $timestamp } })
+        $handler = {
+            param($Request, $State)
+            if ($Request.Path -like '*/count/') { return [PSCustomObject]@{ total = 250; moreThanTotal = $false; searchedSince = 'test' } }
+            return [PSCustomObject]@{ data = $State.events; hasNext = $false }
         }
+        $requestState = @{ events = $events }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = [PSCustomObject]@{ Index = 0; FromDate = [datetime]'2026-01-01Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; Archived = $false; FileName = 'unpageable.ndjson' }
+        $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
+        $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'UnpageableBoundary'
     }
 }
 
@@ -723,6 +883,50 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
                 }
             }
         } -ModuleName XDRInternals
+    }
+
+    It 'publishes merged NDJSON with owner-only permissions' -Skip:$IsWindows {
+        $path = Join-Path $TestDrive 'private-merge.ndjson'
+        $null = Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01T00:00:00Z' -ToDate '2026-01-01T01:00:00Z' -Path $path
+        if ([Environment]::Version.Major -ge 7) {
+            [IO.File]::GetUnixFileMode($path) | Should -Be ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
+        }
+        elseif ($IsLinux) { (& stat -c '%a' $path) | Should -Be '600' }
+        else { (& stat -f '%Lp' $path) | Should -Be '600' }
+    }
+
+    It 'checks free space on the destination mount before merging' -Skip:(-not $IsLinux -or -not [IO.Directory]::Exists('/dev/shm')) {
+        $folder = Join-Path '/dev/shm' ('xdr-test-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $null = [IO.Directory]::CreateDirectory($folder)
+            $destinationFree = [IO.DriveInfo]::new($folder).AvailableFreeSpace
+            $rootFree = [IO.DriveInfo]::new('/').AvailableFreeSpace
+            if ([math]::Abs($destinationFree - $rootFree) -lt 128MB) {
+                Set-ItResult -Skipped -Because 'The destination and root have similar available capacity.'
+                return
+            }
+            $minimum = [long](($destinationFree + $rootFree) / 2)
+            $claimed = [long][math]::Min($minimum - 64MB, $minimum / 1.05)
+            Mock New-XdrCloudAppsActivityTimelineExportWorker {
+                {
+                    param($chunk, $sharedParameters, $statusMap)
+                    [void]$statusMap
+                    [PSCustomObject]@{
+                        Success = $true; ChunkIndex = $chunk.Index; FileBytes = [long]$sharedParameters.Filters.testBytes
+                        FileSha256 = ('0' * 64); EventCount = 0
+                    }
+                }
+            } -ModuleName XDRInternals
+            Mock Merge-XdrTimelineNdjsonPart { throw 'destination capacity accepted' } -ModuleName XDRInternals
+            $expected = if ($destinationFree -gt $rootFree) { '*destination capacity accepted*' } else { '*requires at least*GiB free*' }
+            {
+                Export-XdrCloudAppsActivityTimeline -FromDate '2026-01-01T00:00:00Z' -ToDate '2026-01-01T01:00:00Z' `
+                    -Filters @{ testBytes = $claimed } -Path (Join-Path $folder 'mount.ndjson')
+            } | Should -Throw -ExpectedMessage $expected
+        }
+        finally {
+            if ([IO.Directory]::Exists($folder)) { [IO.Directory]::Delete($folder, $true) }
+        }
     }
 
     It 'rejects <_> nested filter levels before connecting or touching export state' -ForEach @(22, 103) {
@@ -797,9 +1001,7 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
 
     It 'checks the entire <_> filter before recovering a forced publication' -ForEach @('keys', 'case-sensitive') {
         $path = Join-Path $TestDrive "filter-$_.ndjson"
-        $nested = [hashtable]::new([StringComparer]::Ordinal)
-        $nested['A'] = 'old'
-        $nested['a'] = 'one'
+        $nested = ConvertFrom-Json -InputObject '{"A":"old","a":"one"}' -AsHashtable
         $filters = if ($_ -eq 'keys') { @{ keys = 'x'; ids = @('old') } } else { @{ ids = $nested } }
         $request = @{ FromDate = '2026-01-01'; ToDate = '2026-01-02'; Path = $path; Filters = $filters }
         [IO.File]::WriteAllText($path, 'original')
@@ -978,6 +1180,20 @@ Describe 'Export-XdrCloudAppsActivityTimeline orchestration' {
 
         { Export-XdrCloudAppsActivityTimeline -FromDate $from -ToDate $to -Path (Join-Path $TestDrive 'archived-created.ndjson') -Filters @{ created = @{ gte = 1 } } } |
             Should -Throw -ExpectedMessage '*archived API does not support that filter*'
+    }
+
+    It 'loads a manifest with an optional false collision marker' {
+        $path = Join-Path $TestDrive 'no-collision.ndjson'
+        $request = @{ FromDate = '2026-01-01T00:00:00Z'; ToDate = '2026-01-01T01:00:00Z'; Path = $path }
+        $null = Export-XdrCloudAppsActivityTimeline @request
+        $manifest = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText("$path.manifest.json"))
+        $manifest.Chunks[0].OwnershipCollision = $false
+        [IO.File]::WriteAllText("$path.manifest.json", (ConvertTo-Json -InputObject $manifest -Depth 20))
+        (Export-XdrCloudAppsActivityTimeline @request).ResumedChunks | Should -Be 1
+
+        $manifest.Chunks[0].OwnershipCollision = 'false'
+        [IO.File]::WriteAllText("$path.manifest.json", (ConvertTo-Json -InputObject $manifest -Depth 20))
+        { Export-XdrCloudAppsActivityTimeline @request } | Should -Throw '*Invalid Cloud Apps chunk plan*'
     }
 
     It 'rejects incompatible filter state on resume' {

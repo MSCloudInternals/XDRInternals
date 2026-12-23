@@ -74,9 +74,10 @@
         [string]$Name,
 
         [Parameter()]
-        [datetime]$FromDate = (Get-Date).AddDays(-30),
+        [datetime]$FromDate,
 
         [Parameter()]
+        # Keep local time for half-hour rounding and the 30-day calendar lookback.
         [datetime]$ToDate = (Get-Date),
 
         [Parameter()]
@@ -186,7 +187,7 @@
             else { foreach ($token in $tokens.Keys) { $value = $value.Replace($token, $tokens[$token]) } }
             [uri]::EscapeDataString($key) + '=' + [uri]::EscapeDataString($value)
         }
-        $Uri = 'https://security.microsoft.com' + $path
+        $Uri = "$(Get-XdrPortalBaseUrl)$path"
         if ($queryParts) { $Uri += '?' + ($queryParts -join '&') }
         $request = @{ Uri = $Uri; Method = $definition.Method; All = $All; Force = $Force }
         $requestBody = if ($PSBoundParameters.ContainsKey('Body')) { $Body } else { $definition.Body }

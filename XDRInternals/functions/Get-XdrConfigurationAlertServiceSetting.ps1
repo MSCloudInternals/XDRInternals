@@ -46,10 +46,10 @@
             Write-Verbose "XDR alert service settings cache is missing or expired"
         }
 
-        $Uri = "https://security.microsoft.com/apiproxy/mtp/alertsApiService/workloads/disabled?includeDetails=true"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alertsApiService/workloads/disabled?includeDetails=true"
         Write-Verbose "Retrieving XDR alert service settings"
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to retrieve alert service settings: $_"
             return

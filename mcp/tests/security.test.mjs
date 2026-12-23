@@ -110,6 +110,7 @@ test("lookup filters have matching strict boundaries and reach the service befor
     for (const cmdlet of ["Get-XdrAlert.ps1", "Get-XdrEndpointDevice.ps1"]) {
         cpSync(new URL(`../../XDRInternals/functions/${cmdlet}`, import.meta.url), join(module, cmdlet));
     }
+    cpSync(new URL("../../XDRInternals/internal/functions/PortalTransport.ps1", import.meta.url), join(module, "PortalTransport.ps1"));
     cpSync(new URL("./fixtures/LookupRequests.ps1", import.meta.url), join(module, "LookupRequests.ps1"));
     const tap = join(root, "lookup-requests.jsonl");
     const env = { XDR_MCP_TEST_LOOKUP_TAP: tap };

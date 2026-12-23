@@ -2,23 +2,23 @@
     <#
     .SYNOPSIS
         Retrieves the tenant context information from Microsoft Defender XDR.
-    
+
     .DESCRIPTION
         Gets the tenant context information from the Microsoft Defender XDR portal,
         including tenant settings and configuration details.
         This function includes caching support with a 30-minute TTL to reduce API calls.
-    
+
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
-    
+
     .EXAMPLE
         Get-XdrTenantContext
         Retrieves the tenant context using cached data if available.
-    
+
     .EXAMPLE
         Get-XdrTenantContext -Force
         Forces a fresh retrieval of the tenant context, bypassing the cache.
-    
+
     .OUTPUTS
         Object
         Returns the tenant context configuration object.
@@ -56,7 +56,7 @@
         Write-Verbose "Retrieving XDR Tenant Context"
         try {
             Assert-XdrPortalConnection -Connection $connection
-            $XdrTenantContext = Invoke-RestMethod -Uri "https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
+            $XdrTenantContext = Invoke-XdrPortalRequest -Method Get -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
             Assert-XdrPortalConnection -Connection $connection
             Set-XdrCache -CacheKey "XdrTenantContext" @cacheScope -Value $XdrTenantContext -TTLMinutes 30
             Assert-XdrPortalConnection -Connection $connection
@@ -65,7 +65,7 @@
             throw "Failed to retrieve XDR Tenant Context: $($_.Exception.Message)"
         }
     }
-    
+
     end {
     }
 }

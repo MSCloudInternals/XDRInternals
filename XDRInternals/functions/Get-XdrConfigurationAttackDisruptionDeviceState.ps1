@@ -43,7 +43,7 @@
         }
     }
 
-    $uri = 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment'
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
     $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'device containment'
     if ($null -eq $settings -or $settings.PSObject.Properties.Name -cnotcontains 'IsAutomatedIrContainDeviceEnabled' -or
         $settings.IsAutomatedIrContainDeviceEnabled -isnot [bool]) {

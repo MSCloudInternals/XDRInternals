@@ -77,9 +77,9 @@
 
         if ($PSCmdlet.ShouldProcess("Devices: $($DeviceId -join ', ')", "Set exclusion state to $ExclusionState")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/k8s/machines/UpdateExclusionState"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/k8s/machines/UpdateExclusionState"
                 Write-Verbose "Setting exclusion state to $ExclusionState on $($DeviceId.Count) device(s)"
-                $result = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $bodyJson -WebSession $script:session -Headers $script:headers
+                $result = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $bodyJson -WebSession $script:session -Headers $script:headers
                 return $result
             } catch {
                 Write-Error "Failed to set exclusion state: $_"

@@ -1,4 +1,18 @@
 ﻿Describe 'Public cmdlet architecture guardrails' {
+    It 'defines exactly one script-scope function matching each public filename' {
+        $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
+        $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter '*.ps1' -File -Recurse) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+            $definitions = @($ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]
+            }, $false))
+            if ($definitions.Count -ne 1 -or $definitions[0].Name -cne $file.BaseName) {
+                '{0}: found [{1}]' -f $file.Name, ($definitions.Name -join ', ')
+            }
+        }
+        $violations | Should -BeNullOrEmpty
+    }
+
     It 'does not serialize function definitions through the Function drive' {
         $publicFunctions = Join-Path $PSScriptRoot '../../XDRInternals/functions'
         $violations = foreach ($file in Get-ChildItem -LiteralPath $publicFunctions -Filter '*.ps1' -File -Recurse) {
@@ -37,8 +51,10 @@
                             { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } { $_.Value }
                         }
                         if (-not $typeName) { continue }
-                        $type = ([System.Management.Automation.PSTypeName]$typeName).Type ??
-                            ([System.Management.Automation.PSTypeName]"System.Management.Automation.$typeName").Type
+                        $type = ([System.Management.Automation.PSTypeName]$typeName).Type
+                        if ($null -eq $type) {
+                            $type = ([System.Management.Automation.PSTypeName]"System.Management.Automation.$typeName").Type
+                        }
                         while ($type.IsArray) { $type = $type.GetElementType() }
                         if ($type -in [System.Management.Automation.OrderedHashtable], [hashtable]) {
                             '{0}:{1}: {2}' -f $file.FullName, $attribute.Extent.StartLineNumber, $attribute.Extent.Text
@@ -87,6 +103,81 @@
                     return $true
                 }, $false) | ForEach-Object { '{0}:{1}: {2}' -f $file.FullName, $_.Extent.StartLineNumber, $_.Extent.Text }
             }
+        }
+        $violations | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Internal architecture guardrails' {
+    BeforeAll {
+        function Find-XdrVariableDriveTestPath {
+            param([System.Management.Automation.Language.Ast]$Ast)
+
+            $Ast.FindAll({
+                param($node)
+
+                if ($node -isnot [System.Management.Automation.Language.CommandAst] -or
+                    $node.GetCommandName() -notin 'Test-Path', 'Microsoft.PowerShell.Management\Test-Path') {
+                    return $false
+                }
+
+                $null -ne $node.Find({
+                    param($argument)
+
+                    ($argument -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                        $argument -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) -and
+                    $argument.Value -match '^(?:Microsoft\.PowerShell\.Core\\)?variable:'
+                }, $true)
+            }, $true)
+        }
+    }
+
+    It 'uses at most 33 internal function scripts' {
+        $internalFunctions = Join-Path $PSScriptRoot '../../XDRInternals/internal/functions'
+        @(Get-ChildItem -LiteralPath $internalFunctions -Filter '*.ps1' -File -Recurse).Count | Should -BeLessOrEqual 33
+    }
+
+    It 'finds no legacy array lists in module files' {
+        $root = Join-Path $PSScriptRoot '../../XDRInternals'
+        $violations = Get-ChildItem -LiteralPath $root -File -Recurse |
+            Where-Object Extension -in '.ps1', '.psm1', '.psd1' |
+            Select-String -Pattern '\bCollections\.ArrayList\b'
+        $violations | Should -BeNullOrEmpty
+    }
+
+    It 'detects Variable drive paths in <Name>' -ForEach @(
+        @{
+            Name = 'a multiline command'
+            Source = @'
+Test-Path `
+    -LiteralPath 'variable:script:headers'
+'@
+        }
+        @{ Name = 'a qualified command with an expandable path'; Source = 'Microsoft.PowerShell.Management\Test-Path "VaRiAbLe:$name"' }
+        @{ Name = 'an expression argument'; Source = "Test-Path -Path:('variable:' + `$name)" }
+    ) {
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($Source, [ref]$null, [ref]$null)
+        @(Find-XdrVariableDriveTestPath -Ast $ast).Count | Should -Be 1
+    }
+
+    It 'ignores Variable drive text outside Test-Path arguments' {
+        $source = @'
+# Test-Path 'variable:script:headers'
+'Test-Path variable:script:headers'
+Test-Path -LiteralPath './settings.json' # variable:script:headers
+Write-Verbose 'variable:script:headers'
+'@
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+        Find-XdrVariableDriveTestPath -Ast $ast | Should -BeNullOrEmpty
+    }
+
+    It 'finds no Test-Path calls on the Variable drive in module files' {
+        $root = Join-Path $PSScriptRoot '../../XDRInternals'
+        $violations = foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse |
+                Where-Object Extension -in '.ps1', '.psm1', '.psd1') {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+            Find-XdrVariableDriveTestPath -Ast $ast |
+                ForEach-Object { '{0}:{1}: {2}' -f $file.FullName, $_.Extent.StartLineNumber, $_.Extent.Text }
         }
         $violations | Should -BeNullOrEmpty
     }

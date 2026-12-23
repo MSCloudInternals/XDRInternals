@@ -60,7 +60,7 @@
     }
 
     process {
-        $Uri = "https://security.microsoft.com/apiproxy/aatp/odata/EntityRemediatorCredentials/delete"
+        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/EntityRemediatorCredentials/delete"
 
         $body = @{
             id = $Id
@@ -71,7 +71,7 @@
 
             try {
                 # No response expected from the API
-                $null = Invoke-RestMethod -Uri $Uri -Method Post -ContentType "application/json" -Body $body -WebSession $script:session -Headers $script:headers
+                $null = Invoke-XdrPortalWriteRequest -Uri $Uri -Method Post -Body $body -WebSession $script:session -Headers $script:headers
 
                 # Clear the cache for the Get cmdlet
                 Clear-XdrCache -CacheKey "XdrIdentityConfigurationRemediationActionAccount" -ErrorAction SilentlyContinue

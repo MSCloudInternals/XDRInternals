@@ -1,5 +1,6 @@
 ﻿Describe 'Identity inventory sort direction contract' {
     BeforeEach {
+        Mock Get-XdrPortalBaseUrl -ModuleName XDRInternals { 'https://security.microsoft.com' }
         Mock Initialize-XdrCollectionReadConnection { Get-XdrPortalConnectionSnapshot } -ModuleName XDRInternals
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
@@ -33,7 +34,7 @@
         $items = @(Get-XdrIdentityIdentity @arguments -ErrorAction Stop)
 
         $items.Count | Should -Be 1
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Times 1 -Exactly -Because "public direction $Direction maps to $Expected" -ParameterFilter {
             $Uri -eq 'https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities' -and
             ($Body | ConvertFrom-Json).SortBy.Field -eq 'CreatedDateTime' -and
             ($Body | ConvertFrom-Json).SortBy.Direction -eq $Expected -and

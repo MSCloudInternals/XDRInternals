@@ -46,9 +46,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/mtp/wdatpApi/dataexportsettings"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/wdatpApi/dataexportsettings"
             Write-Verbose "Retrieving XDR Streaming API configuration"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
             # Return only the value property
             $streamingApiConfig = $result.value

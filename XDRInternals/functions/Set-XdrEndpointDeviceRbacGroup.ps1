@@ -46,9 +46,9 @@
 
         if ($PSCmdlet.ShouldProcess("DeviceRbacGroups", "Update")) {
             try {
-                $Uri = "https://security.microsoft.com/apiproxy/mtp/rbacManagementApi/rbac/machine_groups"
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/rbacManagementApi/rbac/machine_groups"
                 Write-Verbose "Retrieving Set-XdrEndpointDeviceRbacGroup data"
-                $result = (Invoke-RestMethod -Uri $Uri -Method PUT -ContentType "application/json" -Body ($GroupObject | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers).items
+                $result = (Invoke-XdrPortalWriteRequest -Uri $Uri -Method PUT -Body ($GroupObject | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $script:headers).items
                 return $result
             } catch {
                 Write-Error "Failed to update DeviceRbacGroups: $_"

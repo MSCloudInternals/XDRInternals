@@ -88,8 +88,8 @@
                 Write-Verbose "Retrieving page: Skip=$currentSkip, PageSize=$pageSizeForAll"
 
                 try {
-                    $Uri = "https://security.microsoft.com/apiproxy/aatp/odata/directoryServices?`$count=true&`$top=$pageSizeForAll&`$skip=$currentSkip"
-                    $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/directoryServices?`$count=true&`$top=$pageSizeForAll&`$skip=$currentSkip"
+                    $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                 } catch {
                     Write-Error "Failed to retrieve directory service accounts: $_"
                     return
@@ -143,9 +143,9 @@
         }
 
         try {
-            $Uri = "https://security.microsoft.com/apiproxy/aatp/odata/directoryServices?`$count=true&`$top=$PageSize&`$skip=$Skip"
+            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/directoryServices?`$count=true&`$top=$PageSize&`$skip=$Skip"
             Write-Verbose "Retrieving XDR Identity directory service accounts (PageSize: $PageSize, Skip: $Skip)"
-            $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
         } catch {
             Write-Error "Failed to retrieve directory service accounts: $_"
             return

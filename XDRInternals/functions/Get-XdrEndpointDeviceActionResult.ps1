@@ -97,9 +97,9 @@
         try {
             switch -Wildcard ($PSCmdlet.ParameterSetName) {
                 'List' {
-                    $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/latest?machineId=$DeviceId&tenantIds="
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/latest?machineId=$DeviceId&tenantIds="
                     Write-Verbose "Retrieving latest action results for device $DeviceId"
-                    $result = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     if ($RequestGuid) {
                         Write-Verbose "Filtering results for RequestGuid: $RequestGuid"
                         $result = $result | Where-Object { $_.RequestGuid -eq $RequestGuid }
@@ -108,9 +108,9 @@
                 }
                 'DownloadInvestigationPackageBy*' {
                     if ($PSCmdlet.ParameterSetName -eq 'DownloadInvestigationPackageByDevice') {
-                        $stateUri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/machinestate?machineId=$DeviceId&overrideCache=false"
+                        $stateUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/machinestate?machineId=$DeviceId&overrideCache=false"
                         Write-Verbose "Looking up latest investigation package request for device $DeviceId"
-                        $state = Invoke-RestMethod -Uri $stateUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $state = Invoke-XdrPortalRequest -Uri $stateUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $RequestGuid = $state.RequestsIds.ForensicsRequest
                         if (-not $RequestGuid) {
                             Write-Error "No investigation package request found for device $DeviceId"
@@ -118,21 +118,22 @@
                         }
                         Write-Verbose "Resolved ForensicsRequest GUID: $RequestGuid (State: $($state.States.ForensicsRequest))"
                     }
-                    $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/forensics/downloaduribyguid/V2?requestGuid=$RequestGuid&packageIdentity=null"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/forensics/downloaduribyguid/V2?requestGuid=$RequestGuid&packageIdentity=null"
                     Write-Verbose "Retrieving investigation package download URI for request $RequestGuid"
-                    $downloadUri = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $downloadUri = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $fileName = [System.IO.Path]::GetFileName(([System.Uri]$downloadUri).LocalPath)
                     if (-not $fileName) { $fileName = "InvestigationPackage-$RequestGuid.zip" }
                     $outFile = Join-Path $PWD $fileName
                     Write-Verbose "Downloading from:`n`n$downloadUri"
+                    # The portal returns an external SAS URL. Download without the portal session or headers.
                     Invoke-WebRequest -Uri $downloadUri -OutFile $outFile
                     return Get-Item $outFile
                 }
                 'DownloadSupportLogsBy*' {
                     if ($PSCmdlet.ParameterSetName -eq 'DownloadSupportLogsByDevice') {
-                        $stateUri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/machinestate?machineId=$DeviceId&overrideCache=false"
+                        $stateUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/machinestate?machineId=$DeviceId&overrideCache=false"
                         Write-Verbose "Looking up latest support logs request for device $DeviceId"
-                        $state = Invoke-RestMethod -Uri $stateUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                        $state = Invoke-XdrPortalRequest -Uri $stateUri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                         $RequestGuid = $state.RequestsIds.LogsCollectionRequest
                         if (-not $RequestGuid) {
                             Write-Error "No support logs request found for device $DeviceId"
@@ -140,13 +141,14 @@
                         }
                         Write-Verbose "Resolved LogsCollectionRequest GUID: $RequestGuid (State: $($state.States.LogsCollectionRequest))"
                     }
-                    $Uri = "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/requests/logscollection/downloaduribyguid/V2?LogCollectionV2Migration=true&requestGuid=$RequestGuid"
+                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/requests/logscollection/downloaduribyguid/V2?LogCollectionV2Migration=true&requestGuid=$RequestGuid"
                     Write-Verbose "Retrieving support logs download URI for request $RequestGuid"
-                    $downloadUri = Invoke-RestMethod -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+                    $downloadUri = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
                     $fileName = [System.IO.Path]::GetFileName(([System.Uri]$downloadUri).LocalPath)
                     if (-not $fileName) { $fileName = "SupportLogs-$RequestGuid.zip" }
                     $outFile = Join-Path $PWD $fileName
                     Write-Verbose "Downloading from:`n`n$downloadUri"
+                    # The portal returns an external SAS URL. Download without the portal session or headers.
                     Invoke-WebRequest -Uri $downloadUri -OutFile $outFile
                     return Get-Item $outFile
                 }

@@ -487,14 +487,14 @@
                 InModuleScope XDRInternals -Parameters @{ FetchUri = $server.BaseUrl } {
                     param($FetchUri)
                     $targetUri = [string]$FetchUri
-                    $client = New-XdrEndpointTimelineHttpClient
+                    $client = New-XdrTimelineHttpClient
                     $cts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds(1))
                     $sw = [System.Diagnostics.Stopwatch]::StartNew()
                     try {
                         {
                             Invoke-XdrEndpointTimelinePageFetch -Uri $targetUri -HttpClient $client -Headers @{} `
                                 -ChunkIndex 0 -MaxRetries 3 -RequestTimeoutSeconds 30 -CancellationToken $cts.Token
-                        } | Should -Throw '*cancelled by overall timeout*'
+                        } | Should -Throw '*endpoint timeline request cancelled.*'
                         $sw.Stop()
                         $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
                     } finally {
@@ -533,6 +533,111 @@
                 $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
             } finally {
                 Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'cleans up empty device temp parent folder after run without disturbing a sibling run' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","ActionType":"ProcessCreated"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $from = [datetime]'2026-01-01T00:00:00Z'
+                $to = [datetime]'2026-01-01T01:00:00Z'
+                $deviceParent = Join-Path $script:testDir $script:validDeviceId
+
+                # Solo run: removes both <runId> and empty <safeFolderName> parent.
+                $rows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir 6>$null)
+                $rows.Count | Should -Be 1
+                Test-Path -LiteralPath $deviceParent | Should -BeFalse
+
+                # Concurrent sibling run present: removes only this run's folder and preserves sibling.
+                $siblingRunDir = Join-Path $deviceParent 'sibling1'
+                $null = [System.IO.Directory]::CreateDirectory($siblingRunDir)
+                $siblingMarker = Join-Path $siblingRunDir 'keep.txt'
+                [System.IO.File]::WriteAllText($siblingMarker, 'active sibling')
+
+                $rows2 = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -TempPath $script:testDir 6>$null)
+                $rows2.Count | Should -Be 1
+                Test-Path -LiteralPath $siblingMarker | Should -BeTrue
+                @(Get-ChildItem -LiteralPath $deviceParent).Name | Should -Be @('sibling1')
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'honors HTTP 429 Retry-After beyond RetryDelaySeconds (up to 300s cap)' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                if (-not $script:attemptCount) { $script:attemptCount = 0 }
+                $script:attemptCount++
+                if ($script:attemptCount -eq 1) {
+                    return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '2' }; Body = '{"error":"throttled"}' }
+                }
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","ActionType":"ProcessCreated"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $rows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId `
+                    -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T01:00:00Z') `
+                    -RetryDelaySeconds 1 -MaxRetries 3 -TempPath $script:testDir 6>$null)
+                $sw.Stop()
+
+                $rows.Count | Should -Be 1
+                # Retry-After=2 must not be clamped down to RetryDelaySeconds=1.
+                $sw.Elapsed.TotalSeconds | Should -BeGreaterOrEqual 1.8
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'preserves ActionType > Type > EventType fast-path precedence regardless of JSON property order and shares TimelineCommon worker helpers' {
+            InModuleScope XDRInternals {
+                Get-Command -Name 'New-XdrEndpointTimelineHttpClient' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+
+                $workerHelpers = Get-XdrEndpointTimelineWorkerFunctionName
+                $workerHelpers | Should -Contain 'New-XdrTimelineHttpClient'
+                $workerHelpers | Should -Contain 'Wait-XdrTimelineDelay'
+                $workerHelpers | Should -Contain 'Open-XdrTimelinePrivatePartialFile'
+                $workerHelpers | Should -Contain 'Close-XdrTimelinePrivatePartialFile'
+
+                # ActionType appears AFTER Type/EventType and must still win precedence.
+                $doc1 = [System.Text.Json.JsonDocument]::Parse('{"EventType":"FileCreated","Type":"NetworkConnected","ActionType":"ProcessCreated"}')
+                try {
+                    Test-XdrEndpointTimelineEventTypeMatch -Element $doc1.RootElement -Pattern 'Process*' | Should -BeTrue
+                    Test-XdrEndpointTimelineEventTypeMatch -Element $doc1.RootElement -Pattern 'Network*' | Should -BeFalse
+                } finally {
+                    $doc1.Dispose()
+                }
+
+                # Empty ActionType falls through to Type even when EventType appears earlier.
+                $doc2 = [System.Text.Json.JsonDocument]::Parse('{"eventType":"ProcessInjected","actionType":"","type":"NetworkConnected"}')
+                try {
+                    Test-XdrEndpointTimelineEventTypeMatch -Element $doc2.RootElement -Pattern 'Network*' | Should -BeTrue
+                    Test-XdrEndpointTimelineEventTypeMatch -Element $doc2.RootElement -Pattern 'Process*' | Should -BeFalse
+                } finally {
+                    $doc2.Dispose()
+                }
+
+                # Null ActionType and false Type fall through to EventType.
+                $doc3 = [System.Text.Json.JsonDocument]::Parse('{"EventType":"RegistryValueSet","Type":false,"ActionType":null}')
+                try {
+                    Test-XdrEndpointTimelineEventTypeMatch -Element $doc3.RootElement -Pattern 'Registry*' | Should -BeTrue
+                } finally {
+                    $doc3.Dispose()
+                }
             }
         }
     }

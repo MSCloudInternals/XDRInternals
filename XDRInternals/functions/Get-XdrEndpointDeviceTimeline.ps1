@@ -358,30 +358,9 @@
             $overallCts = [System.Threading.CancellationTokenSource]::new([timespan]::FromSeconds($TimeoutSeconds))
 
             try {
-                $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
+                $sharedHttpClient = New-XdrTimelineHttpClient -CookieData $cookieData
             } catch {
                 throw 'Failed to construct endpoint timeline authentication session.'
-            }
-
-            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-            $workerHelpers = @(
-                'Get-XdrEndpointTimelineJsonTimestampUtc',
-                'Write-XdrCanonicalJsonElement',
-                'Get-XdrEndpointTimelineCanonicalJson',
-                'Test-XdrEndpointTimelineIsOneCyberEvent',
-                'Get-XdrJsonStringProperty',
-                'Test-XdrEndpointTimelineCompatibleReconciliation',
-                'Find-XdrEndpointTimelineBipartiteMatch',
-                'New-XdrEndpointTimelineRequestUri',
-                'Resolve-XdrEndpointTimelinePrevUri',
-                'New-XdrEndpointTimelineHttpClient',
-                'Invoke-XdrEndpointTimelinePageFetch',
-                'Invoke-XdrEndpointTimelineChunk'
-            )
-            foreach ($helperName in $workerHelpers) {
-                $cmd = Get-Command -Name $helperName -CommandType Function -ErrorAction Stop | Select-Object -First 1
-                $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition)
-                $iss.Commands.Add($entry)
             }
 
             $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
@@ -398,7 +377,7 @@
                 })
             }
 
-            $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
+            $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $ThrottleLimit -FunctionNames (Get-XdrEndpointTimelineWorkerFunctionName)
             $runspacePool.Open()
 
             $startChunkJob = {
@@ -414,7 +393,7 @@
                     MaxRetries            = $MaxRetries
                     RequestTimeoutSeconds = $perReqTimeout
                     MaxPagesPerChunk      = $maxPagesPerChunk
-                    MaxRetryAfterSeconds  = $RetryDelaySeconds
+                    MaxRetryAfterSeconds  = 300
                     MaxBackoffSeconds     = $RetryDelaySeconds
                     PartsPath             = $runTempPath
                     CookieData            = $cookieData
@@ -684,7 +663,7 @@
                     if ($actualBytesRead -ne $expectedBytes -or $actualFileLength -ne $expectedBytes) {
                         throw 'The completed chunk file changed length while being read.'
                     }
-                    $actualHash = [System.BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant()
+                    $actualHash = [Convert]::ToHexString($sha.Hash).ToLowerInvariant()
                     if (-not $actualHash.Equals($expectedHash, [System.StringComparison]::OrdinalIgnoreCase)) {
                         throw 'The completed chunk file failed SHA-256 integrity validation.'
                     }
@@ -703,7 +682,6 @@
                 $exportedEventCount = 0L
 
                 try {
-                    $openMode = [System.IO.FileMode]::CreateNew
                     if ($IsWindows) {
                         $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
                         try {
@@ -711,23 +689,26 @@
                             $security = [System.Security.AccessControl.FileSecurity]::new()
                             $security.SetAccessRuleProtection($true, $false)
                             $security.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($identity.User, $rights, 'Allow'))
-                            $stage = [System.IO.FileSystemAclExtensions]::Create([System.IO.FileInfo]::new($stagingPath), $openMode, $rights,
+                            $stage = [System.IO.FileSystemAclExtensions]::Create([System.IO.FileInfo]::new($stagingPath), [System.IO.FileMode]::CreateNew, $rights,
                                 [System.IO.FileShare]::None, 65536, [System.IO.FileOptions]::SequentialScan, $security)
                         } finally {
                             $identity.Dispose()
                         }
-                    } elseif ('System.IO.UnixFileMode' -as [type]) {
-                        $fileOpts = [System.IO.FileStreamOptions]::new()
-                        $fileOpts.Mode = $openMode
-                        $fileOpts.Access = [System.IO.FileAccess]::Write
-                        $fileOpts.Share = [System.IO.FileShare]::None
-                        $fileOpts.BufferSize = 65536
-                        $fileOpts.UnixCreateMode = [System.IO.UnixFileMode]::UserRead -bor [System.IO.UnixFileMode]::UserWrite
-                        $stage = [System.IO.FileStream]::new($stagingPath, $fileOpts)
                     } else {
-                        $stagingPath = [System.IO.Path]::GetTempFileName()
+                        # Reuse Open-XdrTimelinePrivatePartialFile so Unix staging stays inside -TempPath
+                        # with 0600 permissions even on PS 7.1-7.2 (mktemp fallback without UnixFileMode).
+                        $stageContext = Open-XdrTimelinePrivatePartialFile -PartialPath $stagingPath -RequireExclusive
                         $ownsStage = $true
-                        $stage = [System.IO.File]::Open($stagingPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                        try {
+                            $stageContext.CryptoStream.Dispose()
+                            $stageContext.CryptoStream = $null
+                            $stageContext.Hasher.Dispose()
+                            $stageContext.Hasher = $null
+                            $stage = $stageContext.FileStream
+                        } catch {
+                            Close-XdrTimelinePrivatePartialFile -WriterContext $stageContext
+                            throw
+                        }
                     }
                     $ownsStage = $true
 
@@ -812,6 +793,9 @@
                         $null = [System.IO.Directory]::CreateDirectory($exportParent)
                     }
 
+                    # Intentionally overwrite via FileMode::Create + CopyTo (rather than atomic Move) so an
+                    # existing destination symlink, inode, and Unix permissions/ACLs are preserved. Trade-off:
+                    # a midway I/O error during CopyTo can leave an existing destination file truncated.
                     $stagedRead = [System.IO.File]::OpenRead($stagingPath)
                     try {
                         $destStream = [System.IO.File]::Open($exportDestination, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
@@ -883,7 +867,7 @@
                                 $lineDoc.Dispose()
                             }
                         }
-                        $chunkEvents.Add(($line | ConvertFrom-Json -Depth 100 -ErrorAction Stop))
+                        $chunkEvents.Add((ConvertFrom-Json -InputObject $line -Depth 100 -ErrorAction Stop))
                     }
                     $chunkValidated = $true
                 } catch {
@@ -942,6 +926,14 @@
             }
             if ($createdRunTempPath -and -not $KeepTempFiles -and (Test-Path -LiteralPath $runTempPath)) {
                 Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
+                $deviceTempParent = Split-Path -Parent $runTempPath
+                if (-not [string]::IsNullOrWhiteSpace($deviceTempParent)) {
+                    try {
+                        [System.IO.Directory]::Delete($deviceTempParent, $false)
+                    } catch {
+                        $null = $_
+                    }
+                }
             }
         }
     }

@@ -186,32 +186,73 @@ function Test-XdrEndpointTimelineEventTypeMatch {
         return $false
     }
 
-    $matchedValues = @{}
+    $hasActionType = $false
+    $hasType = $false
+    $typeVal = [System.Text.Json.JsonElement]::new()
+    $hasEventType = $false
+    $eventTypeVal = [System.Text.Json.JsonElement]::new()
+
     foreach ($p in $Element.EnumerateObject()) {
-        foreach ($field in @('ActionType', 'Type', 'EventType')) {
-            if (-not $matchedValues.ContainsKey($field) -and $p.Name.Equals($field, [System.StringComparison]::OrdinalIgnoreCase)) {
-                $matchedValues[$field] = $p.Value
-                break
+        $name = $p.Name
+        if (-not $hasActionType -and $name.Equals('ActionType', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $hasActionType = $true
+            $prop = $p.Value
+            switch ($prop.ValueKind) {
+                ([System.Text.Json.JsonValueKind]::Null) { }
+                ([System.Text.Json.JsonValueKind]::False) { }
+                ([System.Text.Json.JsonValueKind]::String) {
+                    $s = $prop.GetString()
+                    if (-not [string]::IsNullOrEmpty($s)) {
+                        return ($s -like $Pattern)
+                    }
+                }
+                default {
+                    $convertedProp = ConvertFrom-Json -InputObject $prop.GetRawText() -Depth 100
+                    if ($convertedProp) {
+                        return ($convertedProp -like $Pattern)
+                    }
+                }
             }
+        } elseif (-not $hasType -and $name.Equals('Type', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $hasType = $true
+            $typeVal = $p.Value
+        } elseif (-not $hasEventType -and $name.Equals('EventType', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $hasEventType = $true
+            $eventTypeVal = $p.Value
         }
     }
 
-    foreach ($field in @('ActionType', 'Type', 'EventType')) {
-        if (-not $matchedValues.ContainsKey($field)) {
-            continue
-        }
-        $prop = $matchedValues[$field]
-        switch ($prop.ValueKind) {
-            ([System.Text.Json.JsonValueKind]::Null) { continue }
-            ([System.Text.Json.JsonValueKind]::False) { continue }
+    if ($hasType) {
+        switch ($typeVal.ValueKind) {
+            ([System.Text.Json.JsonValueKind]::Null) { }
+            ([System.Text.Json.JsonValueKind]::False) { }
             ([System.Text.Json.JsonValueKind]::String) {
-                $s = $prop.GetString()
+                $s = $typeVal.GetString()
                 if (-not [string]::IsNullOrEmpty($s)) {
                     return ($s -like $Pattern)
                 }
             }
             default {
-                $convertedProp = $prop.GetRawText() | ConvertFrom-Json -Depth 100
+                $convertedProp = ConvertFrom-Json -InputObject $typeVal.GetRawText() -Depth 100
+                if ($convertedProp) {
+                    return ($convertedProp -like $Pattern)
+                }
+            }
+        }
+    }
+
+    if ($hasEventType) {
+        switch ($eventTypeVal.ValueKind) {
+            ([System.Text.Json.JsonValueKind]::Null) { }
+            ([System.Text.Json.JsonValueKind]::False) { }
+            ([System.Text.Json.JsonValueKind]::String) {
+                $s = $eventTypeVal.GetString()
+                if (-not [string]::IsNullOrEmpty($s)) {
+                    return ($s -like $Pattern)
+                }
+            }
+            default {
+                $convertedProp = ConvertFrom-Json -InputObject $eventTypeVal.GetRawText() -Depth 100
                 if ($convertedProp) {
                     return ($convertedProp -like $Pattern)
                 }
@@ -816,40 +857,32 @@ function Resolve-XdrEndpointTimelinePrevUri {
     }
 }
 
-function New-XdrEndpointTimelineHttpClient {
+function Get-XdrEndpointTimelineWorkerFunctionName {
     <#
     .SYNOPSIS
-        Creates a reusable streaming HttpClient configured with session cookies and automatic decompression.
+        Returns the ordered list of helper functions required inside endpoint timeline worker runspaces.
     #>
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Creates an in-memory HTTP client instance.')]
-    [OutputType([System.Net.Http.HttpClient])]
+    [OutputType([string[]])]
     [CmdletBinding()]
-    param (
-        [Parameter()]
-        [object[]]$CookieData
+    param ()
+
+    return [string[]]@(
+        'New-XdrTimelineHttpClient',
+        'Wait-XdrTimelineDelay',
+        'Open-XdrTimelinePrivatePartialFile',
+        'Close-XdrTimelinePrivatePartialFile',
+        'Get-XdrEndpointTimelineJsonTimestampUtc',
+        'Write-XdrCanonicalJsonElement',
+        'Get-XdrEndpointTimelineCanonicalJson',
+        'Test-XdrEndpointTimelineIsOneCyberEvent',
+        'Get-XdrJsonStringProperty',
+        'Test-XdrEndpointTimelineCompatibleReconciliation',
+        'Find-XdrEndpointTimelineBipartiteMatch',
+        'New-XdrEndpointTimelineRequestUri',
+        'Resolve-XdrEndpointTimelinePrevUri',
+        'Invoke-XdrEndpointTimelinePageFetch',
+        'Invoke-XdrEndpointTimelineChunk'
     )
-
-    $cookieContainer = [System.Net.CookieContainer]::new()
-    foreach ($cookieInfo in @($CookieData)) {
-        if ($null -eq $cookieInfo) { continue }
-        $cookie = [System.Net.Cookie]::new(
-            [string]$cookieInfo.Name,
-            [string]$cookieInfo.Value,
-            [string]$cookieInfo.Path,
-            [string]$cookieInfo.Domain
-        )
-        $cookieContainer.Add($cookie)
-    }
-
-    $handler = [System.Net.Http.HttpClientHandler]::new()
-    $handler.CookieContainer = $cookieContainer
-    $handler.UseCookies = $true
-    $handler.AllowAutoRedirect = $false
-    $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::All
-
-    $client = [System.Net.Http.HttpClient]::new($handler, $true)
-    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
-    return $client
 }
 
 function Invoke-XdrEndpointTimelinePageFetch {
@@ -889,7 +922,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
     for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
         if ($CancellationToken.IsCancellationRequested) {
-            throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
+            throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled.")
         }
         $jsonDoc = $null
         $httpRequest = $null
@@ -942,15 +975,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
                     if ($null -eq $delaySeconds) {
                         $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
                     }
-                    if ($delaySeconds -gt 0) {
-                        if ($CancellationToken.CanBeCanceled) {
-                            if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
-                            }
-                        } else {
-                            Start-Sleep -Seconds $delaySeconds
-                        }
-                    }
+                    Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken
                     continue
                 }
 
@@ -1016,15 +1041,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
                 } else {
                     [math]::Min([math]::Min(15, $MaxBackoffSeconds), [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 1 -Maximum 3))
                 }
-                if ($delaySeconds -gt 0) {
-                    if ($CancellationToken.CanBeCanceled) {
-                        if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                            throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
-                        }
-                    } else {
-                        Start-Sleep -Seconds $delaySeconds
-                    }
-                }
+                Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken
                 continue
             }
 
@@ -1044,7 +1061,7 @@ function Invoke-XdrEndpointTimelinePageFetch {
             }
 
             if ($CancellationToken.IsCancellationRequested) {
-                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.", $_.Exception)
+                throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled.", $_.Exception)
             }
 
             $isMalformedJson = $false
@@ -1084,14 +1101,13 @@ function Invoke-XdrEndpointTimelinePageFetch {
 
             $retryCount++
             $delaySeconds = [math]::Max(0, [math]::Min($MaxBackoffSeconds, [math]::Pow(2, $attempt - 1) + (Get-Random -Minimum 0 -Maximum 3)))
-            if ($delaySeconds -gt 0) {
-                if ($CancellationToken.CanBeCanceled) {
-                    if ($CancellationToken.WaitHandle.WaitOne([timespan]::FromSeconds($delaySeconds))) {
-                        throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled by overall timeout.")
-                    }
-                } else {
-                    Start-Sleep -Seconds $delaySeconds
+            try {
+                Wait-XdrTimelineDelay -Seconds $delaySeconds -CancellationToken $CancellationToken
+            } catch {
+                if ($CancellationToken.IsCancellationRequested) {
+                    throw [System.InvalidOperationException]::new("Transport|$retryCount|Chunk $ChunkIndex endpoint timeline request cancelled.", $_.Exception)
                 }
+                throw
             }
         } finally {
             if ($responseStream) { try { $responseStream.Dispose() } catch { $null = $_ } }
@@ -1126,8 +1142,8 @@ function Invoke-XdrEndpointTimelineChunk {
     $partialPath = "$filePath.partial"
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
+    $partialWriter = $null
     $fileStream = $null
-    $fileHasher = $null
     $hashingStream = $null
     $jsonWriter = $null
     $ownedHttpClient = $null
@@ -1143,15 +1159,11 @@ function Invoke-XdrEndpointTimelineChunk {
     $requestUri = $null
 
     try {
-        if (Test-Path -LiteralPath $partialPath) {
-            Remove-Item -LiteralPath $partialPath -Force
-        }
-
         $httpClient = if ($SharedParameters.Contains('HttpClient') -and $SharedParameters['HttpClient'] -is [System.Net.Http.HttpClient]) {
             $SharedParameters['HttpClient']
         } else {
             try {
-                $ownedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData @($SharedParameters['CookieData'])
+                $ownedHttpClient = New-XdrTimelineHttpClient -CookieData @($SharedParameters['CookieData'])
                 $ownedHttpClient
             } catch {
                 throw [System.InvalidOperationException]::new("Authentication|0|Chunk $chunkIndex failed to construct endpoint timeline authentication session.")
@@ -1204,32 +1216,9 @@ function Invoke-XdrEndpointTimelineChunk {
         $seenUris = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $currentRequestToUtc = $serviceToDate
 
-        if (-not $IsWindows -and ('System.IO.UnixFileMode' -as [type])) {
-            $chunkStreamOpts = [System.IO.FileStreamOptions]::new()
-            $chunkStreamOpts.Mode = [System.IO.FileMode]::CreateNew
-            $chunkStreamOpts.Access = [System.IO.FileAccess]::Write
-            $chunkStreamOpts.Share = [System.IO.FileShare]::None
-            $chunkStreamOpts.BufferSize = 1MB
-            $chunkStreamOpts.Options = [System.IO.FileOptions]::SequentialScan
-            $chunkStreamOpts.UnixCreateMode = [System.IO.UnixFileMode]::UserRead -bor [System.IO.UnixFileMode]::UserWrite
-            $fileStream = [System.IO.FileStream]::new($partialPath, $chunkStreamOpts)
-        } else {
-            $fileStream = [System.IO.FileStream]::new(
-                $partialPath,
-                [System.IO.FileMode]::CreateNew,
-                [System.IO.FileAccess]::Write,
-                [System.IO.FileShare]::None,
-                1MB,
-                [System.IO.FileOptions]::SequentialScan
-            )
-        }
-        $fileHasher = [System.Security.Cryptography.SHA256]::Create()
-        $hashingStream = [System.Security.Cryptography.CryptoStream]::new(
-            $fileStream,
-            $fileHasher,
-            [System.Security.Cryptography.CryptoStreamMode]::Write,
-            $true
-        )
+        $partialWriter = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath
+        $fileStream = $partialWriter.FileStream
+        $hashingStream = $partialWriter.CryptoStream
         $writerOptions = [System.Text.Json.JsonWriterOptions]::new()
         $writerOptions.Indented = $false
         $writerOptions.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
@@ -1243,7 +1232,7 @@ function Invoke-XdrEndpointTimelineChunk {
 
         while ($requestUri) {
             if ($cancellationToken.IsCancellationRequested) {
-                throw [System.InvalidOperationException]::new("Transport|0|Chunk $chunkIndex endpoint timeline request cancelled by overall timeout.")
+                throw [System.InvalidOperationException]::new("Transport|0|Chunk $chunkIndex endpoint timeline request cancelled.")
             }
             if (-not $seenUris.Add($requestUri)) {
                 throw [System.InvalidOperationException]::new("Protocol|0|Chunk $chunkIndex encountered a repeated pagination URI.")
@@ -1649,16 +1638,11 @@ function Invoke-XdrEndpointTimelineChunk {
         $jsonWriter.Flush()
         $jsonWriter.Dispose()
         $jsonWriter = $null
-        $hashingStream.FlushFinalBlock()
-        $hashingStream.Dispose()
+        $fileInfo = Close-XdrTimelinePrivatePartialFile -WriterContext $partialWriter -Finalize -FlushToDisk
+        $partialWriter = $null
         $hashingStream = $null
-        $fileStream.Flush($true)
-        $fileStream.Dispose()
         $fileStream = $null
-
-        $fileSha256 = [System.BitConverter]::ToString($fileHasher.Hash).Replace('-', '').ToLowerInvariant()
-        $fileHasher.Dispose()
-        $fileHasher = $null
+        $fileSha256 = $fileInfo.FileSha256
 
         if (Test-Path -LiteralPath $filePath) {
             Remove-Item -LiteralPath $filePath -Force
@@ -1673,7 +1657,7 @@ function Invoke-XdrEndpointTimelineChunk {
             ToDate                  = $chunkToDate
             FilePath                = $filePath
             FileSha256              = $fileSha256
-            FileBytes               = (Get-Item -LiteralPath $filePath).Length
+            FileBytes               = $fileInfo.FileBytes
             EventCount              = $eventCount
             PageCount               = $pageCount
             BoundaryProbeCount      = $boundaryProbeCount
@@ -1727,9 +1711,7 @@ function Invoke-XdrEndpointTimelineChunk {
         }
     } finally {
         if ($jsonWriter) { $jsonWriter.Dispose() }
-        if ($hashingStream) { $hashingStream.Dispose() }
-        if ($fileHasher) { $fileHasher.Dispose() }
-        if ($fileStream) { $fileStream.Dispose() }
+        if ($partialWriter) { Close-XdrTimelinePrivatePartialFile -WriterContext $partialWriter }
         if ($ownedHttpClient) { $ownedHttpClient.Dispose() }
         if (Test-Path -LiteralPath $partialPath) {
             Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue

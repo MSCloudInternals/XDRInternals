@@ -682,7 +682,7 @@
         try {
             $exportCts = [System.Threading.CancellationTokenSource]::new()
             try {
-                $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
+                $sharedHttpClient = New-XdrTimelineHttpClient -CookieData $cookieData
             } catch {
                 throw 'Failed to construct endpoint timeline authentication session.'
             }
@@ -726,28 +726,6 @@
 
             Write-Information "Endpoint timeline export: $totalChunkCount window(s) (${ChunkHours}h each), $resumedChunkCount resumed, throttle=$ThrottleLimit, pageSize=$PageSize, output='$outputPath'." -InformationAction Continue
 
-            # Register EndpointTimeline helpers via InitialSessionState (zero Function-drive stringification).
-            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-            $workerHelpers = @(
-                'Get-XdrEndpointTimelineJsonTimestampUtc',
-                'Write-XdrCanonicalJsonElement',
-                'Get-XdrEndpointTimelineCanonicalJson',
-                'Test-XdrEndpointTimelineIsOneCyberEvent',
-                'Get-XdrJsonStringProperty',
-                'Test-XdrEndpointTimelineCompatibleReconciliation',
-                'Find-XdrEndpointTimelineBipartiteMatch',
-                'New-XdrEndpointTimelineRequestUri',
-                'Resolve-XdrEndpointTimelinePrevUri',
-                'New-XdrEndpointTimelineHttpClient',
-                'Invoke-XdrEndpointTimelinePageFetch',
-                'Invoke-XdrEndpointTimelineChunk'
-            )
-            foreach ($helperName in $workerHelpers) {
-                $cmd = Get-Command -Name $helperName -CommandType Function -ErrorAction Stop | Select-Object -First 1
-                $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition)
-                $iss.Commands.Add($entry)
-            }
-
             $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
             $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
             $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
@@ -759,7 +737,7 @@
                 }
             }
 
-            $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
+            $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $ThrottleLimit -FunctionNames (Get-XdrEndpointTimelineWorkerFunctionName)
 
             $startChunkJob = {
                 param($ChunkToRun)

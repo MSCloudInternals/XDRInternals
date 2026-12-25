@@ -138,7 +138,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 InModuleScope XDRInternals -Parameters @{ FetchUri = $server.BaseUrl } {
                     param($FetchUri)
 
-                    $client = New-XdrEndpointTimelineHttpClient
+                    $client = New-XdrTimelineHttpClient
                     try {
                         {
                             Invoke-XdrEndpointTimelinePageFetch -Uri $FetchUri -HttpClient $client -Headers @{} `

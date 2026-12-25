@@ -205,51 +205,7 @@
 
         $resolvedDeviceId = $DeviceId
         if ($PSCmdlet.ParameterSetName -eq 'ByMachineDnsName') {
-            Write-Verbose "Looking up device by exact DNS name: $MachineDnsName"
-            $exactMatches = [System.Collections.Generic.List[object]]::new()
-            $pageIdx = 1
-            $lookupPageSize = 100
-            $lookupCompleted = $false
-            while ($pageIdx -le 50) {
-                $lookupErrors = @()
-                $pageDevices = @(Get-XdrEndpointDevice -MachineSearchPrefix $MachineDnsName -PageSize $lookupPageSize -PageIndex $pageIdx -ErrorAction Stop -ErrorVariable lookupErrors)
-                if ($lookupErrors.Count -gt 0) {
-                    throw $lookupErrors[0]
-                }
-                foreach ($dev in $pageDevices) {
-                    $dnsVal = if ($null -ne $dev.PSObject.Properties['ComputerDnsName'] -and $dev.ComputerDnsName) { [string]$dev.ComputerDnsName } elseif ($null -ne $dev.PSObject.Properties['MachineName'] -and $dev.MachineName) { [string]$dev.MachineName } else { '' }
-                    if ($dnsVal.Equals($MachineDnsName, [System.StringComparison]::OrdinalIgnoreCase)) {
-                        $exactMatches.Add($dev)
-                    }
-                }
-                if ($pageDevices.Count -lt $lookupPageSize) {
-                    $lookupCompleted = $true
-                    break
-                }
-                $pageIdx++
-            }
-
-            if (-not $lookupCompleted) {
-                throw "Device lookup by DNS name '$MachineDnsName' reached the pagination safety limit without completing. Specify -DeviceId explicitly."
-            }
-            if ($exactMatches.Count -eq 0) {
-                throw "Could not find a device with exact DNS name '$MachineDnsName'."
-            }
-            if ($exactMatches.Count -gt 1) {
-                throw "Multiple devices matched exact DNS name '$MachineDnsName' ($($exactMatches.Count) matches). Specify -DeviceId explicitly."
-            }
-
-            $candidateId = if ($null -ne $exactMatches[0].PSObject.Properties['MachineId'] -and $exactMatches[0].MachineId) {
-                [string]$exactMatches[0].MachineId
-            } elseif ($null -ne $exactMatches[0].PSObject.Properties['SenseMachineId'] -and $exactMatches[0].SenseMachineId) {
-                [string]$exactMatches[0].SenseMachineId
-            } else {
-                ''
-            }
-            if ($candidateId -notmatch '^[0-9a-fA-F]{40}$') {
-                throw "Resolved device identifier for '$MachineDnsName' is not a valid 40-character hexadecimal DeviceId."
-            }
-            $resolvedDeviceId = $candidateId
+            $resolvedDeviceId = (Resolve-XdrEndpointTimelineDeviceId -MachineDnsName $MachineDnsName).DeviceId
         }
 
         $pathProvider = $null
@@ -713,6 +669,7 @@
         }
 
         $sharedHttpClient = $null
+        $exportCts = $null
         $runspacePool = $null
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $completedDuringRunCount = 0
@@ -723,8 +680,9 @@
         $lastProgressUpdate = [datetime]::MinValue
 
         try {
+            $exportCts = [System.Threading.CancellationTokenSource]::new()
             try {
-                $sharedHttpClient = New-XdrEndpointTimelineHttpClient -CookieData $cookieData
+                $sharedHttpClient = New-XdrTimelineHttpClient -CookieData $cookieData
             } catch {
                 throw 'Failed to construct endpoint timeline authentication session.'
             }
@@ -741,6 +699,7 @@
                 CookieData            = $cookieData
                 HeadersData           = $headersData
                 HttpClient            = $sharedHttpClient
+                CancellationToken     = $exportCts.Token
             }
 
             $pendingChunks = @(
@@ -767,28 +726,6 @@
 
             Write-Information "Endpoint timeline export: $totalChunkCount window(s) (${ChunkHours}h each), $resumedChunkCount resumed, throttle=$ThrottleLimit, pageSize=$PageSize, output='$outputPath'." -InformationAction Continue
 
-            # Register EndpointTimeline helpers via InitialSessionState (zero Function-drive stringification).
-            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-            $workerHelpers = @(
-                'Get-XdrEndpointTimelineJsonTimestampUtc',
-                'Write-XdrCanonicalJsonElement',
-                'Get-XdrEndpointTimelineCanonicalJson',
-                'Test-XdrEndpointTimelineIsOneCyberEvent',
-                'Get-XdrJsonStringProperty',
-                'Test-XdrEndpointTimelineCompatibleReconciliation',
-                'Find-XdrEndpointTimelineBipartiteMatch',
-                'New-XdrEndpointTimelineRequestUri',
-                'Resolve-XdrEndpointTimelinePrevUri',
-                'New-XdrEndpointTimelineHttpClient',
-                'Invoke-XdrEndpointTimelinePageFetch',
-                'Invoke-XdrEndpointTimelineChunk'
-            )
-            foreach ($helperName in $workerHelpers) {
-                $cmd = Get-Command -Name $helperName -CommandType Function -ErrorAction Stop | Select-Object -First 1
-                $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($cmd.Name, $cmd.Definition)
-                $iss.Commands.Add($entry)
-            }
-
             $statusMap = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
             $chunkQueue = [System.Collections.Generic.Queue[object]]::new()
             $deferredPartialQueue = [System.Collections.Generic.Queue[object]]::new()
@@ -800,7 +737,7 @@
                 }
             }
 
-            $runspacePool = [runspacefactory]::CreateRunspacePool(1, $ThrottleLimit, $iss, $Host)
+            $runspacePool = New-XdrTimelineRunspacePool -ThrottleLimit $ThrottleLimit -FunctionNames (Get-XdrEndpointTimelineWorkerFunctionName)
 
             $startChunkJob = {
                 param($ChunkToRun)
@@ -920,6 +857,8 @@
                         $stopScheduling = $true
                         if ([string]$result.FailureClass -eq 'Authentication') {
                             $abortWorkers = $true
+                            $exportCts.Cancel()
+                            if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
                         }
                     }
 
@@ -965,6 +904,12 @@
             }
         } finally {
             Write-Progress -Activity 'Exporting Endpoint Device Timeline' -Completed -Id 1
+            if ($exportCts) {
+                try { $exportCts.Cancel() } catch { $null = $_ }
+            }
+            if ($sharedHttpClient) {
+                try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ }
+            }
             foreach ($remainingJob in @($activeJobs)) {
                 try { $remainingJob.PowerShell.Stop() } catch { $null = $_ }
                 try { $remainingJob.PowerShell.Dispose() } catch { $null = $_ }
@@ -975,6 +920,9 @@
             }
             if ($sharedHttpClient) {
                 try { $sharedHttpClient.Dispose() } catch { $null = $_ }
+            }
+            if ($exportCts) {
+                try { $exportCts.Dispose() } catch { $null = $_ }
             }
         }
 

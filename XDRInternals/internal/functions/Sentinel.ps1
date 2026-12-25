@@ -154,9 +154,19 @@
             "Preparation failed before sending $($Originals.Count) input items to ${LogType}_CL."
         }
         $exception = if ($errorId -eq 'XdrSentinelBatchUnconfirmed') {
-            $status = [int]$(if ($null -ne $response.StatusCode) { $response.StatusCode }
-                elseif ($null -ne $_.Exception.StatusCode) { $_.Exception.StatusCode }
-                else { $_.Exception.Response.StatusCode })
+            $status = 0
+            if ($null -ne $response -and $null -ne $response.PSObject.Properties['StatusCode'] -and $null -ne $response.StatusCode) {
+                $status = [int]$response.StatusCode
+            }
+            elseif ($null -ne $_.Exception -and $null -ne $_.Exception.PSObject.Properties['StatusCode'] -and $null -ne $_.Exception.StatusCode) {
+                $status = [int]$_.Exception.StatusCode
+            }
+            elseif ($null -ne $_.Exception -and $null -ne $_.Exception.PSObject.Properties['Response'] -and
+                $null -ne $_.Exception.Response -and
+                $null -ne $_.Exception.Response.PSObject.Properties['StatusCode'] -and
+                $null -ne $_.Exception.Response.StatusCode) {
+                $status = [int]$_.Exception.Response.StatusCode
+            }
             if ($status) { $detail += " The original POST returned HTTP $status." }
             [System.InvalidOperationException]::new($detail)
         }

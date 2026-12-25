@@ -466,18 +466,31 @@ function Write-XdrTimelineCanonicalJsonElement {
     switch ($Element.ValueKind) {
         ([System.Text.Json.JsonValueKind]::Object) {
             $Writer.WriteStartObject()
-            $props = [System.Collections.Generic.List[System.Text.Json.JsonProperty]]::new()
+            $propList = [System.Collections.Generic.List[System.Text.Json.JsonProperty]]::new()
             foreach ($p in $Element.EnumerateObject()) {
                 if ($null -ne $ExcludeRootProperties -and $ExcludeRootProperties.Contains($p.Name)) {
                     continue
                 }
-                $props.Add($p)
+                $propList.Add($p)
             }
-            $props.Sort([System.Comparison[System.Text.Json.JsonProperty]] {
-                param($a, $b)
-                [System.StringComparer]::Ordinal.Compare($a.Name, $b.Name)
-            })
-            foreach ($p in $props) {
+            $count = $propList.Count
+            if ($count -gt 1) {
+                $names = [string[]]::new($count)
+                $props = $propList.ToArray()
+                for ($i = 0; $i -lt $count; $i++) {
+                    $names[$i] = $props[$i].Name
+                }
+                [System.Array]::Sort($names, $props, [System.StringComparer]::Ordinal)
+                foreach ($p in $props) {
+                    $Writer.WritePropertyName($p.Name)
+                    if ($null -ne $OverrideRootStringProperties -and $OverrideRootStringProperties.ContainsKey($p.Name)) {
+                        $Writer.WriteStringValue([string]$OverrideRootStringProperties[$p.Name])
+                    } else {
+                        Write-XdrTimelineCanonicalJsonElement -Element $p.Value -Writer $Writer
+                    }
+                }
+            } elseif ($count -eq 1) {
+                $p = $propList[0]
                 $Writer.WritePropertyName($p.Name)
                 if ($null -ne $OverrideRootStringProperties -and $OverrideRootStringProperties.ContainsKey($p.Name)) {
                     $Writer.WriteStringValue([string]$OverrideRootStringProperties[$p.Name])
@@ -559,16 +572,32 @@ function Get-XdrTimelineCanonicalJsonHash {
             $writer.Dispose()
         }
 
+        $hasHashDataStream = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineHasSha256HashDataStream')
+        if ($null -eq $hasHashDataStream) {
+            $hasHashDataStream = $null -ne [System.Security.Cryptography.SHA256].GetMethod('HashData', [type[]]@([System.IO.Stream]))
+            $script:XdrTimelineHasSha256HashDataStream = $hasHashDataStream
+        }
+        $hasToHexString = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineHasConvertToHexString')
+        if ($null -eq $hasToHexString) {
+            $hasToHexString = $null -ne [Convert].GetMethod('ToHexString', [type[]]@([byte[]]))
+            $script:XdrTimelineHasConvertToHexString = $hasToHexString
+        }
+
         $ms.Position = 0
-        if ([Environment]::Version.Major -ge 7) {
-            return [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($ms))
+        $hashBytes = if ($hasHashDataStream) {
+            [System.Security.Cryptography.SHA256]::HashData($ms)
+        } else {
+            $hasher = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $hasher.ComputeHash($ms)
+            } finally {
+                $hasher.Dispose()
+            }
         }
-        $hasher = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            return [Convert]::ToHexString($hasher.ComputeHash($ms))
-        } finally {
-            $hasher.Dispose()
+        if ($hasToHexString) {
+            return [Convert]::ToHexString($hashBytes)
         }
+        return [BitConverter]::ToString($hashBytes).Replace('-', '')
     } finally {
         if ($ownsStream) {
             $ms.Dispose()
@@ -701,7 +730,14 @@ function Open-XdrTimelinePrivatePartialFile {
     $cryptoStream = $null
     $stagingPath = $null
     try {
-        if (-not $IsWindows -and [Environment]::Version.Major -ge 7) {
+        $hasUnixCreateMode = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineHasUnixCreateMode')
+        if ($null -eq $hasUnixCreateMode) {
+            $hasUnixCreateMode = $null -ne ('System.IO.UnixFileMode' -as [type]) -and
+                $null -ne ('System.IO.FileStreamOptions' -as [type]) -and
+                $null -ne ([System.IO.FileStreamOptions].GetProperty('UnixCreateMode'))
+            $script:XdrTimelineHasUnixCreateMode = $hasUnixCreateMode
+        }
+        if (-not $IsWindows -and $hasUnixCreateMode) {
             $options = [System.IO.FileStreamOptions]::new()
             $options.Mode = [System.IO.FileMode]::CreateNew
             $options.Access = [System.IO.FileAccess]::Write
@@ -716,7 +752,11 @@ function Open-XdrTimelinePrivatePartialFile {
             if (-not $IsWindows) {
                 # Older .NET runtimes cannot request Unix permissions during file creation.
                 $template = Join-Path ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($PartialPath))) '.xdr-private-XXXXXXXXXX'
-                $mktemp = Get-Command mktemp -CommandType Application -TotalCount 1 -ErrorAction Stop
+                $mktemp = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineMktempCommand')
+                if ($null -eq $mktemp) {
+                    $mktemp = Get-Command mktemp -CommandType Application -TotalCount 1 -ErrorAction Stop
+                    $script:XdrTimelineMktempCommand = $mktemp
+                }
                 $stagingPath = & $mktemp $template 2>$null
                 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($stagingPath)) {
                     throw 'Could not create a private timeline partial file.'
@@ -809,7 +849,16 @@ function Close-XdrTimelinePrivatePartialFile {
                 $fileBytes = [long]$WriterContext.FileStream.Length
             }
             if ($null -ne $WriterContext.Hasher) {
-                $fileSha256 = [Convert]::ToHexString($WriterContext.Hasher.Hash).ToLowerInvariant()
+                $hasToHexString = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineHasConvertToHexString')
+                if ($null -eq $hasToHexString) {
+                    $hasToHexString = $null -ne [Convert].GetMethod('ToHexString', [type[]]@([byte[]]))
+                    $script:XdrTimelineHasConvertToHexString = $hasToHexString
+                }
+                $fileSha256 = if ($hasToHexString) {
+                    [Convert]::ToHexString($WriterContext.Hasher.Hash).ToLowerInvariant()
+                } else {
+                    [BitConverter]::ToString($WriterContext.Hasher.Hash).Replace('-', '').ToLowerInvariant()
+                }
             }
         }
     } finally {
@@ -914,7 +963,11 @@ function Test-XdrTimelineRegularSidecar {
     if (-not $IsWindows) {
         # File.GetAttributes reports Unix FIFOs and sockets as Normal. POSIX test -f
         # checks the mode of the directory entry without opening the file.
-        $testFileType = Get-Command test -CommandType Application -TotalCount 1 -ErrorAction Stop
+        $testFileType = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineTestCommand')
+        if ($null -eq $testFileType) {
+            $testFileType = Get-Command test -CommandType Application -TotalCount 1 -ErrorAction Stop
+            $script:XdrTimelineTestCommand = $testFileType
+        }
         $PSNativeCommandUseErrorActionPreference = $false
         & $testFileType -f $FilePath
         if ($LASTEXITCODE -ne 0) {
@@ -1013,6 +1066,11 @@ function Test-XdrTimelineMergedNdjsonFile {
         if ($stream.Length -ne [long]$Summary.FileBytes) {
             return $false
         }
+        $hasToHexString = $ExecutionContext.SessionState.PSVariable.GetValue('script:XdrTimelineHasConvertToHexString')
+        if ($null -eq $hasToHexString) {
+            $hasToHexString = $null -ne [Convert].GetMethod('ToHexString', [type[]]@([byte[]]))
+            $script:XdrTimelineHasConvertToHexString = $hasToHexString
+        }
         $whole = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
         $segment = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
         $buffer = [byte[]]::new(1MB)
@@ -1036,13 +1094,23 @@ function Test-XdrTimelineMergedNdjsonFile {
                 if ($remaining -eq 0 -and $buffer[$read - 1] -ne 10) { return $false }
             }
             $events += $lines
-            $segmentHex = [Convert]::ToHexString($segment.GetHashAndReset()).ToLowerInvariant()
+            $segmentBytes = $segment.GetHashAndReset()
+            $segmentHex = if ($hasToHexString) {
+                [Convert]::ToHexString($segmentBytes).ToLowerInvariant()
+            } else {
+                [BitConverter]::ToString($segmentBytes).Replace('-', '').ToLowerInvariant()
+            }
             if ($lines -ne [long]$part.EventCount -or $segmentHex -ne ([string]$part.FileSha256).ToLowerInvariant()) {
                 return $false
             }
         }
 
-        $wholeHex = [Convert]::ToHexString($whole.GetHashAndReset()).ToLowerInvariant()
+        $wholeBytes = $whole.GetHashAndReset()
+        $wholeHex = if ($hasToHexString) {
+            [Convert]::ToHexString($wholeBytes).ToLowerInvariant()
+        } else {
+            [BitConverter]::ToString($wholeBytes).Replace('-', '').ToLowerInvariant()
+        }
         return $stream.Position -eq $stream.Length -and
             $events -eq [long]$Summary.EventCount -and
             $wholeHex -eq ([string]$Summary.FileSha256).ToLowerInvariant()

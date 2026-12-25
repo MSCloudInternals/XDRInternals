@@ -683,7 +683,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
         $filenameChecks[0].Arguments[2].Extent.Text | Should -Be '[StringComparison]::Ordinal'
     }
 
-    It 're-downloads corrupted completed parts and resumes only validated parts' {
+    It 're-downloads missing completed parts and resumes only validated parts while failing closed on corrupted parts' {
         $script:ResumePhase = 1
         Mock New-XdrIdentityTimelineExportWorker {
             if ($script:ResumePhase -eq 1) {
@@ -726,6 +726,11 @@ Describe 'Export-XdrIdentityUserTimeline' {
         [System.IO.File]::AppendAllText($corruptPart, "corrupt`n", [System.Text.UTF8Encoding]::new($false))
 
         $script:ResumePhase = 2
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath } |
+            Should -Throw -ExpectedMessage '*Cannot verify ownership of parts directory*'
+        Test-Path -LiteralPath $corruptPart | Should -BeTrue
+
+        Remove-Item -LiteralPath $corruptPart -Force
         $result = Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $script:FromDate -ToDate $script:ToDate -Path $outputPath
 
         $result.ResumedChunks | Should -BeGreaterThan 0
@@ -967,6 +972,146 @@ Describe 'Export-XdrIdentityUserTimeline' {
             [System.IO.File]::WriteAllText($partFile, $tampered, [System.Text.UTF8Encoding]::new($false))
             { Read-XdrTimelineVerifiedChunk -FilePath $partFile -ExpectedSha256 $goodHash -ExpectedEventCount 1 } |
                 Should -Throw -ExpectedMessage '*SHA-256 integrity verification*'
+        }
+    }
+
+    It 'produces exact ordinal canonical JSON including duplicate keys, single-key, empty, and nested values' {
+        InModuleScope XDRInternals {
+            $json = '{"z":1,"A":2,"a":{"d":4,"b":[{},{"only":true}]},"a":{"c":3},"B":"x"}'
+            $doc = [System.Text.Json.JsonDocument]::Parse($json)
+            try {
+                $ms = [System.IO.MemoryStream]::new()
+                try {
+                    $opts = [System.Text.Json.JsonWriterOptions]::new()
+                    $opts.Indented = $false
+                    $opts.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
+                    $writer = [System.Text.Json.Utf8JsonWriter]::new($ms, $opts)
+                    try {
+                        Write-XdrTimelineCanonicalJsonElement -Element $doc.RootElement -Writer $writer
+                        $writer.Flush()
+                    } finally {
+                        $writer.Dispose()
+                    }
+                    $canonical = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+                    $canonical | Should -BeExactly '{"A":2,"B":"x","a":{"b":[{},{"only":true}],"d":4},"a":{"c":3},"z":1}'
+                    $expectedHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($ms.ToArray()))
+                    Get-XdrTimelineCanonicalJsonHash -Element $doc.RootElement -BufferStream $ms | Should -BeExactly $expectedHash
+                } finally {
+                    $ms.Dispose()
+                }
+            } finally {
+                $doc.Dispose()
+            }
+        }
+    }
+
+    It 'reports OwnershipCollision and preserves a pre-existing <TargetKind> file for identity chunks' -ForEach @(
+        @{ TargetKind = 'partial'; Suffix = '.partial' }
+        @{ TargetKind = 'final'; Suffix = '' }
+    ) {
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{
+                StatusCode = 200
+                Body       = '{"count":1,"data":[{"EventId":"e1","Timestamp":"2026-01-01T00:00:01Z"}],"errors":{}}'
+            }
+        }
+        try {
+            $name = "collision-$TargetKind.ndjson"
+            $targetPath = Join-Path $TestDrive "$name$Suffix"
+            [System.IO.File]::WriteAllText($targetPath, 'foreign', [System.Text.UTF8Encoding]::new($false))
+            $result = InModuleScope XDRInternals -Parameters @{ Root = $TestDrive; BaseUrl = $server.BaseUrl; Name = $name } {
+                $chunk = [pscustomobject]@{ Index = 0; FromDate = [datetime]'2026-01-01T00:00:00Z'; ToDate = [datetime]'2026-01-01T01:00:00Z'; FileName = $Name }
+                $shared = @{ PartsPath = $Root; BaseUrl = $BaseUrl; UserIdentifiers = @{ upn = 'fixture' }; CookieData = @(); HeadersData = @{}; PageSize = 1000; MaxRetries = 1; RequestTimeoutSeconds = 10 }
+                & (New-XdrIdentityTimelineExportWorker) $chunk $shared ([System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new())
+            }
+            $result.Success | Should -BeFalse
+            $result.FailureClass | Should -Be 'OwnershipCollision'
+            [System.IO.File]::ReadAllText($targetPath) | Should -BeExactly 'foreign'
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
+        }
+    }
+
+    It 'fails closed without deleting a tampered completed part on resume' {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $to = $from.AddHours(1)
+        $outputPath = Join-Path $TestDrive 'tampered-resume.ndjson'
+        $partsPath = "$outputPath.parts"
+        $null = New-Item -Path $partsPath -ItemType Directory
+        $partName = 'chunk_0000_{0:yyyyMMddTHHmmssfffZ}_{1:yyyyMMddTHHmmssfffZ}.ndjson' -f $from, $to
+        $partFile = Join-Path $partsPath $partName
+        [System.IO.File]::WriteAllText($partFile, "{`"EventId`":`"tampered`"}`n", [System.Text.UTF8Encoding]::new($false))
+        $ids = [ordered]@{ aad = '11111111-1111-1111-1111-111111111111'; upn = 'user@contoso.com' } | ConvertTo-Json -Compress
+        $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($ids))).ToLowerInvariant()
+        $manifest = [ordered]@{
+            SchemaVersion           = 2
+            CanonicalizationVersion = 2
+            State                   = 'Failed'
+            IdentityFingerprint     = $fingerprint
+            IdentitySelector        = 'Upn'
+            FromDateUtc             = $from.ToString('o')
+            ToDateUtc               = $to.ToString('o')
+            ChunkHours              = 12
+            PageSize                = 1000
+            PaginationStrategy      = 'TimestampKeysetV4'
+            Ordering                = 'NewestTimeWindowFirst;ApiTimestampDescending'
+            ReplaceExisting         = $false
+            Replacement             = $null
+            CreatedUtc              = $from.ToString('o')
+            UpdatedUtc              = $from.ToString('o')
+            Summary                 = $null
+            Chunks                  = @(@{
+                Index                        = 0
+                FromDateUtc                  = $from.ToString('o')
+                ToDateUtc                    = $to.ToString('o')
+                DurationTicks                = ($to - $from).Ticks
+                FileName                     = $partName
+                Status                       = 'Completed'
+                EventCount                   = 1L
+                PageCount                    = 1
+                RetryCount                   = 0
+                RewindCount                  = 0
+                AttemptCount                 = 0
+                FileBytes                    = (Get-Item -LiteralPath $partFile).Length
+                FileSha256                   = ('0' * 64)
+                MissingTimestampCount        = 0L
+                BoundaryTimestampCount       = 0L
+                ElapsedSeconds               = 0.0
+                Error                        = $null
+                DuplicateRepresentationCount = 0L
+            })
+        }
+        [System.IO.File]::WriteAllText("$outputPath.manifest.json", ($manifest | ConvertTo-Json -Depth 20), [System.Text.UTF8Encoding]::new($false))
+
+        { Export-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate $from -ToDate $to -Path $outputPath } |
+            Should -Throw -ExpectedMessage '*Cannot verify ownership of parts directory*'
+        Test-Path -LiteralPath $partFile | Should -BeTrue
+        [System.IO.File]::ReadAllText($partFile) | Should -BeExactly "{`"EventId`":`"tampered`"}`n"
+    }
+
+    It 'sanitizes unsafe display names and removes empty parent temp directories' -ForEach @(
+        @{ DisplayName = '..'; ExpectedChild = 'user' }
+        @{ DisplayName = ('a' * 120); ExpectedChild = ('a' * 80) }
+    ) {
+        $server = Open-XdrTimelineLoopbackServer -Handler {
+            return @{ StatusCode = 200; Body = '{"count":0,"data":[],"errors":{}}' }
+        }
+        try {
+            $script:capturedDisplayName = $DisplayName
+            Mock Get-XdrIdentityUser {
+                [PSCustomObject]@{
+                    displayName = $script:capturedDisplayName
+                    ids         = [PSCustomObject]@{ aad = '11111111-1111-1111-1111-111111111111'; upn = 'user@contoso.com' }
+                }
+            } -ModuleName XDRInternals
+            Mock Get-XdrPortalBaseUrl { $server.BaseUrl } -ModuleName XDRInternals
+            $tempRoot = Join-Path $TestDrive ("id-temp-" + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -Path $tempRoot -ItemType Directory
+            $null = Get-XdrIdentityUserTimeline -Upn 'user@contoso.com' -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T01:00:00Z') -TempPath $tempRoot
+            @(Get-ChildItem -LiteralPath $tempRoot -Force).Count | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $tempRoot $ExpectedChild) | Should -BeFalse
+        } finally {
+            Close-XdrTimelineLoopbackServer $server
         }
     }
 }

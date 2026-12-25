@@ -160,10 +160,13 @@ function Invoke-XdrCloudAppsTimelineChunk {
         $Chunk,
 
         [Parameter(Mandatory)]
-        [hashtable]$SharedParameters,
+        [System.Collections.IDictionary]$SharedParameters,
 
         [Parameter(Mandatory)]
-        [System.Collections.Concurrent.ConcurrentDictionary[int, object]]$StatusMap
+        [System.Collections.Concurrent.ConcurrentDictionary[int, object]]$StatusMap,
+
+        [Parameter()]
+        [System.Threading.CancellationToken]$CancellationToken = [System.Threading.CancellationToken]::None
     )
     $chunkIndex = [int]$chunk.Index
     $chunkFromDate = ([datetime]$chunk.FromDate).ToUniversalTime()
@@ -194,7 +197,19 @@ function Invoke-XdrCloudAppsTimelineChunk {
     $errorText = $null
     $ownershipError = "Chunk $chunkIndex encountered a part ownership collision. Preserve the parts directory and choose another Path."
     $buffer = $null
-    $cancellationToken = $sharedParameters.CancellationTokenSource.Token
+    $resolvedCancellationToken = if ($PSBoundParameters.ContainsKey('CancellationToken')) {
+        $CancellationToken
+    }
+    elseif ($null -ne $sharedParameters.CancellationTokenSource) {
+        $sharedParameters.CancellationTokenSource.Token
+    }
+    elseif ($sharedParameters.Contains('CancellationToken') -and $null -ne $sharedParameters.CancellationToken) {
+        [System.Threading.CancellationToken]$sharedParameters.CancellationToken
+    }
+    else {
+        [System.Threading.CancellationToken]::None
+    }
+    $cancellationToken = $resolvedCancellationToken
 
     $getJsonValue = {
         param([System.Text.Json.JsonElement]$Element, [string]$Name)
@@ -309,7 +324,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 $state.RetryCount += [int]$Matches[2]
                 if ($state.FailureClass -eq 'Authentication') {
                     if ($null -ne $sharedParameters.AuthenticationErrors) { $sharedParameters.AuthenticationErrors.Enqueue($_.Exception.Message) }
-                    $sharedParameters.CancellationTokenSource.Cancel()
+                    if ($null -ne $sharedParameters.CancellationTokenSource) { $sharedParameters.CancellationTokenSource.Cancel() }
                 }
             }
             throw
@@ -760,7 +775,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
             throw "Chunk $chunkIndex lost previously observed activities during pagination replay."
         }
         $countDelta = $eventCount - $expectedEventCount
-        $countMismatchRestartLimit = if ($sharedParameters.ContainsKey('MaxCountMismatchRestarts')) {
+        $countMismatchRestartLimit = if ($sharedParameters.Contains('MaxCountMismatchRestarts')) {
             [int]$sharedParameters.MaxCountMismatchRestarts
         }
         else { 2 }

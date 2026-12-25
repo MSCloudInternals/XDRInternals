@@ -189,6 +189,33 @@
         [IO.File]::ReadAllText($partial) | Should -BeExactly ('X' * $detached.Length)
     }
 
+    It 'preserves Authentication errors when SharedParameters is an ordered dictionary with no CancellationTokenSource' {
+        $from = [datetime]'2026-01-01T00:00:00Z'
+        $handler = {
+            param($Request, $State)
+            [void]$Request; [void]$State
+            return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
+        }
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddHours(1); FileName = 'auth-no-cts.ndjson' }
+        $shared = [ordered]@{
+            PartsPath             = $TestDrive
+            BaseUrl               = 'https://security.microsoft.com'
+            Filters               = @{}
+            HeadersData           = @{}
+            PageSize              = 250
+            MaxRetries            = 1
+            RequestTimeoutSeconds = 30
+            MaxPagesPerChunk      = 10
+        }
+        $status = [Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State @{}
+        $result.Success | Should -BeFalse
+        $result.FailureClass | Should -Be 'Authentication'
+        $result.Error | Should -Match '401|Authentication'
+        $result.Error | Should -Not -Match 'null-valued expression'
+    }
+
     It 'rejects a dense row outside <_> bounds' -ForEach @('refined lte', 'caller gte', 'caller gt', 'caller lt') {
         $from = [datetime]'2026-01-01T00:00:00Z'
         $t = [datetimeoffset]::new($from).ToUnixTimeMilliseconds()

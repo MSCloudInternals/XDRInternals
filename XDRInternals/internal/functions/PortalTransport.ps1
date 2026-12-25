@@ -360,6 +360,7 @@ function Invoke-XdrRedirectCapturingWebRequest {
                             }
                         } finally {
                             $buffer.Dispose()
+                            $stream.Dispose()
                         }
                     }
                     return $response
@@ -869,16 +870,20 @@ function Get-XdrPortalSettingsObject {
     }
 
     # Validate before ConvertFrom-Json can collapse duplicate property names.
+    $document = $null
     try {
         $options = [System.Text.Json.JsonDocumentOptions]::new()
         $options.AllowDuplicateProperties = $false
         $document = [System.Text.Json.JsonDocument]::Parse([string]$response.Content, $options)
         $isObject = $document.RootElement.ValueKind -eq [System.Text.Json.JsonValueKind]::Object
-        $document.Dispose()
         if (-not $isObject) { return }
         $settings = ConvertFrom-Json -InputObject $response.Content -NoEnumerate -DateKind String -ErrorAction Stop
     } catch {
         throw "The Defender XDR $SettingName response contained invalid JSON."
+    } finally {
+        if ($null -ne $document) {
+            $document.Dispose()
+        }
     }
     if ($settings -is [pscustomobject]) {
         return $settings

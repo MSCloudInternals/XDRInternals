@@ -208,6 +208,11 @@
         }
         $chunks = & $newChunkPlan $rangeStart $rangeEnd
 
+        foreach ($item in $manifest.Chunks) {
+            if ($item -is [System.Collections.IDictionary] -and
+                $item.OwnershipCollision -is [bool] -and $item.OwnershipCollision) { throw $unsafeParts }
+        }
+
         # A replacement can target a different range. Validate ownership against
         # the previous export's own plan before discarding any of its state.
         if ($manifest) {
@@ -246,7 +251,8 @@
                         ([datetime]$manifestChunk.ToDateUtc).ToUniversalTime().Ticks -eq $plannedChunk.ToDate.Ticks -and
                         $manifestChunk.DurationTicks -is [long] -and $manifestChunk.DurationTicks -eq $plannedChunk.DurationTicks -and
                         $manifestChunk.FileName -is [string] -and
-                        [string]::Equals($manifestChunk.FileName, $plannedChunk.FileName, [StringComparison]::Ordinal)
+                        [string]::Equals($manifestChunk.FileName, $plannedChunk.FileName, [StringComparison]::Ordinal) -and
+                        (-not $manifestChunk.Contains('OwnershipCollision') -or $manifestChunk.OwnershipCollision -is [bool])
                 } catch {
                     throw $invalidPlan
                 }
@@ -422,7 +428,7 @@
             $manifestChunk = $manifest.Chunks[$plannedChunk.Index]
             if ([string]$manifestChunk.Status -eq 'Completed') {
                 $partPath = Join-Path $partsPath $plannedChunk.FileName
-                $validPart = Test-Path -LiteralPath $partPath -PathType Leaf
+                $validPart = Test-XdrTimelineRegularSidecar -FilePath $partPath
                 if ($validPart) { $validPart = (Get-Item -LiteralPath $partPath).Length -eq [long]$manifestChunk.FileBytes }
                 if ($validPart) {
                     $validPart = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq [string]$manifestChunk.FileSha256
@@ -431,7 +437,7 @@
                     $resumedChunkCount++
                     continue
                 }
-                if (Test-Path -LiteralPath $partPath) { Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $partPath) { throw $unsafeParts }
             }
 
             $manifestChunk.Status = 'Pending'
@@ -468,7 +474,7 @@
             PageSize                      = $pageSize
             MaxRetries                    = $maxRetries
             RetryDelaySeconds             = 1.0
-            MaxBackoffSeconds             = 30.0
+            MaxBackoffSeconds             = 300.0
             RequestTimeoutSeconds         = $requestTimeoutSeconds
             PartsPath                     = $partsPath
             CookieData                    = $cookieData
@@ -588,6 +594,7 @@
                     } else {
                         $manifestChunk.Status = 'Failed'
                         $manifestChunk.Error = $result.Error
+                        if ($result.FailureClass -eq 'OwnershipCollision') { $manifestChunk.OwnershipCollision = $true }
                         $failureResults.Add($result)
                         $stopScheduling = $true
                         if ([string]$result.FailureClass -eq 'Authentication' -and -not $runCts.IsCancellationRequested) {

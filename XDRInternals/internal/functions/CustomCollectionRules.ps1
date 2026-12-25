@@ -225,28 +225,28 @@ function ConvertTo-YamlFilterFormat {
         [object]$Expression
     )
 
-    $result = [ordered]@{
-        operator    = $Expression.operator
-        expressions = @()
-    }
+    $expressions = [System.Collections.Generic.List[object]]::new()
 
     foreach ($expr in $Expression.expressions) {
         if ($expr.expressionType -eq "Predicate") {
             # Predicate expression - remove expressionType
-            $result.expressions += [ordered]@{
+            $expressions.Add([ordered]@{
                 source = $expr.source
                 filter = $expr.filter
                 values = $expr.values
-            }
+            })
         } elseif ($expr.expressionType -eq "Nested") {
             # Nested group - recurse and wrap in group key
-            $result.expressions += [ordered]@{
+            $expressions.Add([ordered]@{
                 group = ConvertTo-YamlFilterFormat -Expression $expr
-            }
+            })
         }
     }
 
-    return $result
+    return [ordered]@{
+        operator    = $Expression.operator
+        expressions = $expressions.ToArray()
+    }
 }
 
 function ConvertTo-ApiFilterFormat {

@@ -640,5 +640,135 @@
                 }
             }
         }
+
+        It 'falls through from empty or whitespace ActionTimeIsoString to ActionTime for JsonElement' {
+            InModuleScope XDRInternals {
+                foreach ($payload in @(
+                    '{"ActionTimeIsoString":"","ActionTime":"2026-01-01T00:15:00.1234567Z"}',
+                    '{"ActionTimeIsoString":"   ","ActionTime":"2026-01-01T00:15:00.1234567Z"}',
+                    '{"ActionTimeIsoString":null,"ActionTime":"2026-01-01T00:15:00.1234567Z"}'
+                )) {
+                    $doc = [System.Text.Json.JsonDocument]::Parse($payload)
+                    try {
+                        $ts = Get-XdrEndpointTimelineJsonTimestampUtc -EventItem $doc.RootElement
+                        $ts | Should -Be ([datetime]::Parse('2026-01-01T00:15:00.1234567Z').ToUniversalTime())
+                    } finally {
+                        $doc.Dispose()
+                    }
+                }
+            }
+        }
+
+        It 'parses 70-level nested JSON events with MaxDepth = 100 during fetch and EventType filtering' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                $depth = 70
+                $nestedOpen = ('{"n":' * $depth) + '1' + ('}' * $depth)
+                $responseBody = "{`"Items`":[{`"ActionTimeIsoString`":`"2026-01-01T00:30:00.0000000Z`",`"ActionType`":`"ProcessCreated`",`"ReportId`":`"deep-1`",`"Deep`":$nestedOpen}],`"Prev`":null}"
+                return @{ StatusCode = 200; Body = $responseBody }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $rows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId `
+                    -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T01:00:00Z') `
+                    -EventType 'Process*' -TempPath $script:testDir 6>$null)
+                $rows.Count | Should -Be 1
+                $rows[0].ReportId | Should -Be 'deep-1'
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+        }
+
+        It 'reuses TimelineCommon canonical JSON hash helpers with no private duplicates and reconciles #235 boundaries' {
+            InModuleScope XDRInternals {
+                Get-Command -Name 'Write-XdrCanonicalJsonElement' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+                Get-Command -Name 'Get-XdrEndpointTimelineCanonicalJson' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+
+                $workerHelpers = Get-XdrEndpointTimelineWorkerFunctionName
+                $workerHelpers | Should -Contain 'Write-XdrTimelineCanonicalJsonElement'
+                $workerHelpers | Should -Contain 'Get-XdrTimelineCanonicalJsonHash'
+                $workerHelpers | Should -Not -Contain 'Write-XdrCanonicalJsonElement'
+                $workerHelpers | Should -Not -Contain 'Get-XdrEndpointTimelineCanonicalJson'
+
+                # Defensive post-loop guard when MaxRetries < 1.
+                $client = New-XdrTimelineHttpClient
+                try {
+                    {
+                        Invoke-XdrEndpointTimelinePageFetch -Uri 'http://127.0.0.1:1/test' -HttpClient $client -Headers @{} -ChunkIndex 0 -MaxRetries 0
+                    } | Should -Throw '*did not execute*'
+                } finally {
+                    $client.Dispose()
+                }
+
+                # Property-order-independent SHA-256 canonical key via shared MemoryStream buffer.
+                $ms = [System.IO.MemoryStream]::new()
+                $d1 = [System.Text.Json.JsonDocument]::Parse('{"b":1,"a":{"y":2,"x":3},"MergedItemsReportIds":["m1"]}')
+                $d2 = [System.Text.Json.JsonDocument]::Parse('{"a":{"x":3,"y":2},"MergedItemsReportIds":["m2"],"b":1}')
+                try {
+                    $exclude = [System.Collections.Generic.HashSet[string]]::new(
+                        [string[]]@('MergedItemsReportIds', 'MergedItemsReportIdsToTimes'),
+                        [System.StringComparer]::Ordinal
+                    )
+                    $k1Exact = Get-XdrTimelineCanonicalJsonHash -Element $d1.RootElement -BufferStream $ms
+                    $k2Exact = Get-XdrTimelineCanonicalJsonHash -Element $d2.RootElement -BufferStream $ms
+                    $k1Exact | Should -Match '^[0-9A-F]{64}$'
+                    $k1Exact | Should -Not -Be $k2Exact
+
+                    $k1Stable = Get-XdrTimelineCanonicalJsonHash -Element $d1.RootElement -ExcludeRootProperties $exclude -BufferStream $ms
+                    $k2Stable = Get-XdrTimelineCanonicalJsonHash -Element $d2.RootElement -ExcludeRootProperties $exclude -BufferStream $ms
+                    $k1Stable | Should -Be $k2Stable
+                } finally {
+                    $d1.Dispose()
+                    $d2.Dispose()
+                    $ms.Dispose()
+                }
+            }
+        }
+
+        It 'harvests already-completed chunks before abort and deduplicates timeout tracking for failed chunks' {
+            $server = Open-GetTimelineLoopbackServer -Handler {
+                param($req)
+                if ($req.Url.Query -match 'fromDate=2026-01-01T00%3A00%3A00\.000Z') {
+                    return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-01-01T00:30:00.0000000Z","ActionType":"ProcessCreated","ReportId":"ok-chunk"}],"Prev":null}' }
+                }
+                Start-Sleep -Milliseconds 150
+                return @{ StatusCode = 401; Body = '{"error":"unauthorized"}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $warnings = @()
+                $rows = @(Get-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId `
+                    -FromDate ([datetime]'2026-01-01T00:00:00Z') -ToDate ([datetime]'2026-01-01T02:00:00Z') `
+                    -ChunkHours 1 -ThrottleLimit 2 -AllowPartial -TempPath $script:testDir `
+                    -WarningVariable warnings -WarningAction SilentlyContinue 6>$null)
+
+                $rows.Count | Should -Be 1
+                $rows[0].ReportId | Should -Be 'ok-chunk'
+                $warnings.Count | Should -Be 1
+                $warnings[0] | Should -Match 'authentication failed'
+                $warnings[0] | Should -Not -Match 'timed out'
+            } finally {
+                Close-GetTimelineLoopbackServer -Server $server
+            }
+
+            # Verify scheduler harvests completed jobs before timeout/abort check and guards timeout messages with $failedIndexes.
+            $fnText = (Get-Command -Name Get-XdrEndpointDeviceTimeline -CommandType Function).ScriptBlock.ToString()
+            $harvestIdx = $fnText.IndexOf('$completedJobs = @($activeJobs | Where-Object { $_.Handle.IsCompleted })', [System.StringComparison]::Ordinal)
+            $abortIdx = $fnText.IndexOf('if ($isDeadlineExceeded -and -not $abortWorkers)', [System.StringComparison]::Ordinal)
+            $harvestIdx | Should -BeGreaterThan 0
+            $abortIdx | Should -BeGreaterThan $harvestIdx
+            $fnText | Should -Match '\$failedIndexes\.Contains\(\$plannedChunk\.Index\)'
+        }
     }
 }

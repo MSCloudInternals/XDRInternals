@@ -343,6 +343,7 @@
         $runspacePool = $null
         $activeJobs = [System.Collections.Generic.List[object]]::new()
         $completedByIndex = @{}
+        $failedIndexes = [System.Collections.Generic.HashSet[int]]::new()
         $failureMessages = [System.Collections.Generic.List[string]]::new()
         $maxChunkRestarts = 3
         $maxPagesPerChunk = 10000
@@ -430,15 +431,13 @@
             }
 
             while ($activeJobs.Count -gt 0 -or (-not $stopScheduling -and ($chunkQueue.Count -gt 0 -or $deferredPartialQueue.Count -gt 0))) {
-                if ($overallCts.IsCancellationRequested -or [datetime]::UtcNow -ge $deadlineUtc) {
+                $isDeadlineExceeded = $overallCts.IsCancellationRequested -or [datetime]::UtcNow -ge $deadlineUtc
+                if ($isDeadlineExceeded -and -not $stopScheduling) {
                     $timedOut = $true
                     $stopScheduling = $true
-                    $abortWorkers = $true
-                    $overallCts.Cancel()
-                    if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
-                    break
                 }
 
+                # Harvest already-completed workers before checking timeout/abort so finished chunks are preserved under -AllowPartial.
                 $completedJobs = @($activeJobs | Where-Object { $_.Handle.IsCompleted })
                 foreach ($job in $completedJobs) {
                     try {
@@ -489,6 +488,7 @@
                             $chunkQueue.Enqueue($retryItem)
                         }
                     } else {
+                        [void]$failedIndexes.Add($idx)
                         $failureMessages.Add("chunk ${idx}: $($result.Error)")
                         if (-not $AllowPartial -or [string]$result.FailureClass -eq 'Authentication') {
                             $stopScheduling = $true
@@ -500,12 +500,17 @@
                         }
                     }
 
-                    if ($abortWorkers) {
-                        break
-                    }
-                    if (-not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $ThrottleLimit) {
+                    if (-not $abortWorkers -and -not $stopScheduling -and $chunkQueue.Count -gt 0 -and $activeJobs.Count -lt $ThrottleLimit) {
                         $activeJobs.Add((& $startChunkJob $chunkQueue.Dequeue()))
                     }
+                }
+
+                if ($isDeadlineExceeded -and -not $abortWorkers) {
+                    $timedOut = $true
+                    $stopScheduling = $true
+                    $abortWorkers = $true
+                    $overallCts.Cancel()
+                    if ($sharedHttpClient) { try { $sharedHttpClient.CancelPendingRequests() } catch { $null = $_ } }
                 }
 
                 if ($abortWorkers) {
@@ -568,7 +573,8 @@
 
             if ($timedOut) {
                 foreach ($plannedChunk in $plannedChunks) {
-                    if (-not $completedByIndex.ContainsKey($plannedChunk.Index)) {
+                    if (-not $completedByIndex.ContainsKey($plannedChunk.Index) -and
+                        -not $failedIndexes.Contains($plannedChunk.Index)) {
                         $failureMessages.Add("chunk $($plannedChunk.Index): timed out after $TimeoutSeconds second(s).")
                     }
                 }
@@ -602,6 +608,10 @@
             }
 
             $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            $jsonDocOptions = [System.Text.Json.JsonDocumentOptions]::new()
+            $jsonDocOptions.MaxDepth = 100
+            $jsonDocOptions.AllowTrailingCommas = $false
+            $jsonDocOptions.CommentHandling = [System.Text.Json.JsonCommentHandling]::Disallow
 
             # Reads a chunk NDJSON file through a single open FileStream + in-flight SHA-256 CryptoStream
             # (zero hash-then-reopen TOCTOU), invoking OnLine for each non-empty line and verifying exact
@@ -734,7 +744,7 @@
                             & $readVerifiedChunkStream $chunkRes {
                                 param($line)
                                 if ($filterByEventType) {
-                                    $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
+                                    $lineDoc = [System.Text.Json.JsonDocument]::Parse($line, $jsonDocOptions)
                                     try {
                                         if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
                                             return
@@ -858,7 +868,7 @@
                         param($line)
                         $passState.Scanned++
                         if ($filterByEventType) {
-                            $lineDoc = [System.Text.Json.JsonDocument]::Parse($line)
+                            $lineDoc = [System.Text.Json.JsonDocument]::Parse($line, $jsonDocOptions)
                             try {
                                 if (-not (Test-XdrEndpointTimelineEventTypeMatch -Element $lineDoc.RootElement -Pattern $EventType)) {
                                     return

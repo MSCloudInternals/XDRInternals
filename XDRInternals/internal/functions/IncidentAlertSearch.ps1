@@ -63,7 +63,7 @@ function Get-XdrIncidentSearch {
         Search term or partial incident ID to search for.
 
     .PARAMETER PageSize
-        Number of results to return. Maximum is 300. Default is 300.
+        Number of results to return. Maximum is 300. Default is 3.
 
     .EXAMPLE
         Get-XdrIncidentSearch -Term "2581"

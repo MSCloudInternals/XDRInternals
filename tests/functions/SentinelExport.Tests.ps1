@@ -816,4 +816,29 @@ Describe 'Sentinel HTTP transport isolation' {
             finally { $socket.Dispose() }
         }
     }
+
+    It 'preserves XdrSentinelBatchUnconfirmed when Invoke-XdrPortalRequest throws without a response under strict mode' {
+        InModuleScope XDRInternals {
+            Set-XdrSentinelConnection -WorkspaceId 'synthetic' -SharedKey 'AQID' -Confirm:$false
+            Mock Invoke-XdrPortalRequest {
+                throw [System.TimeoutException]::new('simulated timeout with no response')
+            }
+            Set-StrictMode -Version Latest
+            try {
+                $caught = $null
+                try {
+                    Export-XdrToSentinel -Data @{ id = 1 } -LogType Example -ErrorAction Stop
+                }
+                catch { $caught = $_ }
+                $caught | Should -Not -BeNullOrEmpty
+                $caught.FullyQualifiedErrorId | Should -Match '^XdrSentinelBatchUnconfirmed'
+                $caught.Exception.Message | Should -Match 'was not confirmed'
+                $caught.Exception.Message | Should -Not -Match 'returned HTTP'
+                $caught.Exception.Message | Should -Not -Match 'cannot be found on this object'
+            }
+            finally {
+                Set-StrictMode -Off
+            }
+        }
+    }
 }

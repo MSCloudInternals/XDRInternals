@@ -348,7 +348,6 @@
 
         $baseTempPath = if ($TempPath) { $TempPath } else { Join-Path ([IO.Path]::GetTempPath()) 'XdrCloudAppsTimeline' }
         $runTempPath = Join-Path $baseTempPath ([guid]::NewGuid().ToString('N'))
-        $removeTempRoot = -not $TempPath -and -not [IO.Directory]::Exists($baseTempPath)
         $dateChunks = [Collections.Generic.List[hashtable]]::new()
         $addChunks = {
             param([datetime]$SegmentStart, [datetime]$SegmentEnd, [bool]$Archived)
@@ -467,9 +466,14 @@
             $assertRetrievalActive = {
                 $authenticationError = $null
                 if ($authenticationErrors.TryPeek([ref]$authenticationError)) {
+                    if ($cancellation -and -not $cancellation.IsCancellationRequested) { $cancellation.Cancel() }
+                    if ($httpClient) { $httpClient.CancelPendingRequests() }
                     throw ($authenticationError -replace '^Authentication\|\d+\|', '')
                 }
-                if ($cancellation.IsCancellationRequested) { throw "Cloud Apps activity retrieval exceeded TimeoutSeconds ($TimeoutSeconds)." }
+                if ($cancellation.IsCancellationRequested) {
+                    if ($httpClient) { $httpClient.CancelPendingRequests() }
+                    throw "Cloud Apps activity retrieval exceeded TimeoutSeconds ($TimeoutSeconds)."
+                }
             }
 
             if ($ExportPath) {
@@ -647,6 +651,7 @@
         }
         finally {
             if ($cancellation) { $cancellation.Cancel() }
+            if ($httpClient) { $httpClient.CancelPendingRequests() }
             foreach ($job in $active.Values) {
                 try { $job.Pipeline.Stop() }
                 catch { Write-Verbose 'A Cloud Apps worker stopped during cancellation.' }
@@ -663,8 +668,9 @@
                 if ($stage -and $stagePath) { [IO.File]::Delete($stagePath) }
                 if (-not $KeepTempFiles -and [IO.Directory]::Exists($runTempPath)) {
                     [IO.Directory]::Delete($runTempPath, $true)
-                    if ($removeTempRoot) {
-                        try { [IO.Directory]::Delete($baseTempPath, $false) } catch [IO.IOException] { Write-Verbose 'Temporary root is in use by another retrieval.' }
+                    if (-not $TempPath) {
+                        try { [IO.Directory]::Delete($baseTempPath, $false) }
+                        catch [IO.IOException], [IO.DirectoryNotFoundException], [UnauthorizedAccessException] { Write-Verbose 'Temporary root is in use by another retrieval.' }
                     }
                 }
                 elseif ($KeepTempFiles -and [IO.Directory]::Exists($runTempPath)) {

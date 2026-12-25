@@ -310,6 +310,7 @@ function Get-XdrIdentityTimelineWorkerFunctionName {
         'Write-XdrTimelineJsonElementLine',
         'Open-XdrTimelinePrivatePartialFile',
         'Close-XdrTimelinePrivatePartialFile',
+        'Test-XdrTimelineRegularSidecar',
         'Get-XdrIdentityTimelineCeilingUnixSecond',
         'ConvertTo-XdrIdentityTimelineTimestampInfo',
         'Get-XdrIdentityTimelineStableKey',
@@ -406,10 +407,20 @@ function Invoke-XdrIdentityTimelineChunk {
     }
 
     $writerContext = $null
+    $createdPartial = $false
+    $partialOwnershipLost = $false
+    $entryAtRisk = $null
+    $finalized = $null
+    $published = $false
+    $errorText = $null
+    $ownershipError = "Chunk $chunkIndex encountered a part ownership collision. Preserve the parts directory and choose another Path."
     $keyBuffer = [System.IO.MemoryStream]::new(4096)
     $lineBuffer = [System.IO.MemoryStream]::new(8192)
     try {
-        $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath
+        $entryAtRisk = $partialPath
+        $writerContext = Open-XdrTimelinePrivatePartialFile -PartialPath $partialPath -RequireExclusive
+        $createdPartial = $true
+        $entryAtRisk = $null
         $requestFromUnix = (Get-XdrIdentityTimelineCeilingUnixSecond -Value $chunkFromDate) - 1L
         $requestToUnix = Get-XdrIdentityTimelineCeilingUnixSecond -Value $chunkToDate
         $uri = "$($SharedParameters.BaseUrl)/apiproxy/mdi/identity/userapiservice/timeline/mtp"
@@ -764,64 +775,81 @@ function Invoke-XdrIdentityTimelineChunk {
 
         $finalized = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
         $writerContext = $null
-        [System.IO.File]::Move($partialPath, $filePath, $true)
-        $stopwatch.Stop()
-
-        return [PSCustomObject]@{
-            Success                      = $true
-            ChunkIndex                   = $chunkIndex
-            FromDate                     = $chunkFromDate
-            ToDate                       = $chunkToDate
-            FilePath                     = $filePath
-            FileSha256                   = $finalized.FileSha256
-            FileBytes                    = $finalized.FileBytes
-            EventCount                   = $eventCount
-            PageCount                    = $pageCount
-            RetryCount                   = $retryCount
-            RewindCount                  = $rewindCount
-            MissingTimestampCount        = $missingTimestampCount
-            BoundaryTimestampCount       = $boundaryTimestampCount
-            DuplicateRepresentationCount = $duplicateRepresentationCount
-            ElapsedSeconds               = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
-            Error                        = $null
-            FailureClass                 = $null
+        $partialOwnershipLost = $true
+        $partialOwned = (Test-XdrTimelineRegularSidecar -FilePath $partialPath) -and
+            ([System.IO.FileInfo]::new($partialPath).Length -eq $finalized.FileBytes) -and
+            ((Get-FileHash -LiteralPath $partialPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -eq $finalized.FileSha256)
+        if (-not $partialOwned) {
+            throw $ownershipError
         }
+        $partialOwnershipLost = $false
+        $entryAtRisk = $filePath
+        [System.IO.File]::Move($partialPath, $filePath, $false)
+        $createdPartial = $false
+        $published = $true
     } catch {
-        $stopwatch.Stop()
-        if ($null -ne $writerContext) {
-            Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext
-            $writerContext = $null
+        if ($entryAtRisk) {
+            $cause = $_.Exception.GetBaseException()
+            # A conflicting entry can disappear before it can be inspected.
+            # Preserve the collision reported by POSIX or Win32 in that case.
+            $alreadyExists = $cause -is [System.IO.IOException] -and ($cause.HResult -band 0xffff) -in @(17, 80, 183)
+            try { $occupied = Test-XdrTimelineRegularSidecar -FilePath $entryAtRisk }
+            catch { $occupied = $true }
+            if ($alreadyExists -or $occupied) { $failureClass = 'OwnershipCollision' }
         }
-        return [PSCustomObject]@{
-            Success                      = $false
-            ChunkIndex                   = $chunkIndex
-            FromDate                     = $chunkFromDate
-            ToDate                       = $chunkToDate
-            FilePath                     = $filePath
-            FileSha256                   = $null
-            FileBytes                    = 0L
-            EventCount                   = $eventCount
-            PageCount                    = $pageCount
-            RetryCount                   = $retryCount
-            RewindCount                  = $rewindCount
-            MissingTimestampCount        = $missingTimestampCount
-            BoundaryTimestampCount       = $boundaryTimestampCount
-            DuplicateRepresentationCount = $duplicateRepresentationCount
-            ElapsedSeconds               = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
-            Error                        = $_.Exception.Message
-            FailureClass                 = $failureClass
-        }
+        $errorText = $_.Exception.Message
     } finally {
-        if ($null -ne $writerContext) {
-            Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext
+        try {
+            if ($createdPartial -and -not $partialOwnershipLost) {
+                try {
+                    if ($null -ne $writerContext) {
+                        $finalized = Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext -Finalize
+                        $writerContext = $null
+                    }
+                    $partialOwned = (Test-XdrTimelineRegularSidecar -FilePath $partialPath) -and
+                        ([System.IO.FileInfo]::new($partialPath).Length -eq $finalized.FileBytes) -and
+                        ((Get-FileHash -LiteralPath $partialPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -eq $finalized.FileSha256)
+                    if ($partialOwned) {
+                        [System.IO.File]::Delete($partialPath)
+                    } else {
+                        $partialOwnershipLost = $true
+                    }
+                } catch {
+                    $partialOwnershipLost = $true
+                }
+            } elseif ($null -ne $writerContext) {
+                Close-XdrTimelinePrivatePartialFile -WriterContext $writerContext
+                $writerContext = $null
+            }
+        } finally {
+            if ($null -ne $keyBuffer) { $keyBuffer.Dispose() }
+            if ($null -ne $lineBuffer) { $lineBuffer.Dispose() }
+            if ($ownsClient -and $null -ne $httpClient) { $httpClient.Dispose() }
+            [void]$StatusMap.TryRemove($chunkIndex, [ref]$null)
+            $stopwatch.Stop()
         }
-        if ($null -ne $keyBuffer) { $keyBuffer.Dispose() }
-        if ($null -ne $lineBuffer) { $lineBuffer.Dispose() }
-        if ($ownsClient -and $null -ne $httpClient) { $httpClient.Dispose() }
-        if (Test-Path -LiteralPath $partialPath) {
-            try { [System.IO.File]::Delete($partialPath) } catch { Write-Verbose "Could not clean up partial file '$partialPath': $_" }
-        }
-        [void]$StatusMap.TryRemove($chunkIndex, [ref]$null)
+    }
+
+    if ($partialOwnershipLost) { $failureClass = 'OwnershipCollision' }
+    if ($failureClass -eq 'OwnershipCollision') { $errorText = $ownershipError }
+    return [PSCustomObject]@{
+        Success                      = $published
+        ChunkIndex                   = $chunkIndex
+        FromDate                     = $chunkFromDate
+        ToDate                       = $chunkToDate
+        FilePath                     = $filePath
+        FileSha256                   = if ($published) { $finalized.FileSha256 } else { $null }
+        FileBytes                    = if ($published) { $finalized.FileBytes } else { 0L }
+        EventCount                   = $eventCount
+        PageCount                    = $pageCount
+        RetryCount                   = $retryCount
+        RewindCount                  = $rewindCount
+        MissingTimestampCount        = $missingTimestampCount
+        BoundaryTimestampCount       = $boundaryTimestampCount
+        DuplicateRepresentationCount = $duplicateRepresentationCount
+        ElapsedSeconds               = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+        Error                        = if ($published) { $null } else { $errorText }
+        FailureClass                 = if ($published) { $null } else { $failureClass }
     }
 }
 

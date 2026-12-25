@@ -432,7 +432,14 @@
             }
         }
 
-        $safeFolderName = $userDisplayName -replace '[\\/:*?"<>|]', '_'
+        $safeFolderName = ($userDisplayName -replace '[\\/:*?"<>|\x00-\x1F]', '_').Trim().TrimEnd('.')
+        if ([string]::IsNullOrEmpty($safeFolderName) -or $safeFolderName -eq '.' -or $safeFolderName -eq '..') {
+            $safeFolderName = 'user'
+        }
+        if ($safeFolderName.Length -gt 80) {
+            $safeFolderName = $safeFolderName.Substring(0, 80).TrimEnd('.', ' ')
+            if ([string]::IsNullOrEmpty($safeFolderName)) { $safeFolderName = 'user' }
+        }
         $userTempPath = Join-Path $baseTempPath $safeFolderName
         $runId = [guid]::NewGuid().ToString('N').Substring(0, 8)
         $runTempPath = Join-Path $userTempPath $runId
@@ -440,8 +447,6 @@
         $exportContext = $null
         $exportWriter = $null
         $collectionStarted = $false
-        $createdBaseTempPath = [string]::IsNullOrWhiteSpace($TempPath) -and -not [System.IO.Directory]::Exists($baseTempPath)
-        $createdUserTempPath = -not [System.IO.Directory]::Exists($userTempPath)
         try {
             New-Item -Path $runTempPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
             Write-Verbose "Temporary files will be stored in: $runTempPath"
@@ -877,11 +882,11 @@
                         Write-Information "Temporary files preserved in: $runTempPath" -InformationAction Continue
                     } else {
                         Remove-Item -LiteralPath $runTempPath -Recurse -Force -ErrorAction SilentlyContinue
-                        if ($createdUserTempPath) {
-                            try { [System.IO.Directory]::Delete($userTempPath, $false) } catch [System.IO.IOException] { Write-Verbose $_.Exception.Message }
-                        }
-                        if ($createdBaseTempPath) {
-                            try { [System.IO.Directory]::Delete($baseTempPath, $false) } catch [System.IO.IOException] { Write-Verbose $_.Exception.Message }
+                        try { [System.IO.Directory]::Delete($userTempPath, $false) }
+                        catch [System.IO.IOException], [System.IO.DirectoryNotFoundException], [System.UnauthorizedAccessException] { Write-Verbose $_.Exception.Message }
+                        if ([string]::IsNullOrWhiteSpace($TempPath)) {
+                            try { [System.IO.Directory]::Delete($baseTempPath, $false) }
+                            catch [System.IO.IOException], [System.IO.DirectoryNotFoundException], [System.UnauthorizedAccessException] { Write-Verbose $_.Exception.Message }
                         }
                     }
                 }

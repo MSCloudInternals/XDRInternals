@@ -648,7 +648,10 @@
                         $manifestChunk.Status = 'Failed'; $manifestChunk.Error = $result.Error
                         if ($result.FailureClass -eq 'OwnershipCollision') { $manifestChunk.OwnershipCollision = $true }
                         $failureResults.Add($result); $stopScheduling = $true
-                        if ($result.FailureClass -eq 'Authentication') { $cancellation.Cancel() }
+                        if ($result.FailureClass -eq 'Authentication') {
+                            $cancellation.Cancel()
+                            if ($httpClient) { $httpClient.CancelPendingRequests() }
+                        }
                     }
                     Write-XdrTimelineManifestAtomic -Manifest $manifest -ManifestPath $manifestPath
 
@@ -677,6 +680,7 @@
         catch { $capturedError = $_ }
         finally {
             $cancellation.Cancel()
+            if ($httpClient) { $httpClient.CancelPendingRequests() }
             foreach ($job in @($activeJobs)) {
                 try { $job.PowerShell.Stop() } catch { Write-Verbose "Could not stop chunk $($job.Chunk.Index): $_" }
                 $job.PowerShell.Dispose()

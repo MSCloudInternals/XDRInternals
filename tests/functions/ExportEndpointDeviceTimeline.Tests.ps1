@@ -819,6 +819,73 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 Close-TimelineLoopbackServer -Server $server
             }
         }
+
+        It 'reuses TimelineCommon helpers, checks DriveInfo free space, rejects FIFO sidecars, and catches tampered outputs' {
+            $fnText = (Get-Command -Name Export-XdrEndpointDeviceTimeline -CommandType Function).ScriptBlock.ToString()
+            $fnText | Should -Not -Match '\$testSidecar\s*='
+            $fnText | Should -Not -Match '\$writeManifest\s*='
+            $fnText | Should -Not -Match '\$checkParts\s*='
+            $fnText | Should -Not -Match '\$removeParts\s*='
+            $fnText | Should -Not -Match '\$assertPublicationDestination\s*='
+            $fnText | Should -Match 'Test-XdrTimelineRegularSidecar'
+            $fnText | Should -Match 'Write-XdrTimelineManifestAtomic'
+            $fnText | Should -Match 'Test-XdrTimelinePartsDirectory'
+            $fnText | Should -Match 'Remove-XdrTimelinePartsDirectory'
+            $fnText | Should -Match 'Assert-XdrTimelinePublicationDestination'
+            $fnText | Should -Match 'Test-XdrTimelineMergedNdjsonFile'
+            $fnText | Should -Match '\[System\.IO\.DriveInfo\]::new\(\$outputDirectory\)'
+            $fnText | Should -Match 'Wait-XdrTimelineDelay -Seconds \$cooldownSeconds -CancellationToken \$exportCts\.Token'
+
+            & $script:module {
+                $script:XdrBaseUrl = 'https://security.microsoft.com'
+                $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $script:headers = @{ 'x-tid' = 'tenant-1' }
+            }
+
+            $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
+            $to = [datetime]::Parse('2026-12-20T13:00:00.000Z').ToUniversalTime()
+
+            if (-not $IsWindows) {
+                $fifoOut = Join-Path $script:testDir 'fifo-test.ndjson'
+                $fifoManifest = "$fifoOut.manifest.json"
+                $mkfifo = Get-Command mkfifo -CommandType Application -TotalCount 1 -ErrorAction Stop
+                & $mkfifo $fifoManifest
+                $LASTEXITCODE | Should -Be 0
+                try {
+                    { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -Path $fifoOut } |
+                        Should -Throw '*Refusing linked or non-file sidecar*'
+                } finally {
+                    Remove-Item -LiteralPath $fifoManifest -Force -ErrorAction SilentlyContinue
+                }
+            }
+
+            # Tampered Complete output (same byte length, flipped character) must fail merged NDJSON verification.
+            $server = Open-TimelineLoopbackServer -Handler {
+                return @{ StatusCode = 200; Body = '{"Items":[{"ActionTimeIsoString":"2026-12-20T12:30:00.0000000Z","ActionType":"ProcessCreated","ReportId":"r1"}],"Prev":null}' }
+            }
+            try {
+                & $script:module {
+                    param($u)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1' }
+                } $server.BaseUrl
+
+                $outPath = Join-Path $script:testDir 'tamper-check.ndjson'
+                $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -Path $outPath 6>$null
+                $summary.TotalEvents | Should -Be 1
+
+                $bytes = [System.IO.File]::ReadAllBytes($outPath)
+                # Flip 'r1' -> 'r2' keeping identical length.
+                $text = [System.Text.Encoding]::UTF8.GetString($bytes).Replace('"r1"', '"r2"')
+                [System.IO.File]::WriteAllBytes($outPath, [System.Text.Encoding]::UTF8.GetBytes($text))
+
+                { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -Path $outPath } |
+                    Should -Throw '*does not match an authorized replacement*'
+            } finally {
+                Close-TimelineLoopbackServer -Server $server
+            }
+        }
     }
 
     Context 'Prev URI validation, DNS matching, cookie sanitization, and parameter validation' {

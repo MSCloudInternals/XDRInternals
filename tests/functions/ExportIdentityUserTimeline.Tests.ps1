@@ -1033,7 +1033,7 @@ Describe 'Export-XdrIdentityUserTimeline' {
     }
 
     It 'fails closed without deleting a tampered completed part on resume' {
-        $from = [datetime]'2026-01-01T00:00:00Z'
+        $from = ([datetime]'2026-01-01T00:00:00Z').ToUniversalTime()
         $to = $from.AddHours(1)
         $outputPath = Join-Path $TestDrive 'tampered-resume.ndjson'
         $partsPath = "$outputPath.parts"

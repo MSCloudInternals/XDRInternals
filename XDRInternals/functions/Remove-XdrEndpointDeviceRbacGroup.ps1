@@ -103,14 +103,20 @@
             if ((ConvertTo-Json -InputObject $groups -Depth 10) -cne (ConvertTo-Json -InputObject $current -Depth 10)) {
                 throw 'The device group collection changed. Review the current groups before retrying.'
             }
+            # Keep the outer array explicit on both PowerShell editions, even for zero or one group.
             $remaining = @(foreach ($entry in $groups) {
-                if ($entry.Id -ne $target.Id) { $entry.Group }
+                if ($entry.Id -ne $target.Id) {
+                    ConvertTo-Json -InputObject $entry.Group -Depth 10 -Compress -ErrorAction Stop -WarningAction Stop
+                }
             })
-            $body = ConvertTo-Json -InputObject $remaining -Depth 10 -Compress
+            $body = '[' + ($remaining -join ',') + ']'
             Assert-XdrPortalConnection -Connection $connection
-            $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method Put -Body $body -WebSession $connection.Session -Headers $headers -ErrorAction Stop
-            Assert-XdrPortalConnection -Connection $connection
-            Clear-XdrCache -CacheKey 'GetXdrEndpointDeviceRbacGroup' -ErrorAction Stop
+            try {
+                $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method Put -Body $body -WebSession $connection.Session -Headers $headers -ErrorAction Stop
+            } finally {
+                # Defender may have applied the PUT even if the response was lost.
+                Clear-XdrCache -CacheKey 'GetXdrEndpointDeviceRbacGroup' -TenantId $connection.TenantId
+            }
             $after = @(& $readGroups)
             $unexpected = @($after | Where-Object { $_.Id -eq $target.Id -or $_.Id -notin $groups.Id })
             if ($unexpected.Count -or $after.Count -ne $remaining.Count) {

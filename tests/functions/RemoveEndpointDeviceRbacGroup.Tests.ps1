@@ -100,10 +100,12 @@
         $fixture.Writes | Should -Be 1
     }
 
-    It 'never replays a redirected write' {
+    It 'clears the original tenant cache without replaying a redirected write' {
         $fixture.Redirect = $true
         { Remove-XdrEndpointDeviceRbacGroup -Id 42 -Confirm:$false } | Should -Throw '*HTTP 302*unconfirmed*'
         $fixture.Writes | Should -Be 1
-        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            $CacheKey -eq 'GetXdrEndpointDeviceRbacGroup' -and $TenantId -eq 'fixture'
+        }
     }
 }

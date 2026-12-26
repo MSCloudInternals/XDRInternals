@@ -228,6 +228,7 @@
         "Remove-XdrConfigurationOAuthAppExclusion",
         "Remove-XdrEndpointConfigurationIsolationAllowRule",
         "Remove-XdrEndpointDeviceLiveResponseLibraryFile",
+        "Remove-XdrEndpointDeviceRbacGroup",
         "Remove-XdrIdentityConfigurationRemediationActionAccount",
         "Remove-XdrIdentityDetectionExclusion",
         "Remove-XdrIdentityGlobalExclusion",

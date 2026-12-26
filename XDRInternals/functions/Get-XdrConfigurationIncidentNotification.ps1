@@ -10,6 +10,13 @@
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the portal.
 
+    .PARAMETER Name
+        Matches Name values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrConfigurationIncidentNotification -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrConfigurationIncidentNotification
 
@@ -23,7 +30,11 @@
     [OutputType([PSCustomObject])]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -56,6 +67,7 @@
             }
             Set-XdrCache -CacheKey $cacheKey -Value $response -TTLMinutes 30 -TenantId $tenantId
         }
+        if ($Name) { return Select-XdrByNamePattern -Records $response -Name $Name -Property Name }
         return $response
     }
 }

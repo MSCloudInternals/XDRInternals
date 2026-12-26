@@ -10,6 +10,13 @@
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
+    .PARAMETER Name
+        Matches Name values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrEndpointDeviceRbacGroup -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrEndpointDeviceRbacGroup
         Retrieves device groups for Defender for Endpoint.
@@ -25,7 +32,11 @@
     [CmdletBinding()]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -36,6 +47,7 @@
         $currentCacheValue = Get-XdrCache -CacheKey "GetXdrEndpointDeviceRbacGroup" -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached Get-XdrEndpointDeviceRbacGroup data"
+            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property Name }
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
@@ -49,6 +61,7 @@
         $result = (Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers).items
 
         Set-XdrCache -CacheKey "GetXdrEndpointDeviceRbacGroup" -Value $result -TTLMinutes 30
+        if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property Name }
         return $result
     }
 

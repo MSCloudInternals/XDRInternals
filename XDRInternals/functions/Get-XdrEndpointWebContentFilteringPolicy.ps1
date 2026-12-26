@@ -10,6 +10,13 @@
     .PARAMETER Force
         Bypasses the cached response.
 
+    .PARAMETER Name
+        Matches PolicyName values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrEndpointWebContentFilteringPolicy -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrEndpointWebContentFilteringPolicy -Force
 
@@ -20,7 +27,11 @@
     [CmdletBinding()]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -31,6 +42,7 @@
         $cacheKey = 'GetXdrEndpointWebContentFilteringPolicy'
         $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
+            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property PolicyName }
             return $currentCacheValue.Value
         } elseif ($Force) {
             Clear-XdrCache -CacheKey $cacheKey
@@ -40,6 +52,7 @@
             $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/userRequests/webcategory/policies"
             $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
+            if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property PolicyName }
             return $result
         } catch {
             Write-Error "Failed to retrieve web content filtering policies: $_"

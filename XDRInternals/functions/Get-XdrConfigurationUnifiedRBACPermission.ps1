@@ -11,6 +11,13 @@
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the portal.
 
+    .PARAMETER Name
+        Matches permission values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrConfigurationUnifiedRBACPermission -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrConfigurationUnifiedRBACPermission
 
@@ -24,7 +31,11 @@
     [OutputType([PSCustomObject])]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -56,8 +67,9 @@
         }
 
         if ($response -isnot [System.Collections.IList] -and $response.value -is [System.Collections.IList]) {
-            return $response.value
+            $response = $response.value
         }
+        if ($Name) { return Select-XdrByNamePattern -Records $response -Name $Name -Property permission }
         return $response
     }
 }

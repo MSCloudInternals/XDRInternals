@@ -27,6 +27,6 @@
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/workspaceMonitoringAlerts"
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/workspaceMonitoringAlerts?`$count=true"
     Get-XdrIdentityHealthCollection -Connection $connection -Uri $uri -CacheKey 'XdrIdentityWorkspaceHealthAlert' -Force:$Force
 }

@@ -27,6 +27,6 @@
     )
 
     $connection = Initialize-XdrCollectionReadConnection
-    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/sensors"
+    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/odata/sensors?`$count=true"
     Get-XdrIdentityHealthCollection -Connection $connection -Uri $uri -CacheKey 'XdrIdentitySensor' -Force:$Force
 }

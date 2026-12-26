@@ -296,7 +296,7 @@ function Get-XdrIdentityHealthCollection {
         }
 
         $link = $page.'@odata.nextLink'
-        if ($null -eq $link) { break }
+        if ($null -eq $link -or ($link -is [string] -and $link.Length -eq 0)) { break }
         $next = $null
         if ($link -isnot [string] -or [string]::IsNullOrWhiteSpace($link) -or
             -not [uri]::TryCreate($pageUri, $link, [ref]$next) -or

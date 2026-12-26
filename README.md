@@ -60,6 +60,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Connect-XdrEndpointDeviceLiveResponse                           | Opens a Live Response session to an endpoint device in Microsoft Defender XDR. |
 | ConvertTo-XdrEncodedAdvancedHuntingQuery                        | Encodes an Advanced Hunting query for use in Microsoft Defender XDR. |
 | Disconnect-XdrEndpointDeviceLiveResponse                        | Closes an active Live Response session in Microsoft Defender XDR. |
+| Export-XdrActionsCenterHistory                                  | Exports Microsoft Defender XDR Action Center history to CSV. |
 | Export-XdrAzureDataExplorer                                     | Exports pipeline data to Azure Data Explorer using queued ingestion. |
 | Export-XdrCloudAppsActivityTimeline                             | Exports Microsoft Defender for Cloud Apps activity timeline data to NDJSON. |
 | Export-XdrEndpointDeviceTimeline                                | Exports a Microsoft Defender XDR device timeline to NDJSON. |
@@ -91,6 +92,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrConfigurationAttackDisruptionExclusion                   | Retrieves device and user exclusions from Microsoft Defender XDR automated attack disruption. |
 | Get-XdrConfigurationCriticalAssetManagementClassification       | Retrieves critical asset management classification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationCriticalAssetManagementClassificationSchema | Retrieves the schema for Critical Asset Management rules from Microsoft Defender XDR. |
+| Get-XdrConfigurationIncidentNotification                        | Retrieves incident email notification rules from Microsoft Defender XDR. |
 | Get-XdrConfigurationOAuthAppExclusion                           | Retrieves Microsoft Defender XDR automated response exclusions for OAuth apps. |
 | Get-XdrConfigurationPreviewFeatures                             | Retrieves the configuration for Defender XDR Preview features. |
 | Get-XdrConfigurationServiceAccountClassification                | Retrieves service account classification rules from Microsoft Defender XDR. |

@@ -214,6 +214,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Remove-XdrConfigurationOAuthAppExclusion                        | Removes a Microsoft Defender XDR OAuth app exclusion. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
+| Remove-XdrEndpointDeviceRbacGroup                               | Removes a Defender for Endpoint device group. |
 | Remove-XdrIdentityConfigurationRemediationActionAccount         | Removes a remediation action account from Microsoft Defender for Identity. |
 | Remove-XdrIdentityDetectionExclusion                            | Removes detection-specific Defender for Identity IP host, subnet, domain, user, or computer exclusions. |
 | Remove-XdrIdentityGlobalExclusion                               | Removes a global Defender for Identity IP host, subnet, domain, user, or computer exclusion. |

@@ -51,22 +51,183 @@ function Invoke-BoundedPortalHunt {
     param([string]$Query, [int]$PageSize, [int]$Minutes = 1440)
 
     $end = [DateTime]::UtcNow
-    $body = @{
-        QueryText        = $Query
-        EncodedQueryText = $Query
-        StartTime        = $end.AddMinutes(-$Minutes).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [cultureinfo]::InvariantCulture)
-        EndTime          = $end.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [cultureinfo]::InvariantCulture)
-        MaxRecordCount   = $PageSize
-    } | ConvertTo-Json -Compress
-    try { $result = Invoke-XdrRestMethod -Uri 'https://security.microsoft.com/apiproxy/hunting/huntingService/queryExecutor' -Method Post -Body $body -ErrorAction Stop } catch { throw (Get-UpstreamErrorCode $_) }
+    try {
+        $result = Invoke-XdrAdvancedHunting -Query $Query -StartTime $end.AddMinutes(-$Minutes) -EndTime $end `
+            -MaxRecordCount $PageSize -TimeoutSeconds 60 -Raw -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -like 'Invalid Advanced Hunting response.*') { throw 'invalid_response' }
+        throw (Get-UpstreamErrorCode $_)
+    }
     if ($result -isnot [pscustomobject] -or $result.Results -isnot [array] -or $result.Results.Count -gt $PageSize) { throw 'invalid_response' }
     return , @($result.Results)
+}
+
+function Limit-Count {
+    param($Value)
+    if (($Value -isnot [int] -and $Value -isnot [long]) -or $Value -lt 0) { throw 'invalid_response' }
+    return $Value
+}
+
+function Limit-Flag {
+    param($Value)
+    if ($null -ne $Value -and $Value -isnot [bool]) { throw 'invalid_response' }
+    return $Value
+}
+
+function Limit-Score {
+    param($Value)
+    if ($null -ne $Value -and $Value -isnot [double] -and $Value -isnot [long] -and $Value -isnot [int]) { throw 'invalid_response' }
+    return $Value
+}
+
+function Confirm-Page {
+    param([array]$Items, [int]$PageSize)
+    if ($Items.Count -gt $PageSize) { throw 'invalid_response' }
+    foreach ($item in $Items) {
+        if ($item.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) { throw 'invalid_response' }
+        $item
+    }
+}
+
+function Get-VerifiedDevice {
+    param([string]$DeviceId)
+    try { $item = Get-XdrEndpointDevice -DeviceId $DeviceId -ErrorAction Stop } catch { throw (Get-UpstreamErrorCode $_) }
+    if ($null -eq $item) { throw 'not_found' }
+    if ($item -is [array] -or $item.MachineId -isnot [string] -or $item.MachineId -ne $DeviceId) { throw 'invalid_response' }
+    return $item
 }
 
 function Invoke-PortalRead {
     param([string]$Operation, [hashtable]$Parameters, $ParsedIp)
 
     $data = switch ($Operation) {
+        'list_incident_evidence' {
+            try { $items = @(Get-XdrIncidentEvidence -IncidentId $Parameters.incidentId -PageIndex $Parameters.page -PageSize $Parameters.pageSize -ErrorAction Stop) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    if ($null -ne $_.IncidentId -and (Limit-Integer $_.IncidentId) -ne $Parameters.incidentId) { throw 'invalid_response' }
+                    @{ type = Limit-Text $_.EntityData.Type; firstSeen = Limit-Date $_.firstSeen; verdictStatus = Limit-Text $_.verdictStatus; remediation = Limit-Text $_.remediation }
+                })
+            break
+        }
+        'count_incident_evidence' {
+            try { $items = @(Get-XdrIncidentEvidence -IncidentId $Parameters.incidentId -CountOnly -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    if ($null -ne $_.IncidentId -and (Limit-Integer $_.IncidentId) -ne $Parameters.incidentId) { throw 'invalid_response' }
+                    @{ type = Limit-Text $_.type; count = Limit-Count $_.count }
+                })
+            break
+        }
+        'list_incident_audit_history' {
+            try { $items = @(Get-XdrIncidentAuditHistory -IncidentId $Parameters.incidentId -PageIndex $Parameters.page -PageSize $Parameters.pageSize -ErrorAction Stop) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    if ($null -ne $_.IncidentId -and (Limit-Integer $_.IncidentId) -ne $Parameters.incidentId) { throw 'invalid_response' }
+                    @{ auditId = Limit-Count $_.auditId; type = Limit-Text $_.type; entityType = Limit-Text $_.entityType; timestamp = Limit-Date $_.timestamp }
+                })
+            break
+        }
+        'list_unified_rbac_role_definitions' {
+            try { $items = @(Get-XdrConfigurationUnifiedRBACRoleDefinition -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; displayName = Limit-Text $_.displayName; isEnabled = Limit-Flag $_.isEnabled; lastUpdated = Limit-Date $_.lastUpdated }
+                })
+            break
+        }
+        'list_unified_rbac_role_assignments' {
+            try { $items = @(Get-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $Parameters.roleDefinitionId -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    if ($null -ne $_.roleDefinitionId -and $_.roleDefinitionId -ne $Parameters.roleDefinitionId) { throw 'invalid_response' }
+                    @{ id = Limit-Text $_.id; displayName = Limit-Text $_.displayName; roleDefinitionId = Limit-Text $_.roleDefinitionId }
+                })
+            break
+        }
+        'list_unified_rbac_permissions' {
+            try { $items = @(Get-XdrConfigurationUnifiedRBACPermission -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; permission = Limit-Text $_.permission; isReadOnly = Limit-Flag $_.isReadOnly }
+                })
+            break
+        }
+        'list_endpoint_indicators' {
+            try { $items = @(Get-XdrEndpointIndicator -MaxPages 10 -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ indicatorId = Limit-Count $_.indicatorId; indicatorType = Limit-Status $_.indicatorType; indicatorValue = Limit-Text $_.indicatorValue; action = Limit-Status $_.action; isEnabled = Limit-Flag $_.isEnabled }
+                })
+            break
+        }
+        'count_endpoint_indicators' {
+            try { $items = @(Get-XdrEndpointIndicator -CountOnly -ErrorAction Stop) } catch { throw (Get-UpstreamErrorCode $_) }
+            if ($items.Count -ne 1) { throw 'invalid_response' }
+            $item = $items[0]
+            @{ total = Limit-Count $item.total; limit = Limit-Count $item.limit }
+            break
+        }
+        'list_incident_notifications' {
+            try { $items = @(Get-XdrConfigurationIncidentNotification -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ name = Limit-Text $_.name; alertSeverities = Limit-Status $_.alertSeverities; sendOncePerIncident = Limit-Flag $_.sendOncePerIncident; lastUpdateTime = Limit-Date $_.lastUpdateTime }
+                })
+            break
+        }
+        'list_identity_sensors' {
+            try { $items = @(Get-XdrIdentitySensor -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; name = Limit-Text $_.name; sensorHealthStatus = Limit-Text $_.sensorHealthStatus; serviceStatus = Limit-Text $_.serviceStatus; openHealthIssuesCount = Limit-Count $_.openHealthIssuesCount }
+                })
+            break
+        }
+        'list_identity_workspace_health_alerts' {
+            try { $items = @(Get-XdrIdentityWorkspaceHealthAlert -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; type = Limit-Text $_.type; severity = Limit-Text $_.severity; status = Limit-Text $_.status; startTime = Limit-Date $_.startTime }
+                })
+            break
+        }
+        'list_endpoint_security_policies' {
+            try { $items = @(Get-XdrEndpointSecurityPolicy -Platform $Parameters.platform -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; name = Limit-Text $_.name; platform = Limit-Text $_.platform; category = Limit-Text $_.category; isAssigned = Limit-Flag $_.isAssigned }
+                })
+            break
+        }
+        'list_endpoint_device_security_policies' {
+            $device = Get-VerifiedDevice $Parameters.deviceId
+            $context = @{}
+            if ($device.AadDeviceId) {
+                if ($device.AadDeviceId -isnot [string] -or $device.AadDeviceId -cnotmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z') {
+                    throw 'invalid_response'
+                }
+                $context.AadDeviceId = $device.AadDeviceId
+            }
+            if ($null -ne $device.IsManagedByMdatp) { $context.IsManagedByMde = Limit-Flag $device.IsManagedByMdatp }
+            try {
+                $items = @(Get-XdrEndpointDeviceSecurityPolicy -DeviceId $Parameters.deviceId @context -Page $Parameters.page -PageSize $Parameters.pageSize -ErrorAction Stop)
+            } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ policyId = Limit-Status $_.policyId; policyName = Limit-Text $_.policyName; status = Limit-Status $_.status }
+                })
+            break
+        }
+        'list_exposure_management_initiatives' {
+            try { $items = @(Get-XdrExposureManagementInitiative -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; name = Limit-Text $_.name; latestScore = Limit-Score $_.latestScore; targetValue = Limit-Score $_.targetValue }
+                })
+            break
+        }
+        'list_exposure_management_metrics' {
+            try { $items = @(Get-XdrExposureManagementMetric -FullData:$false -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; name = Limit-Text $_.name; latestScore = Limit-Score $_.latestScore; latestValue = Limit-Score $_.latestValue }
+                })
+            break
+        }
+        'list_xspm_connectors' {
+            try { $items = @(Get-XdrXspmConnector -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-Text $_.id; displayName = Limit-Text $_.displayName; kind = Limit-Text $_.kind; instancesCount = Limit-Count $_.instancesCount }
+                })
+            break
+        }
         'list_incidents' {
             try {
                 $items = @(Get-XdrIncident -LookBackInDays $parameters.days -PageIndex $parameters.page -PageSize $parameters.pageSize -SortByField TopRisk -SortOrder Descending -ErrorAction Stop)
@@ -187,9 +348,7 @@ function Invoke-PortalRead {
             break
         }
         'get_device' {
-            try { $item = Get-XdrEndpointDevice -DeviceId $parameters.deviceId -ErrorAction Stop } catch { throw (Get-UpstreamErrorCode $_) }
-            if ($null -eq $item) { throw 'not_found' }
-            if ($item -is [array] -or $item.MachineId -isnot [string] -or $item.MachineId -ne $parameters.deviceId) { throw 'invalid_response' }
+            $item = Get-VerifiedDevice $parameters.deviceId
             @{ deviceId = Limit-Text $item.MachineId; name = Limit-Text $item.ComputerDnsName; risk = Limit-Status $item.RiskScore; health = Limit-Text $item.HealthStatus; lastSeen = Limit-Date $item.LastSeen }
             break
         }
@@ -318,7 +477,11 @@ function Invoke-PortalRead {
                 'AlertEvidence' { 'Timestamp, DeviceId, AlertId, Title' }
                 'IdentityLogonEvents' { 'Timestamp, AccountUpn, DeviceName' }
             }
-            $query = '{0} | where Timestamp > ago(1h) | project {1} | take {2}' -f $parameters.table, $columns, $parameters.pageSize
+            $query = if ($parameters.table -ceq 'DeviceInfo') {
+                'DeviceInfo | take {0}' -f $parameters.pageSize
+            } else {
+                '{0} | where Timestamp > ago(1h) | project {1} | take {2}' -f $parameters.table, $columns, $parameters.pageSize
+            }
             $rows = Invoke-BoundedPortalHunt -Query $query -PageSize $parameters.pageSize -Minutes 60
             , @($rows | ForEach-Object {
                     if ($_ -isnot [pscustomobject]) { throw 'invalid_response' }
@@ -326,6 +489,7 @@ function Invoke-PortalRead {
                     $timestamp = Limit-Date $_.Timestamp
                     if ($null -eq $timestamp) { throw 'invalid_response' }
                     $summary = switch -CaseSensitive ($parameters.table) {
+                        'DeviceInfo' { $row.DeviceName }
                         'DeviceEvents' { $row.ActionType }
                         'DeviceFileEvents' { $row.FileName }
                         'DeviceNetworkEvents' { Get-RemoteHost $row.RemoteUrl }

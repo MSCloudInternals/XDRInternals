@@ -109,10 +109,73 @@ function Get-XdrEndpointDevice {
     if ($env:XDR_MCP_TEST_MALFORMED_DEVICE_LIST -eq '1' -and -not $PSBoundParameters.ContainsKey('DeviceId')) { return '<html>error</html>' }
     if ($PSBoundParameters.ContainsKey('DeviceId')) {
         if ($DeviceId -eq ('b' * 40)) { return [pscustomobject]@{ MachineId = 'a' * 40; Credential = 'secret-cookie-should-not-leak' } }
-        return [pscustomobject]@{ MachineId = $DeviceId; ComputerDnsName = 'host.example'; RiskScore = 'High'; HealthStatus = 'Active'; LastSeen = '2026-01-01'; Credential = 'secret-cookie-should-not-leak' }
+        return [pscustomobject]@{ MachineId = $DeviceId; AadDeviceId = '12345678-1234-1234-1234-123456789abc'; IsManagedByMdatp = $true; ComputerDnsName = 'host.example'; RiskScore = 'High'; HealthStatus = 'Active'; LastSeen = '2026-01-01'; Credential = 'secret-cookie-should-not-leak' }
     }
     if ($PageSize -gt 50 -or $SortByField -ne 'riskscore') { throw 'unsupported request' }
     [pscustomobject]@{ MachineId = 'a' * 40; ComputerDnsName = 'host.example'; RiskScore = 'High'; HealthStatus = 'Active'; LastSeen = [DateTime]::UtcNow; Credential = 'secret-cookie-should-not-leak' }
+}
+
+function Invoke-XdrAdvancedHunting {
+    [CmdletBinding()]
+    param([string]$Query, [datetime]$StartTime, [datetime]$EndTime, [int]$MaxRecordCount, [int]$TimeoutSeconds, [switch]$Raw)
+    if ($env:XDR_MCP_TEST_HUNT_FORBIDDEN -eq '1') {
+        $failure = [System.InvalidOperationException]::new('portal rejection')
+        $failure | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 403 })
+        throw $failure
+    }
+    if ($env:XDR_MCP_TEST_HUNT_TOO_MANY) { return [pscustomobject]@{ Results = @(1, 2) } }
+    if ($env:XDR_MCP_TEST_HUNT_INVALID) { throw 'Invalid Advanced Hunting response. Expected a response object.' }
+    if ($env:XDR_MCP_TEST_HUNT_BAD_RESULTS -eq '1') { return [pscustomobject]@{ Results = 'malformed' } }
+    if ($env:XDR_MCP_TEST_HUNT_MISMATCH -eq '1') {
+        return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'b' * 40; AlertId = 'alert-2' }) }
+    }
+    if (-not $Raw -or $TimeoutSeconds -ne 60 -or $MaxRecordCount -ne 1) { throw 'unsafe_hunting_request' }
+    if ($Query -ceq 'DeviceInfo | take 1' -and ($EndTime - $StartTime).TotalMinutes -eq 60) {
+        return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceName = 'fixture' }) }
+    }
+    $minutes = if ($Query.Contains('ago(1h)')) { 60 } elseif ($Query.Contains('ago(10m)')) { 10 } else { 1440 }
+    if (([datetime]$EndTime - [datetime]$StartTime).TotalMinutes -ne $minutes) { throw 'wrong_window' }
+    switch -CaseSensitive ($Query) {
+        ('AlertEvidence | where Timestamp > ago(1d) and DeviceId == "{0}" | project Timestamp, DeviceId, AlertId, Title, Severity | take 1' -f ('a' * 40)) {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; AlertId = 'alert-2'; Title = 'Example'; Severity = 'High'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        ('DeviceFileEvents | where Timestamp > ago(1d) and SHA256 =~ "{0}" | project Timestamp, DeviceId, FileName, SHA256 | take 1' -f ('f' * 64)) {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; FileName = 'sample.exe'; SHA256 = 'f' * 64; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "192.0.2.1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
+            $ip = if ($env:XDR_MCP_TEST_HUNT_IP_MAPPED -eq '1') { '::ffff:192.0.2.1' } else { '192.0.2.1' }
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = $ip; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "2001:db8::1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '2001:0db8:0:0:0:0:0:1'; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "::ffff:192.0.2.1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '192.0.2.1'; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'DeviceNetworkEvents | where Timestamp > ago(1d) and RemoteUrl has "example.com" | extend UrlHost = tostring(parse_url(iff(RemoteUrl matches regex @"^[A-Za-z][A-Za-z0-9+.-]*://", RemoteUrl, strcat("https://", RemoteUrl))).Host) | where UrlHost =~ "example.com" or UrlHost endswith ".example.com" | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
+            $url = if ($env:XDR_MCP_TEST_HUNT_URL) { $env:XDR_MCP_TEST_HUNT_URL } else { 'example.com' }
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '192.0.2.1'; RemoteUrl = $url; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'AlertEvidence | where Timestamp > ago(1d) and AccountUpn =~ "analyst@example.test" | project Timestamp, AccountUpn, DeviceId, AlertId, Title, Severity | take 1' {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = 'analyst@example.test'; DeviceId = 'a' * 40; AlertId = 'alert-2'; Title = 'Example'; Severity = 'High'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'IdentityLogonEvents | where Timestamp > ago(1d) and AccountUpn =~ "analyst@example.test" and isnotempty(DeviceName) | project Timestamp, AccountUpn, DeviceName | take 1' {
+            if ($env:XDR_MCP_TEST_DEVICELESS_LOGONS -eq '1') { return [pscustomobject]@{ Results = @() } }
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = 'analyst@example.test'; DeviceName = 'host.example'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'IdentityLogonEvents | where Timestamp > ago(10m) and AccountUpn =~ "analyst@example.test" | project Timestamp, AccountUpn, ActionType, DeviceName | take 1' {
+            $upn = if ($env:XDR_MCP_TEST_USER_TIMELINE_MISMATCH -eq '1') { 'other@example.test' } else { 'analyst@example.test' }
+            $deviceName = if ($env:XDR_MCP_TEST_DEVICELESS_LOGONS -eq '1') { $null } else { 'host.example' }
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = $upn; ActionType = 'LogonSuccess'; DeviceName = $deviceName; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        'DeviceNetworkEvents | where Timestamp > ago(1h) | project Timestamp, DeviceId, RemoteUrl | take 1' {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; RemoteUrl = $env:XDR_MCP_TEST_HUNT_URL }) }
+        }
+        'DeviceEvents | where Timestamp > ago(1h) | project Timestamp, DeviceId, ActionType | take 1' {
+            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; ActionType = 'FileCreated'; credential = 'secret-cookie-should-not-leak' }) }
+        }
+        default { throw 'unsafe_hunting_request' }
+    }
 }
 
 function Invoke-XdrRestMethod {
@@ -121,62 +184,6 @@ function Invoke-XdrRestMethod {
         $auth = @{TenantId = '11111111-1111-1111-1111-111111111111'; UserName = 'operator@example.test'}
         if ($script:checks -eq 2 -and $env:XDR_MCP_TEST_CHANGE) { $auth[$env:XDR_MCP_TEST_CHANGE] = 'changed' }
         return @{AuthInfo = $auth}
-    }
-    if ($Uri -eq 'https://security.microsoft.com/apiproxy/hunting/huntingService/queryExecutor') {
-        $request = $Body | ConvertFrom-Json -AsHashtable
-        if ($env:XDR_MCP_TEST_HUNT_FORBIDDEN -eq '1') {
-            $failure = [System.InvalidOperationException]::new('portal rejection')
-            $failure | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 403 })
-            throw $failure
-        }
-        if ($env:XDR_MCP_TEST_HUNT_BAD_RESULTS -eq '1') { return [pscustomobject]@{ Results = 'malformed' } }
-        if ($env:XDR_MCP_TEST_HUNT_MISMATCH -eq '1') {
-            return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'b' * 40; AlertId = 'alert-2' }) }
-        }
-        if ($Method -ne 'Post' -or $request.MaxRecordCount -ne 1 -or $request.QueryText -cne $request.EncodedQueryText -or $request.ContainsKey('TenantIds')) { throw 'unsafe_hunting_request' }
-        $minutes = if ($request.QueryText.Contains('ago(1h)')) { 60 } elseif ($request.QueryText.Contains('ago(10m)')) { 10 } else { 1440 }
-        if (([datetime]$request.EndTime - [datetime]$request.StartTime).TotalMinutes -ne $minutes) { throw 'wrong_window' }
-        switch -CaseSensitive ($request.QueryText) {
-            ('AlertEvidence | where Timestamp > ago(1d) and DeviceId == "{0}" | project Timestamp, DeviceId, AlertId, Title, Severity | take 1' -f ('a' * 40)) {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; AlertId = 'alert-2'; Title = 'Example'; Severity = 'High'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            ('DeviceFileEvents | where Timestamp > ago(1d) and SHA256 =~ "{0}" | project Timestamp, DeviceId, FileName, SHA256 | take 1' -f ('f' * 64)) {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; FileName = 'sample.exe'; SHA256 = 'f' * 64; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "192.0.2.1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
-                $ip = if ($env:XDR_MCP_TEST_HUNT_IP_MAPPED -eq '1') { '::ffff:192.0.2.1' } else { '192.0.2.1' }
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = $ip; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "2001:db8::1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '2001:0db8:0:0:0:0:0:1'; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'DeviceNetworkEvents | where Timestamp > ago(1d) and ipv6_is_match(RemoteIP, "::ffff:192.0.2.1") | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '192.0.2.1'; RemoteUrl = 'example.com'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'DeviceNetworkEvents | where Timestamp > ago(1d) and RemoteUrl has "example.com" | extend UrlHost = tostring(parse_url(iff(RemoteUrl matches regex @"^[A-Za-z][A-Za-z0-9+.-]*://", RemoteUrl, strcat("https://", RemoteUrl))).Host) | where UrlHost =~ "example.com" or UrlHost endswith ".example.com" | project Timestamp, DeviceId, RemoteIP, RemoteUrl | take 1' {
-                $url = if ($env:XDR_MCP_TEST_HUNT_URL) { $env:XDR_MCP_TEST_HUNT_URL } else { 'example.com' }
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; RemoteIP = '192.0.2.1'; RemoteUrl = $url; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'AlertEvidence | where Timestamp > ago(1d) and AccountUpn =~ "analyst@example.test" | project Timestamp, AccountUpn, DeviceId, AlertId, Title, Severity | take 1' {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = 'analyst@example.test'; DeviceId = 'a' * 40; AlertId = 'alert-2'; Title = 'Example'; Severity = 'High'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'IdentityLogonEvents | where Timestamp > ago(1d) and AccountUpn =~ "analyst@example.test" and isnotempty(DeviceName) | project Timestamp, AccountUpn, DeviceName | take 1' {
-                if ($env:XDR_MCP_TEST_DEVICELESS_LOGONS -eq '1') { return [pscustomobject]@{ Results = @() } }
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = 'analyst@example.test'; DeviceName = 'host.example'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'IdentityLogonEvents | where Timestamp > ago(10m) and AccountUpn =~ "analyst@example.test" | project Timestamp, AccountUpn, ActionType, DeviceName | take 1' {
-                $upn = if ($env:XDR_MCP_TEST_USER_TIMELINE_MISMATCH -eq '1') { 'other@example.test' } else { 'analyst@example.test' }
-                $deviceName = if ($env:XDR_MCP_TEST_DEVICELESS_LOGONS -eq '1') { $null } else { 'host.example' }
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; AccountUpn = $upn; ActionType = 'LogonSuccess'; DeviceName = $deviceName; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            'DeviceNetworkEvents | where Timestamp > ago(1h) | project Timestamp, DeviceId, RemoteUrl | take 1' {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; RemoteUrl = $env:XDR_MCP_TEST_HUNT_URL }) }
-            }
-            'DeviceEvents | where Timestamp > ago(1h) | project Timestamp, DeviceId, ActionType | take 1' {
-                return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'a' * 40; ActionType = 'FileCreated'; credential = 'secret-cookie-should-not-leak' }) }
-            }
-            default { throw 'unsafe_hunting_request' }
-        }
     }
     if ($Uri -match '/alerts/(denied|missing)$' -or $Uri -match '/machines/d{40}/' -or
         ($env:XDR_MCP_TEST_SCHEMA_FORBIDDEN -eq '1' -and $Uri -match '/huntingService/schema$')) {
@@ -250,4 +257,97 @@ if ($env:XDR_MCP_TEST_LOOKUP_TAP) {
     . (Join-Path $PSScriptRoot 'LookupRequests.ps1')
 }
 
-Export-ModuleMember -Function Connect-XdrByBrowser, Connect-XdrBySoftwarePasskey, Get-XdrIncident, Get-XdrIncidentAssociatedAlert, Get-XdrAlert, Get-XdrEndpointDevice, Get-XdrIdentityIdentity, Get-XdrIdentityUser, Get-XdrActionsCenterPending, Get-XdrActionsCenterHistory, Get-XdrCloudAppsPolicy, Clear-XdrCache, Invoke-XdrRestMethod
+function Get-XdrIncidentEvidence {
+    [CmdletBinding()]
+    param($IncidentId, $PageIndex, $PageSize, [switch]$CountOnly)
+    if ($PageSize -and $PageSize -ne 1) { throw 'wrong_page' }
+    if ($CountOnly) { [pscustomobject]@{ type = 'fixture'; count = 3; private = 'secret-cookie-should-not-leak' }; return }
+    if ($env:XDR_MCP_TEST_EXCESS) { [pscustomobject]@{ IncidentId = $IncidentId } }
+    [pscustomobject]@{ EntityData = [pscustomobject]@{ Type = 'file' }; firstSeen = '2026-01-01T00:00:00Z'; verdictStatus = 'fixture'; remediation = 'fixture'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrIncidentAuditHistory {
+    [CmdletBinding()]
+    param($IncidentId, $PageIndex, $PageSize)
+    if ($PageSize -and $PageSize -ne 1) { throw 'wrong_page' }
+    [pscustomobject]@{ auditId = 3; type = 'fixture'; entityType = 'fixture'; timestamp = '2026-01-01T00:00:00Z'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrConfigurationUnifiedRBACRoleDefinition {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; displayName = 'fixture'; isEnabled = $true; lastUpdated = '2026-01-01T00:00:00Z'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrConfigurationUnifiedRBACRoleAssignment {
+    [CmdletBinding()]
+    param($RoleDefinitionId)
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; displayName = 'fixture'; roleDefinitionId = '12345678-1234-1234-1234-123456789abc'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrConfigurationUnifiedRBACPermission {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; permission = 'fixture'; isReadOnly = $true; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrEndpointIndicator {
+    [CmdletBinding()]
+    param($MaxPages, [switch]$CountOnly)
+    if (-not $CountOnly -and $MaxPages -ne 10) { throw 'missing_cap' }
+    if ($CountOnly) { [pscustomobject]@{ total = 3; limit = 3; private = 'secret-cookie-should-not-leak' }; return }
+    [pscustomobject]@{ indicatorId = 3; indicatorType = 'fixture'; indicatorValue = 'fixture'; action = 'fixture'; isEnabled = $true; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrConfigurationIncidentNotification {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ name = 'fixture'; alertSeverities = 'fixture'; sendOncePerIncident = $true; lastUpdateTime = '2026-01-01T00:00:00Z'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrIdentitySensor {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; name = 'fixture'; sensorHealthStatus = 'fixture'; serviceStatus = 'fixture'; openHealthIssuesCount = 3; private = 'secret-cookie-should-not-leak' }
+    [pscustomobject]@{ id = 'second'; name = 'extra'; openHealthIssuesCount = 0 }
+}
+
+function Get-XdrIdentityWorkspaceHealthAlert {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; type = 'fixture'; severity = 'fixture'; status = 'fixture'; startTime = '2026-01-01T00:00:00Z'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrEndpointSecurityPolicy {
+    [CmdletBinding()]
+    param($Platform)
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; name = 'fixture'; platform = 'fixture'; category = 'fixture'; isAssigned = $true; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrEndpointDeviceSecurityPolicy {
+    [CmdletBinding()]
+    param($DeviceId, $Page, $PageSize, $AadDeviceId, $IsManagedByMde)
+    if ($AadDeviceId -ne '12345678-1234-1234-1234-123456789abc' -or -not $IsManagedByMde) { throw 'wrong_context' }
+    if ($PageSize -and $PageSize -ne 1) { throw 'wrong_page' }
+    [pscustomobject]@{ policyId = 'fixture'; policyName = 'fixture'; status = 'fixture'; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrExposureManagementInitiative {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; name = 'fixture'; latestScore = 2.5; targetValue = 2.5; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrExposureManagementMetric {
+    [CmdletBinding()]
+    param($FullData)
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; name = 'fixture'; latestScore = 2.5; latestValue = 2.5; private = 'secret-cookie-should-not-leak' }
+}
+
+function Get-XdrXspmConnector {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; displayName = 'fixture'; kind = 'fixture'; instancesCount = 3; private = 'secret-cookie-should-not-leak' }
+}
+
+Export-ModuleMember -Function Get-XdrIncidentEvidence, Get-XdrIncidentAuditHistory, Get-XdrConfigurationUnifiedRBACRoleDefinition, Get-XdrConfigurationUnifiedRBACRoleAssignment, Get-XdrConfigurationUnifiedRBACPermission, Get-XdrEndpointIndicator, Get-XdrConfigurationIncidentNotification, Get-XdrIdentitySensor, Get-XdrIdentityWorkspaceHealthAlert, Get-XdrEndpointSecurityPolicy, Get-XdrEndpointDeviceSecurityPolicy, Get-XdrExposureManagementInitiative, Get-XdrExposureManagementMetric, Get-XdrXspmConnector, Connect-XdrByBrowser, Connect-XdrBySoftwarePasskey, Get-XdrIncident, Get-XdrIncidentAssociatedAlert, Get-XdrAlert, Get-XdrEndpointDevice, Get-XdrIdentityIdentity, Get-XdrIdentityUser, Get-XdrActionsCenterPending, Get-XdrActionsCenterHistory, Get-XdrCloudAppsPolicy, Clear-XdrCache, Invoke-XdrAdvancedHunting, Invoke-XdrRestMethod

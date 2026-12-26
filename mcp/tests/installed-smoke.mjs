@@ -48,7 +48,7 @@ async function smoke(root, synthetic) {
         const { tools } = await call("tools/list", {});
         assert.deepEqual(tools.map(t => t.name).sort(), cases.map(([name]) => name).sort());
         assert.ok(tools.every(t => t.annotations.readOnlyHint && t.annotations.openWorldHint &&
-            Object.keys(t.inputSchema.properties).length && t.outputSchema.properties.items));
+            (t.name === "xdr_count_endpoint_indicators" || Object.keys(t.inputSchema.properties).length) && t.outputSchema.properties.items));
         const [name, , args] = cases[0];
         const invalid = await tool(name, { ...args, "private-argument": "secret" });
         assert.ok(invalid.isError);
@@ -133,7 +133,7 @@ try {
         cpSync(join(cwd, file), join(fixture, "mcp", file), { recursive: true });
     }
     await smoke(fixture, true);
-    console.log("Installed stdio passed with unsigned-in module and 21 synthetic operations.");
+    console.log(`Installed stdio passed with unsigned-in module and ${cases.length} synthetic operations.`);
 } finally {
     rmSync(scratch, { recursive: true, force: true });
 }

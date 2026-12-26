@@ -20,13 +20,31 @@ This is an optional local, single-operator MCP server for bounded Defender inves
 | `xdr_list_user_alert_evidence` | Up to 50 alert evidence rows for one UPN from the past day |
 | `xdr_list_user_device_logons` | Up to 50 identity logons with a nonempty device name for one UPN from the past day; device names, not IDs; device-less cloud logons are excluded |
 | `xdr_list_user_timeline` | Up to 50 identity logon events for one UPN from the last 1-60 minutes; action type and device name, not a full activity history |
-| `xdr_hunt_recent` | Up to 20 recent rows from one of five allowlisted hunting tables over the last hour; no caller-supplied KQL |
+| `xdr_hunt_recent` | Up to 20 recent rows from one of six allowlisted hunting tables over the last hour; no caller-supplied KQL |
 | `xdr_get_hunting_table_schema` | One exact hunting table, up to 50 column definitions; `truncated` indicates additional columns |
 | `xdr_list_identities` | One page (1-50 items, pages 1-10), sorted by name; never uses `-All` |
 | `xdr_get_identity` | Get one user's identity detail (name, UPN, IDs, first/last seen) by exactly one UPN, Entra object ID (UUID), or SID, without enrichment; object-ID and SID results must match |
 | `xdr_list_pending_actions` | One page (1-50 items, pages 1-10) of pending Action Center approvals |
 | `xdr_list_action_history` | One page (1-50 items, pages 1-10) of Action Center history from the past month |
 | `xdr_list_cloud_policies` | One page (1-50 items, pages 1-10) of Cloud Apps policy IDs, names and severity |
+| `xdr_list_incident_evidence` | Incident evidence types, verdicts and remediation. One page |
+| `xdr_count_incident_evidence` | Evidence counts by type for one incident. First `pageSize` rows |
+| `xdr_list_incident_audit_history` | Incident audit events without actors or changed values. One page |
+| `xdr_list_unified_rbac_role_definitions` | Unified RBAC role definitions. First `pageSize` rows |
+| `xdr_list_unified_rbac_role_assignments` | Unified RBAC assignments for one roleDefinitionId (GUID). First `pageSize` rows |
+| `xdr_list_unified_rbac_permissions` | Unified RBAC permissions. First `pageSize` rows |
+| `xdr_list_endpoint_indicators` | Endpoint custom indicators (up to 10 upstream pages including the empty terminator). First `pageSize` rows |
+| `xdr_count_endpoint_indicators` | Endpoint indicator total and service limit. No arguments |
+| `xdr_list_incident_notifications` | Incident notification settings without recipients. First `pageSize` rows |
+| `xdr_list_identity_sensors` | Defender for Identity sensors and health. First `pageSize` rows |
+| `xdr_list_identity_workspace_health_alerts` | Identity workspace health alerts. First `pageSize` rows |
+| `xdr_list_endpoint_security_policies` | Endpoint security policies for Windows, Mac or Linux. First `pageSize` rows |
+| `xdr_list_endpoint_device_security_policies` | Device policies by 40-character hexadecimal deviceId using verified device context. One page |
+| `xdr_list_exposure_management_initiatives` | Exposure Management initiatives and scores. First `pageSize` rows |
+| `xdr_list_exposure_management_metrics` | Exposure Management metrics and scores. First `pageSize` rows |
+| `xdr_list_xspm_connectors` | XSPM connectors without instance configuration. First `pageSize` rows |
+
+The new lists and grouped evidence counts require `pageSize` (1–50). Paged incident and device reads also require `page` (1–10). Incident reads require a positive `incidentId`. Catalog samples cap output locally and can fetch larger upstream collections. Indicator listing fails if the page budget is exhausted. The indicator count returns one object. Device policy reads resolve Entra ID and management mode from device details. The portal can reject devices without an Entra ID. Hunting uses `Invoke-XdrAdvancedHunting` with a 60-second request timeout. The recent tables are DeviceInfo, DeviceEvents, DeviceFileEvents, DeviceNetworkEvents, AlertEvidence and IdentityLogonEvents.
 
 Defender applies these filters before selecting the requested page. For devices, `hostnamePrefix` is a literal prefix of 3–63 ASCII letters, digits, dots or hyphens, forwarded with its original casing. For alerts, supply one case-sensitive `severity` (`Informational`, `Low`, `Medium`, `High`), one case-sensitive `status` (`New`, `InProgress`, `Resolved`), or both to require both matches. Omit each unused filter. Explicit nulls, arrays and empty strings are invalid.
 

@@ -88,6 +88,15 @@
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         }
 
+        It 'warns and retries when the portal returns a partial list' {
+            $fixture.Response = [pscustomobject]@{ value = @([pscustomobject]@{ Id = $firstId }); isPartial = $true }
+            (& $command @parameters -WarningVariable warnings -WarningAction SilentlyContinue).Id | Should -Be $firstId
+            "$warnings" | Should -Match 'partial'
+            $fixture.Response = [pscustomobject]@{ value = @(); isPartial = $false }
+            @(& $command @parameters).Count | Should -Be 0
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        }
+
         It 'propagates request failures without caching them' {
             Mock Invoke-XdrPortalRequest { throw 'portal failed' } -ModuleName XDRInternals
             { & $command @parameters } | Should -Throw '*portal failed*'

@@ -6,6 +6,7 @@
     .DESCRIPTION
         Reads permissions from the Defender portal and caches results per tenant
         for 30 minutes. Returns individual entries from a value array or the native response.
+        Partial responses trigger a warning and are never cached.
 
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the portal.
@@ -47,7 +48,9 @@
             $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/permissions"
             $response = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers.Clone() -ErrorAction Stop
             Assert-XdrPortalConnection -Connection $connection
-            if ($null -ne $response) {
+            if ($response -isnot [System.Collections.IList] -and $response.isPartial -eq $true) {
+                Write-Warning 'The portal returned a partial list of Unified RBAC permissions.'
+            } elseif ($null -ne $response) {
                 Set-XdrCache -CacheKey $cacheKey -Value $response -TTLMinutes 30 -TenantId $tenantId
             }
         }

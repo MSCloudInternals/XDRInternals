@@ -1,4 +1,5 @@
-﻿import { statSync } from "node:fs";
+﻿import { cases } from "./fixture.mjs";
+import { statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,7 +50,7 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         phase = "handshake";
         await client.connect(transport);
         const tools = await client.listTools();
-        const expected = ["xdr_get_alert", "xdr_get_device", "xdr_get_hunting_table_schema", "xdr_get_identity", "xdr_get_incident", "xdr_hunt_recent", "xdr_list_action_history", "xdr_list_alerts", "xdr_list_cloud_policies", "xdr_list_device_alert_evidence", "xdr_list_device_timeline", "xdr_list_devices", "xdr_list_file_events", "xdr_list_identities", "xdr_list_incident_alerts", "xdr_list_incidents", "xdr_list_network_observations", "xdr_list_pending_actions", "xdr_list_user_alert_evidence", "xdr_list_user_device_logons", "xdr_list_user_timeline"];
+        const expected = cases.map(([name]) => name).sort();
         if (JSON.stringify(tools.tools.map((tool) => tool.name).sort()) !== JSON.stringify(expected) ||
             tools.tools.some((tool) => tool.annotations?.readOnlyHint !== true)) {
             throw new Error("unexpected_tool_inventory");
@@ -69,6 +70,14 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         const incidents = await call("xdr_list_incidents", { days: 7, page: 1, pageSize: 1 }, 390_000);
         if (!Array.isArray(incidents) || incidents.length > 1) throw new Error("invalid_incident_result");
         console.log(`live status=pass phase=incidents count=${incidents.length}`);
+        const sample = await call("xdr_hunt_recent", { table: "DeviceInfo", pageSize: 2 }, 70_000);
+        if (!Array.isArray(sample) || sample.length > 2 || sample.some(row => row.table !== "DeviceInfo")) throw new Error("invalid_recent_hunt");
+        console.log(`live status=pass phase=device_info count=${sample.length}`);
+        for (const name of ["xdr_list_unified_rbac_role_definitions", "xdr_list_identity_sensors", "xdr_list_exposure_management_initiatives"]) {
+            const rows = await call(name, { pageSize: 2 }, 70_000);
+            if (!Array.isArray(rows) || rows.length > 2) throw new Error("invalid_page_result");
+            console.log(`live status=pass phase=${name} count=${rows.length}`);
+        }
         const alerts = await call("xdr_list_alerts", { days: 7, page: 1, pageSize: 1 }, 70_000);
         if (!Array.isArray(alerts) || alerts.length > 1) throw new Error("invalid_alert_result");
         console.log(`live status=pass phase=alerts count=${alerts.length}`);

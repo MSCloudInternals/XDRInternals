@@ -26,15 +26,59 @@
             $script:headers = $script:previousHeaders
         }
 
-        It 'rejects silent truncation on default query and attack path reads' {
+        It 'returns and caches the native first page with a warning for missing cursors' {
             foreach ($cursor in $null, '', ' ') {
-                $page = [pscustomobject]@{ data = @(1); count = 1; totalRecords = 2; skipToken = $cursor }
+                $page = [pscustomobject]@{ data = @(1); count = 1; totalRecords = 2; skipToken = $cursor; extra = 42 }
                 $script:pages.Enqueue($page)
                 $script:pages.Enqueue($page)
-                { Invoke-XdrXspmHuntingQuery @arguments } | Should -Throw '*no continuation token*'
-                { Get-XdrXspmAttackPath } | Should -Throw '*no continuation token*'
+                $result = Invoke-XdrXspmHuntingQuery @arguments -WarningVariable notices -WarningAction SilentlyContinue
+                $result.extra | Should -Be 42
+                $result.data[0] | Should -Be 1
+                $notices.Count | Should -Be 1
+                "$notices" | Should -Match 'returned 1 of 2 total records without a continuation token'
+                $path = Get-XdrXspmAttackPath -WarningVariable notices -WarningAction SilentlyContinue
+                $path | Should -Be 1
+                $notices.Count | Should -Be 1
+            }
+            Should -Invoke Set-XdrCache -Times 6 -Exactly
+        }
+
+        It 'repeats the partial page warning on a cache hit without another request' {
+            Mock Get-XdrCache {
+                [pscustomobject]@{
+                    NotValidAfter = (Get-Date).AddMinutes(5)
+                    Value = [pscustomobject]@{ data = @(1); totalRecords = 3; skipToken = $null }
+                }
+            }
+            $result = Invoke-XdrXspmHuntingQuery @arguments -WarningVariable notices -WarningAction SilentlyContinue
+            $result.data[0] | Should -Be 1
+            "$notices" | Should -Match 'returned 1 of 3'
+            Should -Invoke Invoke-XdrPortalRequest -Times 0 -Exactly
+        }
+
+        It 'warns and returns the unskipped remainder using the native row count' {
+            $script:pages.Enqueue([pscustomobject]@{ data = @(1,2); totalRecords = 3; skipToken = $null })
+            $result = Invoke-XdrXspmHuntingQuery @arguments -Skip 1 -WarningVariable notices -WarningAction SilentlyContinue
+            $result.data.Length | Should -Be 1
+            $result.data[0] | Should -Be 2
+            "$notices" | Should -Match 'returned 2 of 3'
+            Should -Invoke Set-XdrCache -Times 1 -Exactly
+        }
+
+        It 'rejects an unreachable offset or unsatisfied Top without caching' {
+            foreach ($options in @{ Skip = 2 }, @{ Top = 5 }, @{ Skip = 1; Top = 1 }) {
+                $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 3; skipToken = $null })
+                { Invoke-XdrXspmHuntingQuery @arguments @options } | Should -Throw '*no continuation token*'
             }
             Should -Invoke Set-XdrCache -Times 0 -Exactly
+        }
+
+        It 'returns a satisfied Top without warning even when more rows exist' {
+            $script:pages.Enqueue([pscustomobject]@{ data = @(1,2); totalRecords = 3; skipToken = $null })
+            $result = Invoke-XdrXspmHuntingQuery @arguments -Top 1 -WarningAction Stop
+            $result.data.Length | Should -Be 1
+            $result.data[0] | Should -Be 1
+            Should -Invoke Set-XdrCache -Times 1 -Exactly
         }
 
         It 'requires a non-negative integer total on every page' {

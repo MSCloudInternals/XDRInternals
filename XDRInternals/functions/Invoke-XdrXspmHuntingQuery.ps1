@@ -10,8 +10,11 @@
         Returns one native page by default. Positive limits and offsets are applied locally
         while following server continuation tokens. With Skip alone, returns the remainder
         of the first page containing an unskipped row. A local slice ending mid-page
-        clears skipToken. If more rows are needed and the service reports a larger
-        total without a cursor, the query fails instead of caching partial results.
+        clears skipToken. When the service reports more rows without a cursor, default
+        reads and Skip-only reads with remaining rows return the available page with
+        a warning, including on cache hits. Narrow the query to retrieve other rows.
+        If a missing cursor prevents reaching the requested offset, satisfying Top,
+        or retrieving all rows with All, the query fails without caching partial results.
         Queries requiring more than 1,000 pages fail without caching partial results.
         This function is designed to be used as a base for more specific attack surface queries.
 
@@ -89,6 +92,17 @@
         $cacheKeySuffix = "$($Query.GetHashCode())-$Top-$Skip-$All"
         $cacheKey = "XdrXspmHuntingQuery-$cacheKeySuffix"
 
+        # A cached page must carry the same warning without changing its native envelope.
+        $warnIfPartial = {
+            param($Envelope)
+            if (-not $All -and $Top -eq 0 -and [string]::IsNullOrWhiteSpace($Envelope.skipToken)) {
+                $available = [long]$Skip + $Envelope.data.Length
+                if ($available -lt $Envelope.totalRecords) {
+                    Write-Warning "XSPM returned $available of $($Envelope.totalRecords) total records without a continuation token. Narrow the query to retrieve the remaining records."
+                }
+            }
+        }
+
         try {
             $currentCacheValue = Get-XdrCache -CacheKey $cacheKey -ErrorAction SilentlyContinue
         } catch {
@@ -96,6 +110,7 @@
         }
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XSPM hunting query results"
+            & $warnIfPartial $currentCacheValue.Value
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
@@ -153,7 +168,8 @@
             # Account for the entire native page before returning it or slicing locally.
             $received += $page.data.Length
             $hasCursor = -not [string]::IsNullOrWhiteSpace($token)
-            $needsMore = $Top -eq 0 -or $received -lt ([long]$Skip + $Top)
+            $needsMore = $All -or ($Top -gt 0 -and $received -lt ([long]$Skip + $Top)) -or
+                ($Skip -gt 0 -and $received -le $Skip)
             if (-not $hasCursor -and $needsMore -and $received -lt $result.totalRecords) {
                 throw 'XSPM reported more rows but returned no continuation token. Narrow the query.'
             }
@@ -187,6 +203,7 @@
                 skipToken = $token
             } -Force
         }
+        & $warnIfPartial $result
         Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
         return $result
     }

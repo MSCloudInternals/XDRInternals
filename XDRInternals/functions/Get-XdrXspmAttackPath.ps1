@@ -10,7 +10,7 @@
         This function includes caching support with a 30-minute TTL to reduce API calls.
 
     .PARAMETER Top
-        The maximum number of attack paths to return per page. Default is 100.
+        The maximum number of attack paths to return from the query. Zero (default) uses the native page boundary.
         Ignored when -All is specified.
 
     .PARAMETER Skip
@@ -20,12 +20,15 @@
     .PARAMETER All
         When specified, retrieves all available attack paths by handling pagination automatically.
 
+    .PARAMETER Raw
+        Returns the query envelope with the selected rows in data and their count.
+
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
     .EXAMPLE
         Get-XdrXspmAttackPath
-        Retrieves the first 100 attack paths.
+        Retrieves the first page of attack paths.
 
     .EXAMPLE
         Get-XdrXspmAttackPath -Top 50
@@ -44,88 +47,34 @@
         Retrieves all attack paths, bypassing the cache.
 
     .OUTPUTS
-        Array
+        Array or query envelope with -Raw
         Returns an array of attack path objects containing entry points, targets, paths, risk scores, and status information.
     #>
     [OutputType([System.Object[]])]
     [CmdletBinding()]
     param (
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Top = 0,
 
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter()]
         [switch]$All,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [switch]$Raw
     )
 
-
-    begin {
-        Update-XdrConnectionSettings
-    }
-
     process {
-        if ($All) {
-            Write-Verbose "Retrieving all attack paths with automatic pagination"
-
-            $allAttackPaths = @()
-            $currentSkip = 0
-            $pageSize = 100
-
-            do {
-                Write-Verbose "Fetching page starting at record $currentSkip"
-
-                try {
-                    $queryResult = Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2" -ScenarioName "AttackPathOverview_get_has_attack_paths" -Top $pageSize -Skip $currentSkip -Force:$Force
-
-                    if ($queryResult.data -and $queryResult.data.Count -gt 0) {
-                        $allAttackPaths += $queryResult.data
-                        Write-Verbose "Retrieved $($queryResult.data.Count) attack paths (Total so far: $($allAttackPaths.Count))"
-
-                        # Check if we've retrieved all records
-                        if ($queryResult.totalRecords -le ($currentSkip + $queryResult.data.Count)) {
-                            Write-Verbose "All attack paths retrieved. Total: $($allAttackPaths.Count)"
-                            break
-                        }
-
-                        $currentSkip += $pageSize
-                    } else {
-                        Write-Verbose "No more attack paths to retrieve"
-                        break
-                    }
-                } catch {
-                    Write-Error "Failed to retrieve attack paths at skip position $currentSkip : $_"
-                    throw
-                }
-            } while ($true)
-
-            return $allAttackPaths
-        } else {
-            # Single page retrieval
-            Write-Verbose "Retrieving attack paths (Top: $Top, Skip: $Skip)"
-
-            try {
-                $queryResult = Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2" -ScenarioName "AttackPathOverview_get_has_attack_paths" -Top $Top -Skip $Skip -Force:$Force
-
-                if ($queryResult.data) {
-                    Write-Verbose "Retrieved $($queryResult.data.Count) of $($queryResult.totalRecords) total attack paths"
-                    return $queryResult.data
-                } else {
-                    Write-Verbose "No attack paths found"
-                    return @()
-                }
-            } catch {
-                Write-Error "Failed to retrieve attack paths: $_"
-                throw
-            }
-        }
-    }
-
-    end {
-
+        $query = "AttackPathsV2"
+        $result = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "AttackPathOverview_get_has_attack_paths" -Top $Top -Skip $Skip -All:$All -Force:$Force
+        if ($Raw) { return $result }
+        return $result.data
     }
 }

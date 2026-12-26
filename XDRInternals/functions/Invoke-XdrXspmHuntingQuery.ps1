@@ -5,17 +5,26 @@
 
     .DESCRIPTION
         Executes a custom hunting query against the XSPM (Extended Security Posture Management) attack surface API.
-        Supports pagination through top and skip parameters.
+        Uses the XSPM Attack Surface Graph engine (for example, AttackPathsV2 and ChokePoints).
+        General Advanced Hunting tables require a separate Advanced Hunting query.
+        Returns one native page by default. Positive limits and offsets are applied locally
+        while following server continuation tokens. With Skip alone, returns the remainder
+        of the first page containing an unskipped row. A local slice ending mid-page
+        clears skipToken. If more rows are needed and the service reports a larger
+        total without a cursor, the query fails instead of caching partial results.
         This function is designed to be used as a base for more specific attack surface queries.
 
     .PARAMETER Query
         The hunting query string to execute. Should follow XSPM query syntax.
 
     .PARAMETER Top
-        The maximum number of records to return. Default is 100.
+        The maximum number of records to return. Zero (default) uses the native page boundary.
 
     .PARAMETER Skip
         The number of records to skip for pagination. Default is 0.
+
+    .PARAMETER All
+        Retrieves every page, ignoring Top and Skip.
 
     .PARAMETER ScenarioName
         The scenario name to include in the request header (x-ms-scenario-name).
@@ -25,15 +34,15 @@
         Bypasses the cache and forces a fresh retrieval from the API.
 
     .EXAMPLE
-        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | take 10"
+        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | take 10" -ScenarioName "CustomAnalysis"
         Executes a query to retrieve 10 attack paths.
 
     .EXAMPLE
-        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2" -Top 50 -Skip 100
+        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2" -Top 50 -Skip 100 -ScenarioName "CustomAnalysis"
         Executes a query with pagination, skipping the first 100 records and returning up to 50.
 
     .EXAMPLE
-        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | where RiskLevel == 'High'" -Force
+        Invoke-XdrXspmHuntingQuery -Query "AttackPathsV2 | where RiskLevel == 'High'" -Force -ScenarioName "CustomAnalysis"
         Executes a filtered query, bypassing the cache.
 
     .EXAMPLE
@@ -50,16 +59,21 @@
         [string]$Query,
 
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Top = 0,
 
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter(Mandatory)]
         [string]$ScenarioName,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [switch]$All
     )
 
     begin {
@@ -67,8 +81,11 @@
     }
 
     process {
-        # Create cache key based on query and pagination parameters
-        $cacheKeySuffix = "$($Query.GetHashCode())-$Top-$Skip"
+        if ($All) {
+            $Top = 0
+            $Skip = 0
+        }
+        $cacheKeySuffix = "$($Query.GetHashCode())-$Top-$Skip-$All"
         $cacheKey = "XdrXspmHuntingQuery-$cacheKeySuffix"
 
         try {
@@ -89,16 +106,11 @@
         # Build the request body
         $body = @{
             query      = $Query
-            options    = @{
-                top  = $Top
-                skip = $Skip
-            }
             apiVersion = "v2"
         }
 
         $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/xspmatlas/attacksurface/query"
         Write-Verbose "Executing XSPM hunting query (Top: $Top, Skip: $Skip)"
-        Write-Verbose "Query: $Query"
 
         # Get tenant context for x-tid header
         $XdrTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
@@ -108,23 +120,65 @@
         $customHeaders = $script:headers.Clone()
         if ($tenantId) {
             $customHeaders['x-tid'] = $tenantId
-            Write-Verbose "Added x-tid header: $tenantId"
         }
         $customHeaders['x-ms-scenario-name'] = $ScenarioName
         Write-Verbose "Added x-ms-scenario-name header: $ScenarioName"
 
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers $customHeaders
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $remainingSkip = $Skip
+        $result = $null
+        do {
+            $page = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers ($customHeaders.Clone()) -ErrorAction Stop
+            if ($null -eq $page -or $page -is [array] -or $page.data -isnot [array]) {
+                throw 'Invalid XSPM response. Expected a data array.'
+            }
+            $token = $page.skipToken
+            if ($null -ne $token -and $token -isnot [string]) {
+                throw 'Invalid XSPM continuation token.'
+            }
+            if ($token -and -not $seen.Add($token)) {
+                throw 'XSPM returned a repeated continuation token.'
+            }
+            if ($null -eq $result) {
+                $result = $page
+                if (-not $All -and $Top -eq 0 -and $Skip -eq 0) {
+                    break
+                }
+            }
 
-            Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
-            return $result
-        } catch {
-            Write-Error "Failed to execute XSPM hunting query: $_"
-            throw
+            $start = [Math]::Min($remainingSkip, $page.data.Length)
+            $remainingSkip -= $start
+            for ($i = $start; $i -lt $page.data.Length; $i++) {
+                $rows.Add($page.data[$i])
+                if ($Top -gt 0 -and $rows.Count -eq $Top) { break }
+            }
+
+            # A server cursor points past the whole page, never into a local slice.
+            if ($Top -gt 0 -and $rows.Count -eq $Top) {
+                if ($i + 1 -lt $page.data.Length) { $token = $null }
+                break
+            }
+            if (-not $All -and $Top -eq 0 -and $rows.Count -gt 0) { break }
+            if ([string]::IsNullOrWhiteSpace($token)) {
+                $received = [long]$Skip - $remainingSkip + $rows.Count
+                if ($received -lt $result.totalRecords) {
+                    throw 'XSPM reported more rows but returned no continuation token. Narrow the query.'
+                }
+                break
+            }
+            $body.options = @{ skipToken = $token }
+        } while ($true)
+
+        if ($All -or $Top -gt 0 -or $Skip -gt 0) {
+            $result = [pscustomobject]$result
+            $result | Add-Member -NotePropertyMembers @{
+                data = $rows.ToArray()
+                count = $rows.Count
+                skipToken = $token
+            } -Force
         }
-    }
-
-    end {
-
+        Set-XdrCache -CacheKey $cacheKey -Value $result -TTLMinutes 30
+        return $result
     }
 }

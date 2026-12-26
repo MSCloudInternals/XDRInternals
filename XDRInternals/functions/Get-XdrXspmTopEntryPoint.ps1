@@ -12,7 +12,16 @@
 
     .PARAMETER Top
         The maximum number of top entry points to return. Default is 10.
-        Note: The query includes "top 10" logic, so values other than 10 may not affect results unless the query is modified.
+        Ignored when -All is specified.
+
+    .PARAMETER Skip
+        Skips this many ranked results. Ignored when -All is specified.
+
+    .PARAMETER All
+        Returns all ranked results across pages.
+
+    .PARAMETER Raw
+        Returns the query envelope with the selected rows in data and their count.
 
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
@@ -26,22 +35,29 @@
         Retrieves the top entry points, bypassing the cache.
 
     .OUTPUTS
-        Array
+        Array or query envelope with -Raw
         Returns an array of entry point objects containing EntryPointId, EntryPointName, and AttackPathsCount.
     #>
     [OutputType([System.Object[]])]
     [CmdletBinding()]
     param (
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Top = 10,
 
         [Parameter()]
-        [switch]$Force
-    )
+        [switch]$Force,
 
-    begin {
-        Update-XdrConnectionSettings
-    }
+        [Parameter()]
+        [ValidateRange(0, 2147483647)]
+        [int]$Skip = 0,
+
+        [Parameter()]
+        [switch]$All,
+
+        [Parameter()]
+        [switch]$Raw
+    )
 
     process {
         # Define the top entry points query
@@ -49,28 +65,11 @@
 AttackPathsV2
 | where Status in ('Active', 'New')
 | summarize AttackPathsCount=count(), EntryPointName=take_any(tostring(EntryPoint.Name)) by EntryPointId=tostring(EntryPoint.Id)
-| top $Top by AttackPathsCount
+| order by AttackPathsCount desc, EntryPointId asc
 "@
 
-        Write-Verbose "Retrieving top $Top entry points from attack paths"
-
-        try {
-            $queryResult = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "AttackPathOverview_get_attack_paths_top_entry_points" -Top 0 -Skip 0 -Force:$Force
-
-            if ($queryResult.data) {
-                Write-Verbose "Retrieved $($queryResult.data.Count) top entry points"
-                return $queryResult.data
-            } else {
-                Write-Verbose "No entry points found"
-                return @()
-            }
-        } catch {
-            Write-Error "Failed to retrieve top entry points: $_"
-            throw
-        }
-    }
-
-    end {
-
+        $result = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "AttackPathOverview_get_attack_paths_top_entry_points" -Top $Top -Skip $Skip -All:$All -Force:$Force
+        if ($Raw) { return $result }
+        return $result.data
     }
 }

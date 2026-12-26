@@ -21,19 +21,20 @@
             $script:session = $script:huntSavedSession
             $script:headers = $script:huntSavedHeaders
             $script:XdrBaseUrl = $script:huntSavedUrl
-            Remove-Variable huntSavedSession, huntSavedHeaders, huntSavedUrl -Scope Script
+            Remove-Item -LiteralPath Variable:script:huntSavedSession, Variable:script:huntSavedHeaders, Variable:script:huntSavedUrl -ErrorAction SilentlyContinue
         }
 
         It 'posts both query fields and UTC times to the configured origin' {
             $start = [datetime]::new(2026, 1, 1, 12, 30, 0, 123, [DateTimeKind]::Utc)
             Invoke-XdrAdvancedHunting 'DeviceInfo | take 3' -StartTime $start.ToLocalTime() -EndTime $start.AddHours(1) -Top 3 -TimeoutSeconds 45
             Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
-                $json = ConvertFrom-Json -InputObject $Body -AsHashtable -DateKind String
+                $json = ConvertFrom-Json -InputObject $Body -AsHashtable
                 $Uri.AbsoluteUri -ceq 'https://security.microsoft.us/apiproxy/hunting/huntingService/queryExecutor' -and
                 $Method -eq 'Post' -and $ContentType -eq 'application/json' -and
                 $OperationTimeoutSeconds -eq 45 -and $json.Count -eq 5 -and
                 $json.QueryText -ceq 'DeviceInfo | take 3' -and $json.EncodedQueryText -ceq $json.QueryText -and
-                $json.StartTime -ceq '2026-01-01T12:30:00.123Z' -and $json.EndTime -ceq '2026-01-01T13:30:00.123Z' -and
+                $Body.Contains('"StartTime":"2026-01-01T12:30:00.123Z"') -and
+                $Body.Contains('"EndTime":"2026-01-01T13:30:00.123Z"') -and
                 $json.MaxRecordCount -eq 3
             }
         }
@@ -86,6 +87,43 @@
             $failure.Exception.Data['XdrHttpStatusCode'] | Should -Be 429
         }
 
+        It 'preserves a one-row array with benign error metadata and ErrorCode <Code>' -ForEach @(
+            @{ Code = 'OK' }
+            @{ Code = 0 }
+            @{ Code = '0' }
+        ) {
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{
+                    Results = @([pscustomobject]@{ Value = 7 })
+                    Error = $null
+                    Errors = @()
+                    ErrorCode = $Code
+                    Success = $true
+                }
+            }
+            $rows = @(Invoke-XdrAdvancedHunting 'print Value=7' -Top 1)
+            $rows.Count | Should -Be 1
+            $rows[0].Value | Should -Be 7
+            $raw = Invoke-XdrAdvancedHunting 'print Value=7' -Top 1 -Raw
+            ($raw.Results -is [array]) | Should -BeTrue
+            $raw.Results.Count | Should -Be 1
+            $raw.Results[0].Value | Should -Be 7
+        }
+
+        It 'rejects a <Kind> response' -ForEach @(
+            @{ Kind = 'login page'; Reply = '<html>login</html>' }
+            @{ Kind = 'plain string'; Reply = 'unexpected' }
+            @{ Kind = 'null'; Reply = $null }
+        ) {
+            Mock Invoke-RestMethod { $Reply }
+            { Invoke-XdrAdvancedHunting 'print 1' } | Should -Throw '*Invalid Advanced Hunting response*'
+        }
+
+        It 'rejects a pipeline-wrapped primitive row' {
+            Mock Invoke-RestMethod { [pscustomobject]@{ Results = @('bad' | ForEach-Object { $_ }) } }
+            { Invoke-XdrAdvancedHunting 'print 1' -Raw } | Should -Throw '*Invalid Advanced Hunting response*'
+        }
+
         It 'rejects malformed or oversized responses <Json>' -ForEach @(
             @{ Json = '{}' }
             @{ Json = '{"Results":null}' }
@@ -99,7 +137,11 @@
 
         It 'rejects error envelopes even with empty results' -ForEach @(
             @{ FailureField = 'Error'; FailureValue = 'invalid KQL' }
+            @{ FailureField = 'Errors'; FailureValue = @('failed') }
+            @{ FailureField = 'Error'; FailureValue = [pscustomobject]@{ Message = 'failed' } }
             @{ FailureField = 'Success'; FailureValue = $false }
+            @{ FailureField = 'Success'; FailureValue = 'false' }
+            @{ FailureField = 'HasErrors'; FailureValue = $true }
             @{ FailureField = 'ErrorCode'; FailureValue = 'BadRequest' }
         ) {
             Mock Invoke-RestMethod { [pscustomobject]@{ Results = @(); $FailureField = $FailureValue } }

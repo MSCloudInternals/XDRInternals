@@ -93,16 +93,34 @@
         $response = Invoke-XdrPortalRequest -Uri $uri -Method Post -ContentType 'application/json' -Body $body `
             -WebSession $script:session -Headers $script:headers.Clone() -TimeoutSeconds $TimeoutSeconds -ErrorAction Stop
 
-        if ($response.Error -or $response.Errors -or $response.ErrorMessage -or $response.HasErrors -or
-            $response.ErrorCode -or $response.Success -eq $false) {
-            throw 'Advanced Hunting reported a query error. Check the KQL and query window.'
+        if ($response.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
+            throw 'Invalid Advanced Hunting response. Expected a response object.'
         }
-        if ($response -isnot [pscustomobject] -or $response.Results -isnot [array] -or
+
+        $queryError = 'Advanced Hunting reported a query error. Check the KQL and query window.'
+        foreach ($field in 'Error', 'Errors', 'ErrorMessage') {
+            $detail = $response.$field
+            if ($null -eq $detail -or
+                ($detail -is [string] -and [string]::IsNullOrWhiteSpace($detail)) -or
+                ($detail -is [array] -and $detail.Length -eq 0) -or
+                ($detail -is [bool] -and -not $detail) -or
+                ($detail.PSObject.BaseObject -is [System.Management.Automation.PSCustomObject] -and
+                    $null -eq ($detail.PSObject.Properties | Select-Object -First 1))) {
+                continue
+            }
+            throw $queryError
+        }
+        if (([string]$response.HasErrors).Trim() -notin '', 'False', '0' -or
+            ([string]$response.Success).Trim() -notin '', 'True', '1' -or
+            ([string]$response.ErrorCode).Trim() -notin '', 'OK', '0') {
+            throw $queryError
+        }
+        if ($response.Results -isnot [array] -or
             $response.Results.Count -gt $MaxRecordCount) {
             throw 'Invalid Advanced Hunting response. Expected a Results array within the requested row limit.'
         }
         foreach ($row in $response.Results) {
-            if ($row -isnot [pscustomobject]) {
+            if ($row.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
                 throw 'Invalid Advanced Hunting response. Expected an object for each result row.'
             }
         }

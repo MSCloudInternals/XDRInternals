@@ -301,6 +301,18 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
   },
   {
+    "Cmdlet": "Get-XdrConfigurationUnifiedRBACPermission",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/permissions"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationUnifiedRBACRoleAssignment",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/roleDefinitions/{RoleDefinitionId}/roleAssignments"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationUnifiedRBACRoleDefinition",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/roleDefinitions"
+  },
+  {
     "Cmdlet": "Get-XdrConfigurationUnifiedRBACWorkload",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/"
   },

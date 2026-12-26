@@ -94,6 +94,9 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrConfigurationOAuthAppExclusion                           | Retrieves Microsoft Defender XDR automated response exclusions for OAuth apps. |
 | Get-XdrConfigurationPreviewFeatures                             | Retrieves the configuration for Defender XDR Preview features. |
 | Get-XdrConfigurationServiceAccountClassification                | Retrieves service account classification rules from Microsoft Defender XDR. |
+| Get-XdrConfigurationUnifiedRBACPermission                       | Retrieves Unified RBAC permissions from Microsoft Defender XDR. |
+| Get-XdrConfigurationUnifiedRBACRoleAssignment                   | Retrieves Unified RBAC role assignments for a role definition from Microsoft Defender XDR. |
+| Get-XdrConfigurationUnifiedRBACRoleDefinition                   | Retrieves Unified RBAC role definitions from Microsoft Defender XDR. |
 | Get-XdrConfigurationUnifiedRBACWorkload                         | Retrieves Unified RBAC workload configuration from Microsoft Defender XDR. |
 | Get-XdrConnectionStatus                                         | Reports local Defender portal connection and browser profile status. |
 | Get-XdrDatalakeDatabase                                         | Retrieves databases from Microsoft Defender XDR datalake. |

@@ -135,6 +135,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |
 | Get-XdrEndpointSecurityPolicy                                   | Lists endpoint security policies for a platform in Microsoft Defender XDR. |
 | Get-XdrEndpointWebContentFilteringPolicy                        | Retrieves Defender for Endpoint web content filtering policies. |
+| Get-XdrExposureManagementInitiative                             | Retrieves Exposure Management initiatives or a single initiative. |
+| Get-XdrExposureManagementMetric                                 | Retrieves Exposure Management metrics. |
 | Get-XdrExposureManagementRecommendations                        | Retrieves recommendations from Exposure Management. |
 | Get-XdrIdentityAlertThreshold                                   | Retrieves alert threshold configuration for Microsoft Defender for Identity. |
 | Get-XdrIdentityConfigurationDirectoryServiceAccount             | Retrieves directory service accounts for Microsoft Defender for Identity. |
@@ -176,6 +178,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrVulnerabilityManagementVulnerabilities                   | Retrieves vulnerabilities from Vulnerability Management. |
 | Get-XdrXspmAttackPath                                           | Retrieves attack path data from Microsoft Defender XDR XSPM. |
 | Get-XdrXspmChokePoint                                           | Retrieves choke point data from Microsoft Defender XDR XSPM. |
+| Get-XdrXspmConnector                                            | Retrieves the Defender unified connector catalog. |
 | Get-XdrXspmTopEntryPoint                                        | Retrieves top entry points from Microsoft Defender XDR XSPM attack paths. |
 | Get-XdrXspmTopTarget                                            | Retrieves top targets from Microsoft Defender XDR XSPM attack paths. |
 | Invoke-XdrAdvancedHunting                                       | Runs an Advanced Hunting query in the connected Microsoft Defender XDR tenant. |

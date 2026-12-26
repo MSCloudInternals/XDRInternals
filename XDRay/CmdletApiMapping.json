@@ -514,6 +514,21 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/userRequests/webcategory/policies"
   },
   {
+    "Cmdlet": "Get-XdrExposureManagementInitiative",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/posture/oversight/initiatives",
+    "Method": "GET"
+  },
+  {
+    "Cmdlet": "Get-XdrExposureManagementInitiative",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/posture/oversight/initiatives/{InitiativeId}",
+    "Method": "GET"
+  },
+  {
+    "Cmdlet": "Get-XdrExposureManagementMetric",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/posture/oversight/metrics",
+    "Method": "GET"
+  },
+  {
     "Cmdlet": "Get-XdrExposureManagementRecommendations",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/tvm/analytics/recommendations"
   },
@@ -3176,6 +3191,11 @@
   {
     "Cmdlet": "Get-XdrThreatAnalyticsOutbreaks",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/threatAnalytics/outbreaks/topThreats"
+  },
+  {
+    "Cmdlet": "Get-XdrXspmConnector",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/unifiedConnectors/public/connectors",
+    "Method": "GET"
   },
   {
     "Cmdlet": "Invoke-XdrEndpointDeviceAction",

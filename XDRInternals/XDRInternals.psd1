@@ -180,6 +180,7 @@
         "Get-XdrXspmChokePoint",
         "Get-XdrXspmTopEntryPoint",
         "Get-XdrXspmTopTarget",
+        "Invoke-XdrAdvancedHunting",
         "Invoke-XdrAzureDataExplorerQuery",
         "Invoke-XdrEndpointDeviceAction",
         "Invoke-XdrEndpointDeviceLiveResponseCommand",

@@ -22,6 +22,9 @@
     .PARAMETER All
         When specified, retrieves all available choke points by handling pagination automatically.
 
+    .PARAMETER Raw
+        Returns the query envelope with the selected rows in data and their count.
+
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
@@ -46,28 +49,29 @@
         Retrieves all choke points, bypassing the cache.
 
     .OUTPUTS
-        Array
+        Array or query envelope with -Raw
         Returns an array of choke point objects containing node information, attack path counts, and risk levels.
     #>
     [OutputType([System.Object[]])]
     [CmdletBinding()]
     param (
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Top = 100,
 
         [Parameter()]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter()]
         [switch]$All,
 
         [Parameter()]
-        [switch]$Force
-    )
+        [switch]$Force,
 
-    begin {
-        Update-XdrConnectionSettings
-    }
+        [Parameter()]
+        [switch]$Raw
+    )
 
     process {
         # Define the choke point query
@@ -81,63 +85,8 @@ AttackPathDiscovery
 | order by RiskOrder asc, AttackPathsCount desc
 "@
 
-        if ($All) {
-            Write-Verbose "Retrieving all choke points with automatic pagination"
-
-            $allChokePoints = @()
-            $currentSkip = 0
-            $pageSize = 100
-
-            do {
-                Write-Verbose "Fetching page starting at record $currentSkip"
-
-                try {
-                    $queryResult = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "ChokePoints_get_choke_point_types_filter" -Top $pageSize -Skip $currentSkip -Force:$Force
-
-                    if ($queryResult.data -and $queryResult.data.Count -gt 0) {
-                        $allChokePoints += $queryResult.data
-                        Write-Verbose "Retrieved $($queryResult.data.Count) choke points (Total so far: $($allChokePoints.Count))"
-
-                        # Check if we've retrieved all records
-                        if ($queryResult.totalRecords -le ($currentSkip + $queryResult.data.Count)) {
-                            Write-Verbose "All choke points retrieved. Total: $($allChokePoints.Count)"
-                            break
-                        }
-
-                        $currentSkip += $pageSize
-                    } else {
-                        Write-Verbose "No more choke points to retrieve"
-                        break
-                    }
-                } catch {
-                    Write-Error "Failed to retrieve choke points at skip position $currentSkip : $_"
-                    throw
-                }
-            } while ($true)
-
-            return $allChokePoints
-        } else {
-            # Single page retrieval
-            Write-Verbose "Retrieving choke points (Top: $Top, Skip: $Skip)"
-
-            try {
-                $queryResult = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "ChokePoints_get_choke_point_types_filter" -Top $Top -Skip $Skip -Force:$Force
-
-                if ($queryResult.data) {
-                    Write-Verbose "Retrieved $($queryResult.data.Count) of $($queryResult.totalRecords) total choke points"
-                    return $queryResult.data
-                } else {
-                    Write-Verbose "No choke points found"
-                    return @()
-                }
-            } catch {
-                Write-Error "Failed to retrieve choke points: $_"
-                throw
-            }
-        }
-    }
-
-    end {
-
+        $result = Invoke-XdrXspmHuntingQuery -Query $query -ScenarioName "ChokePoints_get_choke_point_types_filter" -Top $Top -Skip $Skip -All:$All -Force:$Force
+        if ($Raw) { return $result }
+        return $result.data
     }
 }

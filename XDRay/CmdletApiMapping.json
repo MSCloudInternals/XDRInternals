@@ -16,6 +16,11 @@
     }
   },
   {
+    "Cmdlet": "Export-XdrActionsCenterHistory",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/actionCenter/actioncenterui/history-actions/export",
+    "Method": "GET"
+  },
+  {
     "Cmdlet": "Get-XdrActionsCenterHistory",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/actionCenter/actioncenterui/history-actions/"
   },
@@ -291,6 +296,11 @@
   {
     "Cmdlet": "Get-XdrConfigurationCriticalAssetManagementClassificationSchema",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/assetrules/querybuilder/schema"
+  },
+  {
+    "Cmdlet": "Get-XdrConfigurationIncidentNotification",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/papin/api/cloud/public/internal/IncidentNotificationSettingsV2",
+    "Method": "GET"
   },
   {
     "Cmdlet": "Get-XdrConfigurationOAuthAppExclusion",

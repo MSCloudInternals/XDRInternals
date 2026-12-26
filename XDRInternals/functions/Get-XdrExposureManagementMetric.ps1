@@ -16,8 +16,14 @@
     .PARAMETER FullData
         Requests full metric data by default. Specify -FullData $false for reduced data.
 
+    .PARAMETER Name
+        Matches name against one or more case-insensitive wildcard patterns after caching.
+
     .PARAMETER Force
         Bypasses the 30-minute tenant cache and refreshes the result.
+
+    .EXAMPLE
+        Get-XdrExposureManagementMetric -Name '*risk*','*security*'
 
     .EXAMPLE
         Get-XdrExposureManagementMetric -Highlights
@@ -40,7 +46,12 @@
 
         [bool]$FullData = $true,
 
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -81,7 +92,9 @@
             Assert-XdrPortalConnection -Connection $connection
             Set-XdrCache @cache -Value $catalog -TTLMinutes 30
         }
-        foreach ($metric in $catalog) {
+        $metrics = $catalog
+        if ($Name) { $metrics = @(Select-XdrByNamePattern -Records $catalog -Name $Name) }
+        foreach ($metric in $metrics) {
             if (-not $InitiativeId -or ($metric.id -and $metricIds -contains $metric.id) -or
                 ($metric.metricId -and $metricIds -contains $metric.metricId)) {
                 $metric

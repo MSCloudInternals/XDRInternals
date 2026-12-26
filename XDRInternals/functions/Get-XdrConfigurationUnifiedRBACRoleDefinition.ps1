@@ -10,8 +10,14 @@
     .PARAMETER Raw
         Returns the full response including isPartial. Partial results trigger a warning and are never cached.
 
+    .PARAMETER Name
+        Matches displayName against one or more case-insensitive wildcard patterns after caching. Cannot be combined with Raw.
+
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the portal.
+
+    .EXAMPLE
+        Get-XdrConfigurationUnifiedRBACRoleDefinition -Name 'Security*'
 
     .EXAMPLE
         Get-XdrConfigurationUnifiedRBACRoleDefinition
@@ -22,14 +28,19 @@
     .OUTPUTS
         PSCustomObject
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'List')]
     [OutputType([PSCustomObject])]
     param (
-        [Parameter()]
+        [Parameter(ParameterSetName = 'Raw')]
         [switch]$Raw,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter(ParameterSetName = 'List')]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -66,8 +77,9 @@
         }
 
         if ($response -isnot [System.Collections.IList] -and $response.value -is [System.Collections.IList]) {
-            return $response.value
+            $response = $response.value
         }
+        if ($Name) { return Select-XdrByNamePattern -Records $response -Name $Name -Property displayName }
         return $response
     }
 }

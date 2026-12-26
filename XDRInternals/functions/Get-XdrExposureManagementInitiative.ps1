@@ -21,8 +21,14 @@
     .PARAMETER Highlights
         Defaults to $false for the full catalog. Specify -Highlights for the portal highlights selection.
 
+    .PARAMETER Name
+        Matches name against one or more case-insensitive wildcard patterns after caching.
+
     .PARAMETER Force
         Bypasses the 30-minute tenant cache and refreshes the result.
+
+    .EXAMPLE
+        Get-XdrExposureManagementInitiative -Name '*Ransomware*' | Get-XdrExposureManagementMetric
 
     .EXAMPLE
         Get-XdrExposureManagementInitiative -DaysAgo 90 -InitiativeTypes XSPM,TA
@@ -53,7 +59,12 @@
         [Parameter(ParameterSetName = 'List')]
         [switch]$Highlights,
 
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter(ParameterSetName = 'List')]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -82,6 +93,7 @@
             $entry = Get-XdrCache @cache -ErrorAction SilentlyContinue
             if ($entry.NotValidAfter -gt (Get-Date)) {
                 Assert-XdrPortalConnection -Connection $connection
+                if ($Name) { return Select-XdrByNamePattern -Records $entry.Value -Name $Name }
                 return $entry.Value
             }
         }
@@ -96,6 +108,7 @@
         }
         Assert-XdrPortalConnection -Connection $connection
         Set-XdrCache @cache -Value $result -TTLMinutes 30
+        if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name }
         return $result
     }
 }

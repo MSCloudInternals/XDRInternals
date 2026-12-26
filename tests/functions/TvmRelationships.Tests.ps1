@@ -21,7 +21,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             Mock Invoke-XdrPortalRequest {
                 $Headers['probe'] = '1'
                 if ($Headers['api-version'] -cne '1.0') { throw 'Missing api-version header' }
-                if ($Uri.Query -ceq '?pageIndex=1&pageSize=2') {
+                if ($Uri.Query -ceq '?pageIndex=1&pageSize=2&$orderby=name%20asc%2CdnsName%20asc') {
                     return [pscustomobject]@{
                         numOfResults        = 3
                         resourceGlobalIndex = 0
@@ -32,7 +32,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
                         )
                     }
                 }
-                if ($Uri.Query -ceq '?pageIndex=2&pageSize=2') {
+                if ($Uri.Query -ceq '?pageIndex=2&pageSize=2&$orderby=name%20asc%2CdnsName%20asc') {
                     return [pscustomobject]@{
                         numOfResults        = 3
                         resourceGlobalIndex = 2
@@ -157,6 +157,26 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 0 -Exactly
         }
 
+        It 'warns and skips cache when affected device pages contain duplicate IDs' {
+            Mock Set-XdrCache {} -ModuleName XDRInternals
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{
+                    numOfResults = 2
+                    results      = @(
+                        [pscustomobject]@{ id = $machineA; name = 'host-a' },
+                        [pscustomobject]@{ id = $machineA; name = 'host-a' }
+                    )
+                }
+            } -ModuleName XDRInternals
+
+            $rows = @(Get-XdrVulnerabilityManagementAffectedDevice -CveId $cve -WarningVariable warnings -WarningAction SilentlyContinue)
+            $rows.Count | Should -Be 2
+            ($warnings -join ' ') | Should -Match '1 duplicate.*1 unique.*Skipping cache'
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter {
+                $CacheKey -like 'XdrVulnerabilityManagementAffectedDevice_*'
+            }
+        }
+
         It 'discards responses and skips caching when the connection changes mid-request' {
             Mock Set-XdrCache {} -ModuleName XDRInternals
             Mock Invoke-XdrPortalRequest {
@@ -176,7 +196,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             Mock Invoke-XdrPortalRequest {
                 $Headers['probe'] = '1'
                 if ($Headers['api-version'] -cne '1.0') { throw 'Missing api-version header' }
-                if ($Uri.Query -ceq '?pageIndex=1&pageSize=2') {
+                if ($Uri.Query -ceq '?pageIndex=1&pageSize=2&$orderby=id%20asc') {
                     return [pscustomobject]@{
                         numOfResults = 3
                         results      = [Collections.ArrayList]@(
@@ -186,7 +206,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
                         meta         = $null
                     }
                 }
-                if ($Uri.Query -ceq '?pageIndex=2&pageSize=2') {
+                if ($Uri.Query -ceq '?pageIndex=2&pageSize=2&$orderby=id%20asc') {
                     return [pscustomobject]@{
                         numOfResults = 3
                         results      = [Collections.ArrayList]@(
@@ -280,17 +300,82 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly
 
-            InModuleScope XDRInternals -Parameters @{ key = "tenant-b_XdrVulnerabilityManagementDeviceExposure_${machineA}_all" } {
+            $sha256 = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $defaultKey = [BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes('&' + '$orderby=id%20asc'))).Replace('-', '')
+            } finally {
+                $sha256.Dispose()
+            }
+            InModuleScope XDRInternals -Parameters @{ key = "tenant-b_XdrVulnerabilityManagementDeviceExposure_${machineA}_${defaultKey}" } {
                 $script:XdrCacheStore[$key].NotValidAfter = (Get-Date).AddMinutes(-5)
             }
             @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 3 -Exactly
         }
 
+        It 'warns and skips cache when device exposure pagination returns duplicate CVE IDs' {
+            Mock Set-XdrCache {} -ModuleName XDRInternals
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{
+                    numOfResults = 2
+                    results      = @(
+                        [pscustomobject]@{ id = 'CVE-2026-50001' },
+                        [pscustomobject]@{ id = 'CVE-2026-50001' }
+                    )
+                    meta         = $null
+                }
+            } -ModuleName XDRInternals
+
+            $rows = @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -OrderBy 'cvssV3 desc' -WarningVariable warnings -WarningAction SilentlyContinue)
+            $rows.Count | Should -Be 2
+            ($warnings -join ' ') | Should -Match '1 duplicate.*1 unique.*Skipping cache'
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter {
+                $CacheKey -like 'XdrVulnerabilityManagementDeviceExposure_*'
+            }
+        }
+
+        It 'normalizes singleton PSCustomObject and IDictionary results in -PageIndex mode' {
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{
+                    numOfResults = 1
+                    results      = [pscustomobject]@{ id = 'CVE-2026-60001'; cvssV3 = 8.1 }
+                    meta         = $null
+                }
+            } -ModuleName XDRInternals
+
+            $rows = @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 -PageSize 10)
+            $rows.Count | Should -Be 1
+            $rows[0].id | Should -Be 'CVE-2026-60001'
+            @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 -PageSize 10).Count | Should -Be 1
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly
+
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{
+                    numOfResults = 1
+                    results      = @{ id = 'CVE-2026-60002' }
+                    meta         = $null
+                }
+            } -ModuleName XDRInternals
+
+            $dictRows = @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineB -PageIndex 1 -PageSize 10)
+            $dictRows.Count | Should -Be 1
+            $dictRows[0].id | Should -Be 'CVE-2026-60002'
+        }
+
+        It 'allows omitted numOfResults when single-page results are empty' {
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{ results = @() }
+            } -ModuleName XDRInternals
+
+            @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 -PageSize 10).Count | Should -Be 0
+            @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 -PageSize 10).Count | Should -Be 0
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly
+        }
+
         It 'rejects malformed single-page responses without caching' {
             Mock Set-XdrCache {} -ModuleName XDRInternals
             Mock Invoke-XdrPortalRequest {
-                [pscustomobject]@{ numOfResults = 2; results = [pscustomobject]@{ id = 'not-a-list' }; meta = $null }
+                [pscustomobject]@{ numOfResults = 2; results = 'not-a-list'; meta = $null }
             } -ModuleName XDRInternals
 
             { Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 -PageSize 10 } | Should -Throw '*results collection*'

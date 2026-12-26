@@ -33,7 +33,7 @@
     It 'preserves bytes and creates literal directories with default history filters' {
         $target = Join-Path $folder '[new]/result.csv'
         $fixture.RawContentStream.Position = 3
-        $result = Export-XdrActionsCenterHistory -Path $target -ToDate ([datetime]'2026-07-01T00:00:00Z') -PassThru
+        $result = Export-XdrActionsCenterHistory -Path $target -ToDate ([datetime]'2026-07-01T00:00:00Z').ToUniversalTime() -PassThru
         $result | Should -BeOfType IO.FileInfo
         $result.FullName | Should -Be $target
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) | Should -Be ([Convert]::ToBase64String($bytes))
@@ -59,7 +59,10 @@
     It 'skips transport and disk changes under WhatIf' {
         Export-XdrActionsCenterHistory -Path $fixture.Destination -WhatIf
         Test-Path $fixture.Destination | Should -BeFalse
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 0
+        [IO.File]::WriteAllText($fixture.Destination, 'old')
+        Export-XdrActionsCenterHistory -Path $fixture.Destination -WhatIf
+        [IO.File]::ReadAllText($fixture.Destination) | Should -Be 'old'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'rejects invalid paths and filters before transport' {
@@ -68,7 +71,7 @@
         { Export-XdrActionsCenterHistory -Path $fixture.Destination -PageSize 0 } | Should -Throw
         { Export-XdrActionsCenterHistory -Path $fixture.Destination -FromDate (Get-Date) -Months 1 } | Should -Throw
         { Export-XdrActionsCenterHistory -Path $fixture.Destination -FromDate (Get-Date).AddDays(1) } | Should -Throw '*precede*'
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'preserves an existing file on empty, unexpected or unreadable responses' {
@@ -123,10 +126,22 @@
         @(Get-ChildItem $folder -Force).Count | Should -Be 1
     }
 
-    It 'discards results when the connection changes during a read' {
-        Mock Assert-XdrPortalConnection { throw 'connection changed' } -ModuleName XDRInternals
-        { Get-XdrConfigurationIncidentNotification } | Should -Throw '*connection changed*'
-        { Export-XdrActionsCenterHistory -Path $fixture.Destination } | Should -Throw '*connection changed*'
+    It 'discards <Command> results when the connection changes during the request' -ForEach @(
+        @{ Command = 'Get-XdrConfigurationIncidentNotification' }
+        @{ Command = 'Export-XdrActionsCenterHistory' }
+    ) {
+        Mock Invoke-XdrPortalRequest {
+            $fixture.RequestCompleted = $true
+            $fixture
+        } -ModuleName XDRInternals
+        Mock Assert-XdrPortalConnection {
+            if ($fixture.RequestCompleted) { throw 'connection changed' }
+        } -ModuleName XDRInternals
+
+        $parameters = @{}
+        if ($Command -eq 'Export-XdrActionsCenterHistory') { $parameters.Path = $fixture.Destination }
+        { & $Command @parameters } | Should -Throw '*connection changed*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly
         Test-Path $fixture.Destination | Should -BeFalse
         & (Get-Module XDRInternals) { $script:XdrCacheStore.Count } | Should -Be 0
     }

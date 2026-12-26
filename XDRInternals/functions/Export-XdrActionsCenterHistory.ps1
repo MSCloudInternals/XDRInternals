@@ -106,7 +106,6 @@
         if ([IO.Directory]::Exists($outputPath)) { throw 'Path resolves to a directory.' }
         if ([IO.Path]::GetExtension($outputPath) -ine '.csv') { throw 'Path must have a .csv extension.' }
         $replace = [IO.File]::Exists($outputPath)
-        if ($replace -and -not $Force) { throw 'File already exists. Use -Force to replace it.' }
 
         # Translate friendly SortByField names to internal field names
         $sortFieldMap = @{
@@ -148,6 +147,7 @@
             throw 'FromDate must precede ToDate.'
         }
         if (-not $PSCmdlet.ShouldProcess($outputPath, 'Export Action Center history')) { return }
+        if ($replace -and -not $Force) { throw 'File already exists. Use -Force to replace it.' }
 
         $connection = Initialize-XdrCollectionReadConnection
         $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/actionCenter/actioncenterui/history-actions/export?$($queryParams -join '&')"

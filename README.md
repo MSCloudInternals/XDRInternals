@@ -166,10 +166,12 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrTenantWorkloadStatus                                     | Retrieves and evaluates the workload status from Microsoft Defender XDR tenant context. |
 | Get-XdrThreatAnalyticsOutbreaks                                 | Retrieves threat analytics outbreaks from Microsoft Defender XDR. |
 | Get-XdrVulnerabilityManagementAdvisories                        | Retrieves security advisories from Vulnerability Management. |
+| Get-XdrVulnerabilityManagementAffectedDevice                    | Retrieves assets affected by a vulnerability from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementBaseline                          | Retrieves security baseline assessment data from Microsoft Defender XDR. |
 | Get-XdrVulnerabilityManagementCertificates                      | Retrieves certificates from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementChangeEvents                      | Retrieves change events from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementDashboard                         | Retrieves Microsoft Defender Vulnerability Management dashboard analytics data. |
+| Get-XdrVulnerabilityManagementDeviceExposure                    | Retrieves vulnerabilities affecting a specific device from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementExtensions                        | Retrieves browser extensions from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementProducts                          | Retrieves products from Vulnerability Management. |
 | Get-XdrVulnerabilityManagementRemediationTasks                  | Retrieves remediation tasks from Vulnerability Management. |

@@ -15,6 +15,25 @@ export function stageFixture(root) {
 }
 
 const deviceId = "a".repeat(40);
+export const inventoryCases = [
+    ["xdr_list_incident_evidence", "list_incident_evidence", { incidentId: 42, page: 1, pageSize: 1 }],
+    ["xdr_count_incident_evidence", "count_incident_evidence", { incidentId: 42, pageSize: 1 }],
+    ["xdr_list_incident_audit_history", "list_incident_audit_history", { incidentId: 42, page: 1, pageSize: 1 }],
+    ["xdr_list_unified_rbac_role_definitions", "list_unified_rbac_role_definitions", { pageSize: 1 }],
+    ["xdr_list_unified_rbac_role_assignments", "list_unified_rbac_role_assignments", { roleDefinitionId: "12345678-1234-1234-1234-123456789abc", pageSize: 1 }],
+    ["xdr_list_unified_rbac_permissions", "list_unified_rbac_permissions", { pageSize: 1 }],
+    ["xdr_list_endpoint_indicators", "list_endpoint_indicators", { pageSize: 1 }],
+    ["xdr_count_endpoint_indicators", "count_endpoint_indicators", {}],
+    ["xdr_list_incident_notifications", "list_incident_notifications", { pageSize: 1 }],
+    ["xdr_list_identity_sensors", "list_identity_sensors", { pageSize: 1 }],
+    ["xdr_list_identity_workspace_health_alerts", "list_identity_workspace_health_alerts", { pageSize: 1 }],
+    ["xdr_list_endpoint_security_policies", "list_endpoint_security_policies", { platform: "Windows", pageSize: 1 }],
+    ["xdr_list_endpoint_device_security_policies", "list_endpoint_device_security_policies", { deviceId, page: 1, pageSize: 1 }],
+    ["xdr_list_exposure_management_initiatives", "list_exposure_management_initiatives", { pageSize: 1 }],
+    ["xdr_list_exposure_management_metrics", "list_exposure_management_metrics", { pageSize: 1 }],
+    ["xdr_list_xspm_connectors", "list_xspm_connectors", { pageSize: 1 }],
+];
+
 export const cases = [
     ["xdr_list_incidents", "list_incidents", { days: 7, page: 1, pageSize: 1 }],
     ["xdr_get_incident", "get_incident", { incidentId: 42 }],
@@ -37,4 +56,5 @@ export const cases = [
     ["xdr_list_pending_actions", "list_pending_actions", { page: 1, pageSize: 1 }],
     ["xdr_list_action_history", "list_action_history", { page: 1, pageSize: 1 }],
     ["xdr_list_cloud_policies", "list_cloud_policies", { page: 2, pageSize: 1 }],
+    ...inventoryCases,
 ];

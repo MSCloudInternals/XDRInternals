@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/index.js";
 import { BridgeError, ReadOnlyBridge } from "../dist/bridge.js";
 
-import { operator, stageFixture, cases } from "./fixture.mjs";
+import { operator, stageFixture, cases, inventoryCases } from "./fixture.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "xdr-fixture-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -562,7 +562,7 @@ test("MCP registers only bounded read tools and rejects invalid inputs", async (
         await server.connect(serverTransport);
         await client.connect(clientTransport);
         const tools = await client.listTools();
-        assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), ["xdr_get_alert", "xdr_get_device", "xdr_get_hunting_table_schema", "xdr_get_identity", "xdr_get_incident", "xdr_hunt_recent", "xdr_list_action_history", "xdr_list_alerts", "xdr_list_cloud_policies", "xdr_list_device_alert_evidence", "xdr_list_device_timeline", "xdr_list_devices", "xdr_list_file_events", "xdr_list_identities", "xdr_list_incident_alerts", "xdr_list_incidents", "xdr_list_network_observations", "xdr_list_pending_actions", "xdr_list_user_alert_evidence", "xdr_list_user_device_logons", "xdr_list_user_timeline"]);
+        assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), cases.map(([name]) => name).sort());
         assert.ok(tools.tools.every((tool) => tool.annotations.readOnlyHint === true));
         await client.callTool({ name: "xdr_list_incidents", arguments: { days: 7, page: 2, pageSize: 3 } });
         assert.deepEqual(calls, [{ operation: "list_incidents", args: { days: 7, page: 2, pageSize: 3 } }]);
@@ -620,7 +620,7 @@ test("new MCP reads reject extra arguments and malformed projected results", asy
     }
 });
 
-test("all twenty-one tool calls return bounded projected results in two fresh offline sessions", async () => {
+test("all registered tool calls return bounded projected results in two fresh offline sessions", async () => {
     for (let pass = 1; pass <= 2; pass++) {
         const upstream = runHost(cases.map(([, operation, args], index) => ({ id: String(index + 1), operation, args })));
         assert.equal(upstream.length, cases.length);
@@ -921,4 +921,62 @@ test("network selectors require scalar kind and canonical IPv4", () => {
         { id: "2", operation: "list_network_observations", args: { kind: "ip", value: "127.1", pageSize: 1 } },
     ]);
     assert.deepEqual(result.map(r => r.error), ["invalid_arguments", "invalid_arguments"]);
+});
+
+test("inventory rejects invalid selectors, page limits and file arguments at both boundaries", async () => {
+    const invalid = inventoryCases.flatMap(([, operation, args]) => {
+        const inputs = [{ ...args, OutputPath: "forbidden" }, { ...args, pageSize: 51 }];
+        for (const key of Object.keys(args)) inputs.push({ ...args, [key]: "invalid/path" });
+        return inputs.map(args => ({ operation, args }));
+    });
+    const responses = runHost(invalid.map((r, i) => ({ ...r, id: String(i + 1) })), false);
+    assert.equal(responses.length, invalid.length);
+    for (const r of responses) assert.equal(r.error, "invalid_arguments");
+    const calls = [];
+    const server = createServer({ invoke: async op => calls.push(op) });
+    const client = new Client({ name: "inventory", version: "1" });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    try {
+        await server.connect(right);
+        await client.connect(left);
+        const { tools } = await client.listTools();
+        const catalog = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+        const documented = [...catalog.matchAll(/^\| `(xdr_\w+)` \|/gm)].map(m => m[1]);
+        assert.deepEqual(documented.sort(), tools.map(t => t.name).sort());
+        assert.ok(tools.every(t => t.annotations.readOnlyHint && t.annotations.destructiveHint === false));
+        for (const { operation, args } of invalid) {
+            assert.equal((await client.callTool({ name: "xdr_" + operation, arguments: args })).isError, true);
+        }
+        assert.deepEqual(calls, []);
+    } finally {
+        await client.close();
+        await server.close();
+    }
+});
+
+test("inventory samples cap catalog rows, reject oversized upstream pages and block exports", () => {
+    const results = runHost([
+        { id: "1", operation: "list_identity_sensors", args: { pageSize: 1 } },
+        { id: "2", operation: "list_incident_evidence", args: { incidentId: 42, page: 1, pageSize: 1 } },
+        { id: "3", operation: "Export-XdrActionsCenterHistory", args: {} },
+        { id: "4", operation: "count_endpoint_indicators", args: { Count: 0 } },
+    ], true, { XDR_MCP_TEST_EXCESS: "1" });
+    assert.equal(results[0].data.length, 1);
+    assert.deepEqual(results.slice(1).map(r => r.error), ["invalid_response", "operation_not_allowed", "invalid_arguments"]);
+});
+
+test("DeviceInfo uses a fixed bounded cmdlet query and maps malformed hunting responses", () => {
+    const request = { id: "1", operation: "hunt_recent", args: { table: "DeviceInfo", pageSize: 1 } };
+    assert.equal(runHost([request])[0].data[0].summary, "fixture");
+    for (const key of ["XDR_MCP_TEST_HUNT_TOO_MANY", "XDR_MCP_TEST_HUNT_INVALID"]) {
+        assert.equal(runHost([request], true, { [key]: "1" })[0].error, "invalid_response");
+    }
+});
+
+test("device policy context must come from the requested machine", () => {
+    const responses = runHost([
+        { id: "1", operation: "list_endpoint_device_security_policies", args: { deviceId: "b".repeat(40), page: 1, pageSize: 1 } },
+        { id: "2", operation: "list_endpoint_device_security_policies", args: { deviceId: "a".repeat(40), page: 1, pageSize: 1, isManagedByMde: true } },
+    ]);
+    assert.deepEqual(responses.map(r => r.error), ["invalid_response", "invalid_arguments"]);
 });

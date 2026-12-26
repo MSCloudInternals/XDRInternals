@@ -11,8 +11,14 @@
     .PARAMETER Platform
         Platform family to query. Use Mac for macOS.
 
+    .PARAMETER Name
+        Matches name against one or more case-insensitive wildcard patterns after caching.
+
     .PARAMETER Force
         Clears the cached inventory for this platform before reading the portal.
+
+    .EXAMPLE
+        Get-XdrEndpointSecurityPolicy -Platform Windows -Name '*Security*'
 
     .EXAMPLE
         Get-XdrEndpointSecurityPolicy -Platform Windows
@@ -31,7 +37,12 @@
         [string]$Platform,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     $connection = Initialize-XdrCollectionReadConnection
@@ -48,6 +59,7 @@
         $cached = Get-XdrCache @cache -ErrorAction SilentlyContinue
         if ($cached.NotValidAfter -gt (Get-Date)) {
             Assert-XdrPortalConnection -Connection $connection
+            if ($Name) { return Select-XdrByNamePattern -Records $cached.Value.policiesDetails -Name $Name }
             return $cached.Value.policiesDetails
         }
     }
@@ -69,5 +81,6 @@
         Set-XdrCache @cache -Value $response -TTLMinutes 30
     }
     Assert-XdrPortalConnection -Connection $connection
+    if ($Name) { return Select-XdrByNamePattern -Records $response.policiesDetails -Name $Name }
     return $response.policiesDetails
 }

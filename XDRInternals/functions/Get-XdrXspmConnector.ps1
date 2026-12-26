@@ -6,8 +6,14 @@
     .DESCRIPTION
         Returns individual connector definitions from the unified connectors API.
 
+    .PARAMETER Name
+        Matches displayName against one or more case-insensitive wildcard patterns after caching.
+
     .PARAMETER Force
         Bypasses the 30-minute tenant cache and refreshes the result.
+
+    .EXAMPLE
+        Get-XdrXspmConnector -Name '*Cloud*'
 
     .EXAMPLE
         Get-XdrXspmConnector
@@ -18,7 +24,12 @@
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param (
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -37,6 +48,7 @@
             $entry = Get-XdrCache @cache -ErrorAction SilentlyContinue
             if ($entry.NotValidAfter -gt (Get-Date)) {
                 Assert-XdrPortalConnection -Connection $connection
+                if ($Name) { return Select-XdrByNamePattern -Records $entry.Value -Name $Name -Property displayName }
                 return $entry.Value
             }
         }
@@ -51,6 +63,7 @@
         }
         Assert-XdrPortalConnection -Connection $connection
         Set-XdrCache @cache -Value $result -TTLMinutes 30
+        if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property displayName }
         return $result
     }
 }

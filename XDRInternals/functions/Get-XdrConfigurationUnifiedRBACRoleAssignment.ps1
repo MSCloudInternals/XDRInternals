@@ -35,18 +35,17 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
-        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
+        $connection = Initialize-XdrCollectionReadConnection
     }
 
     process {
         $cacheKey = "XdrUnifiedRBACRoleAssignment-$RoleDefinitionId"
-        $tenantId = $connection.CacheTenantId
+        $tenantId = $connection.TenantId
         $cached = $null
         if ($Force) {
-            Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ExactTenant
+            Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
         } else {
-            $cached = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ExactTenant -ErrorAction SilentlyContinue
+            $cached = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
         }
 
         if ($cached.NotValidAfter -gt (Get-Date)) {
@@ -57,11 +56,11 @@
             $response = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -WebSession $connection.Session -Headers $connection.Headers.Clone() -ErrorAction Stop
             Assert-XdrPortalConnection -Connection $connection
             if ($null -ne $response) {
-                Set-XdrCache -CacheKey $cacheKey -Value $response -TTLMinutes 30 -TenantId $tenantId -ExactTenant
+                Set-XdrCache -CacheKey $cacheKey -Value $response -TTLMinutes 30 -TenantId $tenantId
             }
         }
 
-        if ($response -isnot [array] -and $response.value -is [array]) {
+        if ($response -isnot [System.Collections.IList] -and $response.value -is [System.Collections.IList]) {
             return $response.value
         }
         return $response

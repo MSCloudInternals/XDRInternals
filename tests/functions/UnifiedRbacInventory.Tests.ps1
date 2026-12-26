@@ -12,7 +12,8 @@
             $saved
         }
         $connection = [pscustomobject]@{
-            CacheTenantId = 'tenant-a'
+            TenantId = 'tenant-a'
+            TenantHeader = 'tenant-a'
             Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             Headers = @{ 'x-tid' = 'tenant-a' }
         }
@@ -45,15 +46,24 @@
             (& $command @parameters).Id | Should -Be $firstId
             (& $command @parameters -Force).Id | Should -Be $secondId
             (& $command @parameters).Id | Should -Be $secondId
-            $connection.CacheTenantId = 'tenant-b'
+            $connection.TenantId = 'tenant-b'
+            $connection.TenantHeader = 'tenant-b'
+            $connection.Headers['x-tid'] = 'tenant-b'
             (& $command @parameters).Id | Should -Be $secondId
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3 -ParameterFilter {
                 $Uri.AbsoluteUri -ceq "$base/$Path" -and $Method -eq 'Get' -and -not $Body -and
-                $ContentType -eq 'application/json' -and $Headers['x-tid'] -eq 'tenant-a' -and
+                $ContentType -eq 'application/json' -and $Headers['x-tid'] -in 'tenant-a', 'tenant-b' -and
                 -not [object]::ReferenceEquals($Headers, $connection.Headers) -and
                 [object]::ReferenceEquals($WebSession, $connection.Session)
             }
+        }
+
+        It 'rejects conflicting tenant headers even with a warm cache' {
+            $null = & $command @parameters
+            $connection.TenantHeader = 'tenant-b'
+            { & $command @parameters } | Should -Throw '*matching tenant headers*'
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         }
 
         It 'streams zero, one and multiple entries on cold and cached reads' {
@@ -63,6 +73,19 @@
                 @(& $command @parameters).Count | Should -Be $count
             }
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+        }
+
+        It 'unwraps ArrayList entries on fresh and cached reads' {
+            $fixture.Response = [pscustomobject]@{ value = [System.Collections.ArrayList]@(
+                [pscustomobject]@{ Id = $firstId }
+                [pscustomobject]@{ Id = $secondId }
+            ) }
+            foreach ($read in 1..2) {
+                $rows = @(& $command @parameters)
+                $rows.Count | Should -Be 2
+                $rows.Id -join ',' | Should -Be "$firstId,$secondId"
+            }
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         }
 
         It 'propagates request failures without caching them' {
@@ -89,7 +112,7 @@
     }
 
     It 'pipes definitions and string IDs through distinct assignment caches' {
-        $fixture.Response = [pscustomobject]@{ value = @([pscustomobject]@{ Id = $firstId }, [pscustomobject]@{ Id = $secondId }) }
+        $fixture.Response = [pscustomobject]@{ value = [System.Collections.ArrayList]@([pscustomobject]@{ Id = $firstId }, [pscustomobject]@{ Id = $secondId }) }
         Mock Invoke-XdrPortalRequest { [pscustomobject]@{ Role = $Uri.Segments[-2].TrimEnd('/') } } -ModuleName XDRInternals -ParameterFilter { $Uri.AbsolutePath -like '*/roleAssignments' }
         $rows = @(Get-XdrConfigurationUnifiedRBACRoleDefinition | Get-XdrConfigurationUnifiedRBACRoleAssignment)
         $rows.Role -join ',' | Should -Be "$firstId,$secondId"

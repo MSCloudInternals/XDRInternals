@@ -456,6 +456,16 @@ function generatePowerShellCode(data) {
         return code;
     }
 
+    if (data.cmdlet === 'Get-XdrEndpointIndicator') {
+        if (data.parameters?.CountOnly === 'fixed:true') return 'Get-XdrEndpointIndicator -CountOnly';
+        const types = urlObj.searchParams.getAll('type');
+        if (!types.length) return data.cmdlet;
+        if (types.length !== 1 || !/^(files|ip|url|certificate)$/i.test(types[0])) {
+            return '# Replay unavailable for this indicator type.';
+        }
+        return data.cmdlet + ' -Type ' + types[0];
+    }
+
     // Helper function to escape values for PowerShell
     function escapeForPowerShell(value) {
         if (typeof value === 'string') {

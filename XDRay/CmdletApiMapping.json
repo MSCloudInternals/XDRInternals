@@ -456,6 +456,22 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/ndr/machines/allWindowsReleaseVersions"
   },
   {
+    "Cmdlet": "Get-XdrEndpointIndicator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/papin/api/cloud/public/internal/indicators/count",
+    "Method": "GET",
+    "Parameters": {
+      "CountOnly": "fixed:true"
+    }
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointIndicator",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/responseApiPortal/ti/indicators",
+    "Method": "GET",
+    "Parameters": {
+      "Type": "query.type"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrEndpointLicenseReport",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/k8sMachineApi/ine/machineapiservice/machines/skuReport"
   },

@@ -128,6 +128,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointDeviceTotals                                     | Retrieves the device totals from Microsoft Defender XDR. |
 | Get-XdrEndpointDeviceVendor                                     | Retrieves all device vendors from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceWindowsReleaseVersion                      | Retrieves all Windows release versions from Microsoft Defender for Endpoint. |
+| Get-XdrEndpointIndicator                                        | Retrieves custom threat indicators or the internal indicator count and limit. |
 | Get-XdrEndpointLicenseReport                                    | Retrieves license usage report for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointOnboardingActivator                              | Lists Defender for Endpoint Windows onboarding activator metadata. |
 | Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |

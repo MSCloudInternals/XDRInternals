@@ -26,6 +26,45 @@
             $script:headers = $script:previousHeaders
         }
 
+        It 'rejects silent truncation on default query and attack path reads' {
+            foreach ($cursor in $null, '', ' ') {
+                $page = [pscustomobject]@{ data = @(1); count = 1; totalRecords = 2; skipToken = $cursor }
+                $script:pages.Enqueue($page)
+                $script:pages.Enqueue($page)
+                { Invoke-XdrXspmHuntingQuery @arguments } | Should -Throw '*no continuation token*'
+                { Get-XdrXspmAttackPath } | Should -Throw '*no continuation token*'
+            }
+            Should -Invoke Set-XdrCache -Times 0 -Exactly
+        }
+
+        It 'requires a non-negative integer total on every page' {
+            $script:pages.Enqueue([pscustomobject]@{ data = @() })
+            { Invoke-XdrXspmHuntingQuery @arguments } | Should -Throw '*totalRecords*'
+            foreach ($invalid in $null, '1', $true, -1, 1.5) {
+                $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 2L; skipToken = 'next' })
+                $script:pages.Enqueue([pscustomobject]@{ data = @(2); totalRecords = $invalid })
+                { Invoke-XdrXspmHuntingQuery @arguments -All } | Should -Throw '*totalRecords*'
+            }
+            Should -Invoke Set-XdrCache -Times 0 -Exactly
+        }
+
+        It 'accepts a complete empty page with a long total of zero' {
+            $script:pages.Enqueue([pscustomobject]@{ data = @(); totalRecords = 0L })
+            (Invoke-XdrXspmHuntingQuery @arguments).data.Length | Should -Be 0
+        }
+
+        It 'stops after 1000 pages even when every cursor is distinct' {
+            $script:pageNumber = 0
+            Mock Invoke-XdrPortalRequest {
+                $script:pageNumber++
+                if ($script:pageNumber -gt 1000) { throw 'Unexpected extra request' }
+                [pscustomobject]@{ data = @(); totalRecords = 1; skipToken = "page-$script:pageNumber" }
+            }
+            { Invoke-XdrXspmHuntingQuery @arguments -All } | Should -Throw '*limit of 1000 pages*'
+            $script:pageNumber | Should -Be 1000
+            Should -Invoke Set-XdrCache -Times 0 -Exactly
+        }
+
         It 'fails closed when a truncated response has no cursor' {
             $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 2; skipToken = $null })
             { Invoke-XdrXspmHuntingQuery @arguments -All } | Should -Throw '*no continuation token*'
@@ -34,7 +73,7 @@
 
         It 'rejects a repeated cursor even when the duplicate page satisfies Top' {
             1..2 | ForEach-Object {
-                $script:pages.Enqueue([pscustomobject]@{ data = @(1); skipToken = 'a' })
+                $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 2; skipToken = 'a' })
             }
             { Invoke-XdrXspmHuntingQuery @arguments -Top 2 } | Should -Throw '*repeated*'
         }
@@ -52,9 +91,9 @@
         }
 
         It 'follows opaque case-sensitive cursors through empty pages' {
-            $script:pages.Enqueue([pscustomobject]@{ data = @(); skipToken = 'A+=' })
-            $script:pages.Enqueue([pscustomobject]@{ data = @(1); skipToken = 'a+=' })
-            $script:pages.Enqueue([pscustomobject]@{ data = @(2); skipToken = $null })
+            $script:pages.Enqueue([pscustomobject]@{ data = @(); totalRecords = 2; skipToken = 'A+=' })
+            $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 2; skipToken = 'a+=' })
+            $script:pages.Enqueue([pscustomobject]@{ data = @(2); totalRecords = 2; skipToken = $null })
             $result = Invoke-XdrXspmHuntingQuery @arguments -All
             $result.data -join ',' | Should -Be '1,2'
             $result.count | Should -Be 2
@@ -65,14 +104,14 @@
 
         It 'rejects a cursor cycle without caching partial results' {
             foreach ($cursor in 'a','b','a') {
-                $script:pages.Enqueue([pscustomobject]@{ data = @(1); skipToken = $cursor })
+                $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 2; skipToken = $cursor })
             }
             { Invoke-XdrXspmHuntingQuery @arguments -All } | Should -Throw '*repeated*'
             Should -Invoke Set-XdrCache -Times 0 -Exactly
         }
 
         It 'rejects malformed pages' {
-            foreach ($page in @($null, @{}, @{ data = 'bad' }, @{ data = @(); skipToken = 123 })) {
+            foreach ($page in @($null, @{}, @{ data = 'bad' }, @{ data = @(); totalRecords = 2; skipToken = 123 })) {
                 $script:pages.Enqueue($page)
                 { Invoke-XdrXspmHuntingQuery @arguments -All } | Should -Throw '*Invalid XSPM*'
             }
@@ -80,8 +119,8 @@
         }
 
         It 'returns empty data when skipping beyond the last page' {
-            $script:pages.Enqueue([pscustomobject]@{ data = @(1); skipToken = 'b' })
-            $script:pages.Enqueue([pscustomobject]@{ data = @() })
+            $script:pages.Enqueue([pscustomobject]@{ data = @(1); totalRecords = 1; skipToken = 'b' })
+            $script:pages.Enqueue([pscustomobject]@{ data = @(); totalRecords = 1 })
             $result = Invoke-XdrXspmHuntingQuery @arguments -Skip 2
             $result.data.Length | Should -Be 0
             $result.count | Should -Be 0
@@ -90,8 +129,8 @@
         Context '<_>' -ForEach 'Get-XdrXspmAttackPath','Get-XdrXspmChokePoint','Get-XdrXspmTopEntryPoint','Get-XdrXspmTopTarget' {
             BeforeEach {
                 $script:pages.Enqueue([pscustomobject]@{ data = @(1,2); totalRecords = 6; count = 2; skipToken = 'b' })
-                $script:pages.Enqueue([pscustomobject]@{ data = @(3,4); skipToken = 'c' })
-                $script:pages.Enqueue([pscustomobject]@{ data = @(5,6); skipToken = $null })
+                $script:pages.Enqueue([pscustomobject]@{ data = @(3,4); totalRecords = 6; skipToken = 'c' })
+                $script:pages.Enqueue([pscustomobject]@{ data = @(5,6); totalRecords = 6; skipToken = $null })
             }
             It 'returns rows across all pages and ignores limits with All' {
                 (& $_ -All -Skip 2 -Top 1 -Force) -join ',' | Should -Be '1,2,3,4,5,6'

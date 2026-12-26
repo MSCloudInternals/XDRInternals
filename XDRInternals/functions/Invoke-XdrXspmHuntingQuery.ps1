@@ -12,6 +12,7 @@
         of the first page containing an unskipped row. A local slice ending mid-page
         clears skipToken. If more rows are needed and the service reports a larger
         total without a cursor, the query fails instead of caching partial results.
+        Queries requiring more than 1,000 pages fail without caching partial results.
         This function is designed to be used as a base for more specific attack surface queries.
 
     .PARAMETER Query
@@ -126,12 +127,17 @@
 
         $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $rows = [System.Collections.Generic.List[object]]::new()
+        $maxPages = 1000
+        $received = 0L
         $remainingSkip = $Skip
         $result = $null
         do {
             $page = Invoke-XdrPortalRequest -Uri $Uri -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 10) -WebSession $script:session -Headers ($customHeaders.Clone()) -ErrorAction Stop
             if ($null -eq $page -or $page -is [array] -or $page.data -isnot [array]) {
                 throw 'Invalid XSPM response. Expected a data array.'
+            }
+            if (($page.totalRecords -isnot [int] -and $page.totalRecords -isnot [long]) -or $page.totalRecords -lt 0) {
+                throw 'Invalid XSPM response. Expected a non-negative integer totalRecords.'
             }
             $token = $page.skipToken
             if ($null -ne $token -and $token -isnot [string]) {
@@ -142,10 +148,16 @@
             }
             if ($null -eq $result) {
                 $result = $page
-                if (-not $All -and $Top -eq 0 -and $Skip -eq 0) {
-                    break
-                }
             }
+
+            # Account for the entire native page before returning it or slicing locally.
+            $received += $page.data.Length
+            $hasCursor = -not [string]::IsNullOrWhiteSpace($token)
+            $needsMore = $Top -eq 0 -or $received -lt ([long]$Skip + $Top)
+            if (-not $hasCursor -and $needsMore -and $received -lt $result.totalRecords) {
+                throw 'XSPM reported more rows but returned no continuation token. Narrow the query.'
+            }
+            if (-not $All -and $Top -eq 0 -and $Skip -eq 0) { break }
 
             $start = [Math]::Min($remainingSkip, $page.data.Length)
             $remainingSkip -= $start
@@ -160,12 +172,9 @@
                 break
             }
             if (-not $All -and $Top -eq 0 -and $rows.Count -gt 0) { break }
-            if ([string]::IsNullOrWhiteSpace($token)) {
-                $received = [long]$Skip - $remainingSkip + $rows.Count
-                if ($received -lt $result.totalRecords) {
-                    throw 'XSPM reported more rows but returned no continuation token. Narrow the query.'
-                }
-                break
+            if (-not $hasCursor) { break }
+            if ($seen.Count -ge $maxPages) {
+                throw "XSPM exceeded the limit of $maxPages pages. Narrow the query."
             }
             $body.options = @{ skipToken = $token }
         } while ($true)

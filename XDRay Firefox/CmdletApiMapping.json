@@ -3145,9 +3145,7 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/xspmatlas/attacksurface/query",
     "Parameters": {
       "Query": "body.query",
-      "ScenarioName": "header:x-ms-scenario-name",
-      "Skip": "body.options.skip",
-      "Top": "body.options.top"
+      "ScenarioName": "header:x-ms-scenario-name"
     }
   },
   {

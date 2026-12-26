@@ -140,6 +140,7 @@
         "Get-XdrEndpointDeviceTotals",
         "Get-XdrEndpointDeviceVendor",
         "Get-XdrEndpointDeviceWindowsReleaseVersion",
+        "Get-XdrEndpointIndicator",
         "Get-XdrEndpointLicenseReport",
         "Get-XdrEndpointOnboardingActivator",
         "Get-XdrEndpointOnboardingStatus",

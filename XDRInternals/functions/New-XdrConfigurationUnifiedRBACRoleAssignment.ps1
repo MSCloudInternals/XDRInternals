@@ -1,0 +1,104 @@
+﻿function New-XdrConfigurationUnifiedRBACRoleAssignment {
+    <#
+    .SYNOPSIS
+        Creates a Unified RBAC role assignment in Microsoft Defender XDR.
+
+    .DESCRIPTION
+        Grants the role to principals using the supplied scopes.
+
+    .PARAMETER RoleDefinitionId
+        UUID of the role definition.
+
+    .PARAMETER DisplayName
+        Name shown in Defender.
+
+    .PARAMETER PrincipalIds
+        Directory IDs of the assigned principals.
+
+    .PARAMETER AppScopeIds
+        Application scope IDs. Creation defaults to All.
+
+    .PARAMETER Scopes
+        Scope entries for this assignment.
+
+    .PARAMETER Assignees
+        Portal assignee records.
+
+    .PARAMETER DataCollections
+        Data collection entries.
+
+    .PARAMETER AllowedLabelIds
+        Label IDs to allow.
+
+    .PARAMETER RestrictedLabelIds
+        Label IDs to restrict.
+
+    .PARAMETER WhatIf
+        Shows the proposed change without sending it to Defender.
+
+    .PARAMETER Confirm
+        Prompts for confirmation before sending the change.
+
+    .EXAMPLE
+        New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalIds $group.Id
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Alias('Id')]
+        [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
+        [string]$RoleDefinitionId,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DisplayName,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$PrincipalIds,
+
+        [string[]]$AppScopeIds = @('All'),
+
+        [object[]]$Scopes = @(),
+
+        [object[]]$Assignees = @(),
+
+        [object[]]$DataCollections = @(),
+
+        [string[]]$AllowedLabelIds = @(),
+
+        [string[]]$RestrictedLabelIds = @()
+    )
+
+    begin {
+        $connection = Initialize-XdrCollectionReadConnection
+        $baseUri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/roleDefinitions"
+    }
+
+    process {
+        if ($PSCmdlet.ShouldProcess($DisplayName, 'Create Unified RBAC role assignment')) {
+            $payload = @{
+                displayName = $DisplayName
+                id = ''
+                roleDefinitionId = $RoleDefinitionId
+                principalIds = @($PrincipalIds)
+                appScopeIds = @($AppScopeIds)
+                scopes = @($Scopes)
+                assignees = @($Assignees)
+                dataCollections = @($DataCollections)
+                allowedLabelIds = @($AllowedLabelIds)
+                restrictedLabelIds = @($RestrictedLabelIds)
+            }
+            $uri = "$baseUri/$RoleDefinitionId/roleAssignments"
+            $body = ConvertTo-Json -InputObject $payload -Depth 30 -Compress -ErrorAction Stop -WarningAction Stop
+            Assert-XdrPortalConnection -Connection $connection
+            try {
+                Invoke-XdrPortalWriteRequest -Uri $uri -Method Post -Body $body -WebSession $connection.Session -Headers $connection.Headers.Clone() -ErrorAction Stop
+            } finally {
+                Clear-XdrCache -CacheKey 'XdrUnifiedRBACRoleDefinition' -TenantId $connection.TenantId
+                Clear-XdrCache -CacheKey "XdrUnifiedRBACRoleAssignment-$RoleDefinitionId" -TenantId $connection.TenantId
+            }
+        }
+    }
+}

@@ -201,6 +201,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | New-XdrConfigurationAttackDisruptionUserExclusion               | Adds a specific user exclusion to Microsoft Defender XDR automatic attack disruption. |
 | New-XdrConfigurationCriticalAssetManagementClassification       | Creates a new Critical Asset Management classification rule in Microsoft Defender XDR. |
 | New-XdrConfigurationOAuthAppExclusion                           | Creates an automated response exclusion for a Microsoft OAuth app. |
+| New-XdrConfigurationUnifiedRBACRoleAssignment                   | Creates a Unified RBAC role assignment in Microsoft Defender XDR. |
+| New-XdrConfigurationUnifiedRBACRoleDefinition                   | Creates a Unified RBAC role definition in Microsoft Defender XDR. |
 | New-XdrEndpointConfigurationCustomCollectionRule                | Creates a new custom collection rule for Microsoft Defender for Endpoint from a YAML file. |
 | New-XdrEndpointConfigurationIsolationAllowRule                  | Creates one Defender for Endpoint device isolation allow rule. |
 | New-XdrEndpointDeviceLiveResponseLibraryFile                    | Uploads a script file to the Live Response library. |
@@ -212,6 +214,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Remove-XdrConfigurationAttackDisruptionUserExclusion            | Removes a specific Microsoft Defender XDR automatic attack disruption user exclusion. |
 | Remove-XdrConfigurationCriticalAssetManagementClassification    | Removes a Critical Asset Management classification rule from Microsoft Defender XDR. |
 | Remove-XdrConfigurationOAuthAppExclusion                        | Removes a Microsoft Defender XDR OAuth app exclusion. |
+| Remove-XdrConfigurationUnifiedRBACRoleAssignment                | Removes a Unified RBAC role assignment in Microsoft Defender XDR. |
+| Remove-XdrConfigurationUnifiedRBACRoleDefinition                | Removes a Unified RBAC role definition in Microsoft Defender XDR. |
 | Remove-XdrEndpointConfigurationIsolationAllowRule               | Removes one Defender for Endpoint device isolation allow rule. |
 | Remove-XdrEndpointDeviceLiveResponseLibraryFile                 | Deletes a file from the Live Response library. |
 | Remove-XdrEndpointDeviceRbacGroup                               | Removes a Defender for Endpoint device group. |
@@ -224,6 +228,8 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Set-XdrConfigurationAttackDisruptionDeviceTagExclusion          | Updates a Microsoft Defender XDR automatic attack disruption device-tag exclusion. |
 | Set-XdrConfigurationCriticalAssetManagementClassification       | Updates critical asset management classification rule metadata in Microsoft Defender XDR. |
 | Set-XdrConfigurationPreviewFeatures                             | Sets the configuration for Defender XDR Preview features. |
+| Set-XdrConfigurationUnifiedRBACRoleAssignment                   | Updates a Unified RBAC role assignment in Microsoft Defender XDR. |
+| Set-XdrConfigurationUnifiedRBACRoleDefinition                   | Updates a Unified RBAC role definition in Microsoft Defender XDR. |
 | Set-XdrConnectionSettings                                       | Creates XDR connection settings using authentication cookies. |
 | Set-XdrEndpointAdvancedFeatures                                 | Configures advanced features settings for Microsoft Defender for Endpoint. |
 | Set-XdrEndpointConfigurationCustomCollectionRule                | Updates an existing custom collection rule for Microsoft Defender for Endpoint. |

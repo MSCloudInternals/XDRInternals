@@ -20,7 +20,7 @@
         Rows per page. Defaults to 30.
 
     .PARAMETER Force
-        Refreshes the cached result.
+        Refreshes the cached result. Using PageIndex or PageSize automatically bypasses the cache.
 
     .EXAMPLE
         Get-XdrIncidentEvidence -IncidentId 42
@@ -55,6 +55,7 @@
 
     begin {
         Update-XdrConnectionSettings
+        $maxPages = 1000
         $singlePage = $PSBoundParameters.ContainsKey('PageIndex') -or $PSBoundParameters.ContainsKey('PageSize')
     }
 
@@ -100,6 +101,9 @@
             if ($singlePage -or $CountOnly -or $items.Length -lt $PageSize) { break }
             if ($response.Content -ceq $previousPage) {
                 throw 'The service repeated a full evidence page.'
+            }
+            if ($page -ge $maxPages) {
+                throw "Incident evidence reached the $maxPages-page limit before a short page was returned."
             }
             $previousPage = $response.Content
             $page++

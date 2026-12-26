@@ -70,11 +70,39 @@
         }
 
         It 'rejects malformed JSON, envelopes, invalid rows and oversized pages' {
+            Mock Invoke-XdrPortalRequest -ModuleName XDRInternals { [pscustomobject]@{ Content = $script:payloadText } }
+            # A null mock payload would also throw for every invalid case.
+            $script:payloadText = '[{"n":7}]'
+            (& $Command -IncidentId 42 -PageSize 1).n | Should -Be 7
             foreach ($payload in @('broken', 'null', '{"items":[]}', '[null]', '[1]', '[{}]', '[{"n":1},{"n":2}]')) {
                 $script:payloadText = $payload
-                Mock Invoke-XdrPortalRequest -ModuleName XDRInternals { [pscustomobject]@{ Content = $script:payloadText } }
                 { & $Command -IncidentId 42 -PageSize 1 } | Should -Throw
             }
+        }
+
+        It 'returns and caches a complete one-row first page as an array' {
+            Mock Invoke-XdrPortalRequest -ModuleName XDRInternals { [pscustomobject]@{ Content = '[{"n":7}]' } }
+            $rows = @(& $Command -IncidentId 42)
+            $rows | Should -HaveCount 1
+            $rows[0].n | Should -Be 7
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Value -is [array] -and $Value.Length -eq 1 -and $Value[0].n -eq 7
+            }
+        }
+
+        It 'stops after 1000 distinct full pages without caching partial results' {
+            Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+                $index = if ($Method -eq 'Post') {
+                    ($Body | ConvertFrom-Json).pageIndex
+                } elseif ($Uri.Query -match 'pageIndex=(\d+)') { [int]$Matches[1] }
+                if ($index -gt 1000) { throw 'Unexpected request beyond page 1000' }
+                $row = '{"n":' + $index + '}'
+                [pscustomobject]@{ Content = '[' + ((@($row) * 30) -join ',') + ']' }
+            }
+            { & $Command -IncidentId 42 } | Should -Throw '*1000-page limit*'
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1000
+            Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0
         }
 
         It 'stops on a repeated full page without caching it' {
@@ -119,6 +147,16 @@
         { Get-XdrIncidentEvidence -IncidentId 42 -CountOnly -PageSize 1 } | Should -Throw
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
             $Method -eq 'Post' -and $Uri.AbsolutePath.EndsWith('/incident/42/count') -and $Body -eq '{}'
+        }
+    }
+
+    It 'returns no rows and caches an empty CountOnly array' {
+        @(Get-XdrIncidentEvidence -IncidentId 42 -CountOnly) | Should -HaveCount 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri.AbsolutePath.EndsWith('/incident/42/count') -and $Body -eq '{}'
+        }
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Value -is [array] -and $Value.Length -eq 0
         }
     }
 

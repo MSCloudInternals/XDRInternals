@@ -145,10 +145,12 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrIdentityGlobalExclusion                                  | Retrieves Defender for Identity global excluded entities. |
 | Get-XdrIdentityIdentity                                         | Retrieves identities from Microsoft Defender for Identity. |
 | Get-XdrIdentityOnboardingStatus                                 | Retrieves the onboarding status of Microsoft Defender for Identity. |
+| Get-XdrIdentitySensor                                           | Retrieves Microsoft Defender for Identity sensors. |
 | Get-XdrIdentityServiceAccount                                   | Retrieves service accounts from Microsoft Defender for Identity. |
 | Get-XdrIdentityStatistic                                        | Retrieves aggregated identity statistics from Microsoft Defender for Identity. |
 | Get-XdrIdentityUser                                             | Retrieves detailed user identity information from Microsoft Defender for Identity. |
 | Get-XdrIdentityUserTimeline                                     | Retrieves the timeline of events for a specific user from Microsoft Defender for Identity. |
+| Get-XdrIdentityWorkspaceHealthAlert                             | Retrieves Microsoft Defender for Identity workspace health alerts. |
 | Get-XdrIncident                                                 | Retrieves incidents from Microsoft Defender XDR. |
 | Get-XdrIncidentAssociatedAlert                                  | Retrieves alerts associated with a specific incident from Microsoft Defender XDR. |
 | Get-XdrIncidentAuditHistory                                     | Retrieves audit history for a Microsoft Defender XDR incident. |

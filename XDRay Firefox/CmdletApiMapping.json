@@ -553,6 +553,10 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/aatp/api/workspaces/isWorkspaceExists/"
   },
   {
+    "Cmdlet": "Get-XdrIdentitySensor",
+    "ApiUri": "https://security.microsoft.com/apiproxy/aatp/odata/sensors"
+  },
+  {
     "Cmdlet": "Get-XdrIdentityServiceAccount",
     "ApiUri": "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/serviceAccounts",
     "Parameters": {
@@ -564,6 +568,10 @@
   {
     "Cmdlet": "Get-XdrIdentityStatistic",
     "ApiUri": "https://security.microsoft.com/apiproxy/mdi/identity/userapiservice/identities/aggregatedData"
+  },
+  {
+    "Cmdlet": "Get-XdrIdentityWorkspaceHealthAlert",
+    "ApiUri": "https://security.microsoft.com/apiproxy/aatp/odata/workspaceMonitoringAlerts"
   },
   {
     "Cmdlet": "Get-XdrIncident",

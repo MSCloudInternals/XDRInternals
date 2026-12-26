@@ -9,7 +9,8 @@
         separate internal count endpoint and does not enumerate indicators.
 
     .PARAMETER Type
-        Filters indicators by portal type. Omit to retrieve all types.
+        Filters indicators by portal type (files, ip, url or certificate).
+        Omit Type to include indicators such as domains that have no dedicated filter.
 
     .PARAMETER CountOnly
         Returns the internal count object with total and limit.
@@ -95,14 +96,18 @@
                 throw "Invalid indicator page $page. Expected an array."
             }
             if ($items.Count -eq 0) { break }
+            # Concurrent inserts can shift rows across page boundaries.
+            $previousCount = $seen.Count
             foreach ($item in $items) {
                 if ($item.IndicatorId -isnot [int] -and $item.IndicatorId -isnot [long]) {
                     throw "Invalid IndicatorId on page $page."
                 }
-                if (-not $seen.Add($item.IndicatorId)) {
-                    throw "Duplicate indicator on page $page. Pagination stopped."
+                if ($seen.Add($item.IndicatorId)) {
+                    $rows.Add($item)
                 }
-                $rows.Add($item)
+            }
+            if ($seen.Count -eq $previousCount) {
+                throw "Indicator page $page contained no new IndicatorIds. Pagination stopped."
             }
         }
         if ($page -ge $MaxPages) {

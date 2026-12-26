@@ -72,11 +72,33 @@ Describe 'Get-XdrEndpointIndicator' -Tag 'Functions', 'Endpoint' {
         { Get-XdrEndpointIndicator } | Should -Throw
     }
 
-    It 'fails closed on repeated pages and enforces the request bound without caching partial results' {
+    It 'keeps the first copy of a shifted row and preserves the URL filter through the empty page' {
+        Mock Invoke-XdrPortalRequest {
+            switch ($Uri.Query) {
+                '?type=url&PageIndex=0' { @{ Content = '[{"IndicatorId":1},{"IndicatorId":2,"Title":"first"}]' } }
+                '?type=url&PageIndex=1' { @{ Content = '[{"IndicatorId":2,"Title":"later"},{"IndicatorId":3}]' } }
+                '?type=url&PageIndex=2' { @{ Content = '[]' } }
+                default { throw 'Unexpected typed page query' }
+            }
+        } -ModuleName XDRInternals
+
+        $rows = @(Get-XdrEndpointIndicator -Type url)
+        $rows.IndicatorId -join ',' | Should -Be '1,2,3'
+        $rows[1].Title | Should -Be 'first'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+    }
+
+    It 'stops immediately when a non-empty page adds no new IDs' {
+        Mock Invoke-XdrPortalRequest { @{ Content = '[{"IndicatorId":1},{"IndicatorId":2}]' } } -ModuleName XDRInternals
+        { Get-XdrEndpointIndicator } | Should -Throw '*page 1 contained no new IndicatorIds*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'enforces the request bound without caching partial results' {
         Mock Invoke-XdrPortalRequest { @{ Content = '[{"IndicatorId":1}]' } } -ModuleName XDRInternals
         { Get-XdrEndpointIndicator -MaxPages 1 } | Should -Throw '*MaxPages*'
-        { Get-XdrEndpointIndicator } | Should -Throw '*Duplicate*'
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+        { Get-XdrEndpointIndicator -MaxPages 1 } | Should -Throw '*MaxPages*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'stops on a tenant change' {

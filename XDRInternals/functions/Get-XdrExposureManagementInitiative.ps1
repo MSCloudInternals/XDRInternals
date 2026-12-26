@@ -19,7 +19,7 @@
         Requests a particular calculation snapshot.
 
     .PARAMETER Highlights
-        Returns only the portal highlights selection.
+        Defaults to $false for the full catalog. Specify -Highlights for the portal highlights selection.
 
     .PARAMETER Force
         Bypasses the 30-minute tenant cache and refreshes the result.

@@ -7,10 +7,11 @@
         Returns metrics across pages, optionally filtered by initiative ID.
 
     .PARAMETER InitiativeId
-        Filters by initiative. Accepts InitiativeId or Id from pipeline objects.
+        Matches catalog records against the initiative's metricIds. Accepts InitiativeId
+        or Id from pipeline objects. Shared metrics are emitted once per initiative.
 
     .PARAMETER Highlights
-        Returns only the portal highlights selection.
+        Defaults to $false for the full catalog. Specify -Highlights for the portal highlights selection.
 
     .PARAMETER FullData
         Requests full metric data by default. Specify -FullData $false for reduced data.
@@ -44,30 +45,47 @@
 
     begin {
         $connection = Initialize-XdrCollectionReadConnection
-    }
 
-    process {
-        Assert-XdrPortalConnection -Connection $connection
+        # The portal can ignore initiativeId. Cache only the shared catalog.
         $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/posture/oversight/metrics"
         $uri += '?highlights=' + $Highlights.IsPresent.ToString().ToLowerInvariant()
         $uri += '&fullData=' + $FullData.ToString().ToLowerInvariant()
-        if ($InitiativeId) { $uri += '&initiativeId=' + [uri]::EscapeDataString($InitiativeId) }
         $cache = @{
             CacheKey = "XdrExposureManagementMetric_$uri"
             TenantId = $connection.TenantId
             ExactTenant = $true
         }
+        $catalog = $null
         if (-not $Force) {
             $entry = Get-XdrCache @cache -ErrorAction SilentlyContinue
-            if ($entry.NotValidAfter -gt (Get-Date)) {
+            if ($entry.NotValidAfter -gt (Get-Date)) { $catalog = $entry.Value }
+        }
+    }
+
+    process {
+        Assert-XdrPortalConnection -Connection $connection
+        if ($InitiativeId) {
+            $metricIds = $null
+            if ($MyInvocation.ExpectingInput) { $metricIds = $_.metricIds }
+            if ($Force -or $null -eq $metricIds) {
+                $initiative = Get-XdrExposureManagementInitiative -InitiativeId $InitiativeId -Force:$Force
                 Assert-XdrPortalConnection -Connection $connection
-                return $entry.Value
+                $metricIds = $initiative.metricIds
             }
+            if ($null -eq $metricIds) { throw 'Initiative response is missing metricIds.' }
+            if ($metricIds.Count -eq 0) { return }
         }
 
-        $result = @(Get-XdrPostureCatalog -Connection $connection -Uri $uri -Highlights:$Highlights)
-        Assert-XdrPortalConnection -Connection $connection
-        Set-XdrCache @cache -Value $result -TTLMinutes 30
-        foreach ($metric in $result) { $metric }
+        if ($null -eq $catalog) {
+            $catalog = @(Get-XdrPostureCatalog -Connection $connection -Uri $uri -Highlights:$Highlights)
+            Assert-XdrPortalConnection -Connection $connection
+            Set-XdrCache @cache -Value $catalog -TTLMinutes 30
+        }
+        foreach ($metric in $catalog) {
+            if (-not $InitiativeId -or ($metric.id -and $metricIds -contains $metric.id) -or
+                ($metric.metricId -and $metricIds -contains $metric.metricId)) {
+                $metric
+            }
+        }
     }
 }

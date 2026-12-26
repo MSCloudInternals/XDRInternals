@@ -8,8 +8,15 @@
                 if ($RawResponse) { return @{ Content = '[{"name":"one"},{"name":"two"}]' } }
                 if ($Uri.AbsoluteUri -match '/initiatives/a%2Fb$') { return [pscustomobject]@{ id = 'a/b' } }
                 $id = if ($Uri.AbsoluteUri -match 'pageNumber=2') { 'b' } else { 'a' }
+                if ($Uri.AbsolutePath -match '/initiatives/([ab])$') {
+                    return [pscustomobject]@{ id = $Matches[1]; metricIds = @("metric-$($Matches[1])") }
+                }
                 $rows = [System.Collections.ArrayList]::new()
-                $null = $rows.Add([pscustomobject]@{ id = $id })
+                if ($Uri.AbsolutePath.EndsWith('/metrics')) {
+                    $null = $rows.Add([pscustomobject]@{ id = "metric-$id" })
+                } else {
+                    $null = $rows.Add([pscustomobject]@{ id = $id; metricIds = @("metric-$id") })
+                }
                 @{ results = $rows; recordsCount = 2; calculationId = 'snap+1' }
             }
         }
@@ -36,23 +43,77 @@
             { Get-XdrExposureManagementInitiative -InitiativeId missing } | Should -Throw '*detail*'
         }
 
-        It 'binds the first initiative id to a paged metrics request' {
+        It 'filters the first piped initiative without a detail request' {
             $items = @(Get-XdrExposureManagementInitiative | Select-Object -First 1 | Get-XdrExposureManagementMetric)
-            $items.Count | Should -Be 2
-            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2 -ParameterFilter {
-                $Uri.AbsoluteUri -match '/metrics\?highlights=false&fullData=true&initiativeId=a&'
+            $items.Count | Should -Be 1
+            $items[0].id | Should -Be 'metric-a'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 0 -ParameterFilter {
+                $Uri.AbsolutePath -match '/initiatives/' -or $Uri.Query -match 'initiativeId='
             }
         }
 
-        It 'binds both property names and continues after a cache hit' {
-            $null = Get-XdrExposureManagementMetric -InitiativeId a -Highlights -FullData $false
-            $items = @([pscustomobject]@{ InitiativeId = 'a' }, [pscustomobject]@{ Id = 'b&c' } |
-                Get-XdrExposureManagementMetric -Highlights -FullData $false)
-            $items.Count | Should -Be 2
-            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2
+        It 'filters each initiative against the same paged catalog' {
+            $items = @(Get-XdrExposureManagementInitiative | Select-Object -First 2 | Get-XdrExposureManagementMetric)
+            ($items.id -join ',') | Should -Be 'metric-a,metric-b'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2 -ParameterFilter { $Uri.AbsolutePath.EndsWith('/metrics') }
+        }
+
+        It 'filters cached and fresh catalogs without polluting the unfiltered cache' {
+            (Get-XdrExposureManagementMetric -InitiativeId b).id | Should -Be 'metric-b'
+            @(Get-XdrExposureManagementMetric).Count | Should -Be 2
+            $items = @([pscustomobject]@{ InitiativeId = 'a' }, [pscustomobject]@{ Id = 'b' } |
+                Get-XdrExposureManagementMetric)
+            ($items.id -join ',') | Should -Be 'metric-a,metric-b'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2 -ParameterFilter { $Uri.AbsolutePath.EndsWith('/metrics') }
+        }
+
+        It 'refreshes both detail and catalog on Force' {
+            $null = Get-XdrExposureManagementMetric -InitiativeId a
+            (Get-XdrExposureManagementMetric -InitiativeId a -Force).id | Should -Be 'metric-a'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2 -ParameterFilter { $Uri.AbsolutePath.EndsWith('/initiatives/a') }
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 4 -ParameterFilter { $Uri.AbsolutePath.EndsWith('/metrics') }
+        }
+
+        It 'intersects highlights with initiative membership' {
+            @(Get-XdrExposureManagementMetric -InitiativeId b -Highlights -FullData $false).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1 -ParameterFilter {
-                $Uri.AbsoluteUri -match 'highlights=true&fullData=false&initiativeId=b%26c$'
+                $Uri.Query -eq '?highlights=true&fullData=false'
             }
+        }
+
+        It 'handles empty membership and continues with a later input' {
+            $items = @([pscustomobject]@{ Id = 'a'; MetricIds = @() }, [pscustomobject]@{ Id = 'b'; MetricIds = 'metric-b' } |
+                Get-XdrExposureManagementMetric)
+            ($items.id -join ',') | Should -Be 'metric-b'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 0 -ParameterFilter { $Uri.AbsolutePath -match '/initiatives/' }
+        }
+
+        It 'fails closed on missing detail membership' {
+            { Get-XdrExposureManagementMetric -InitiativeId 'a/b' } | Should -Throw '*metricIds*'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 0 -ParameterFilter { $Uri.AbsolutePath.EndsWith('/metrics') }
+        }
+
+        It 'accepts singleton <Shape> results' -ForEach @(
+            @{ Shape = 'PSCustomObject'; Row = [pscustomobject]@{ id = 'a' } }
+            @{ Shape = 'IDictionary'; Row = @{ id = 'a'; name = 'example' } }
+        ) {
+            Mock Invoke-XdrPortalRequest { @{ results = $Row; recordsCount = 1 } }
+            $items = @(Get-XdrExposureManagementInitiative)
+            $items.Count | Should -Be 1
+            $items[0].id | Should -Be 'a'
+        }
+
+        It 'matches metricId on a singleton metric record' {
+            Mock Invoke-XdrPortalRequest { @{ results = [pscustomobject]@{ metricId = 'one' }; recordsCount = 1 } }
+            $item = [pscustomobject]@{ Id = 'a'; MetricIds = @('one') } | Get-XdrExposureManagementMetric
+            $item.metricId | Should -Be 'one'
+        }
+
+        It 'caches empty results when recordsCount is zero' {
+            Mock Invoke-XdrPortalRequest { @{ results = @(); recordsCount = 0 } }
+            @(Get-XdrExposureManagementMetric).Count | Should -Be 0
+            @(Get-XdrExposureManagementMetric).Count | Should -Be 0
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
         }
 
         It 'reads a bare connector array with cloned headers' {

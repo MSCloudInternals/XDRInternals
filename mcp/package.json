@@ -1,4 +1,4 @@
-﻿{
+{
     "name": "xdrinternals-readonly-mcp",
     "version": "1.0.0-rc.1",
     "private": true,
@@ -15,7 +15,7 @@
         "start": "node dist/index.js"
     },
     "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.32.2",
+        "@modelcontextprotocol/sdk": "^1.32.3",
         "zod": "^4.6.7"
     },
     "devDependencies": {

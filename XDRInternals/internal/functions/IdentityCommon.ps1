@@ -221,3 +221,96 @@ function Get-XdrIdentityIdentityCount {
         return $count
     }
 }
+
+function Get-XdrIdentityHealthCollection {
+    <#
+    .SYNOPSIS
+        Reads and caches a complete Defender for Identity health collection.
+    .DESCRIPTION
+        Buffers records until all pages have been validated.
+    .PARAMETER Connection
+        Snapshot of the active portal connection.
+    .PARAMETER Uri
+        Initial portal collection URI.
+    .PARAMETER CacheKey
+        Cache key for this collection.
+    .PARAMETER Force
+        Clears the cached collection before reading.
+    .PARAMETER MaxPages
+        Maximum number of pages to request.
+    .EXAMPLE
+        Get-XdrIdentityHealthCollection -Connection $connection -Uri $uri -CacheKey XdrIdentitySensor
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param (
+        [Parameter(Mandatory)]
+        [pscustomobject]$Connection,
+        [Parameter(Mandatory)]
+        [uri]$Uri,
+        [Parameter(Mandatory)]
+        [string]$CacheKey,
+        [switch]$Force,
+        [ValidateRange(1, 1000)]
+        [int]$MaxPages = 1000
+    )
+
+    $cache = @{ CacheKey = $CacheKey; TenantId = $Connection.TenantId; ExactTenant = $true }
+    Assert-XdrPortalConnection -Connection $Connection
+    if ($Force) {
+        Clear-XdrCache @cache
+    } else {
+        $cached = Get-XdrCache @cache -ErrorAction SilentlyContinue
+        if ($cached.NotValidAfter -gt (Get-Date)) {
+            Assert-XdrPortalConnection -Connection $Connection
+            return $cached.Value
+        }
+    }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $pageUri = $Uri
+    $total = $null
+    while ($true) {
+        if ($seen.Count -ge $MaxPages -or -not $seen.Add($pageUri.AbsoluteUri)) {
+            throw 'Identity health pagination repeated a link or exceeded the page limit.'
+        }
+        Assert-XdrPortalConnection -Connection $Connection
+        $page = Invoke-XdrPortalRequest -Uri $pageUri.AbsoluteUri -Method Get -WebSession $Connection.Session -Headers $Connection.Headers.Clone() -TimeoutSeconds 30 -ErrorAction Stop
+        Assert-XdrPortalConnection -Connection $Connection
+        if ($page -is [System.Collections.IList] -or $page.value -isnot [System.Collections.IList] -or $page.error -or $page.isPartial) {
+            throw 'Invalid or partial identity health response.'
+        }
+        if ($null -ne $page.'@odata.count') {
+            $count = Get-XdrPortalPageCount -Response $page -CountProperty '@odata.count' -DisplayName $CacheKey -PageIndex $seen.Count
+            if ($null -ne $total -and $total -ne $count) {
+                throw 'Identity health collection count changed during retrieval.'
+            }
+            $total = $count
+        }
+        foreach ($item in $page.value) {
+            if ($item -isnot [System.Management.Automation.PSCustomObject] -and $item -isnot [System.Collections.IDictionary]) {
+                throw 'Invalid identity health record.'
+            }
+            $items.Add($item)
+        }
+
+        $link = $page.'@odata.nextLink'
+        if ($null -eq $link) { break }
+        $next = $null
+        if ($link -isnot [string] -or [string]::IsNullOrWhiteSpace($link) -or
+            -not [uri]::TryCreate($pageUri, $link, [ref]$next) -or
+            $next.Scheme -ne 'https' -or $next.Authority -ne $Uri.Authority -or
+            $next.UserInfo -or $next.Fragment -or $next.AbsolutePath -cne $Uri.AbsolutePath) {
+            throw 'Invalid identity health continuation link.'
+        }
+        $pageUri = $next
+    }
+
+    if ($null -ne $total -and $items.Count -ne $total) {
+        throw 'Incomplete identity health collection.'
+    }
+    $records = $items.ToArray()
+    Set-XdrCache @cache -Value $records -TTLMinutes 5
+    return $records
+}

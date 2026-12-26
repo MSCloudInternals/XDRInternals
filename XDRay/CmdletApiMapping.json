@@ -436,6 +436,17 @@
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/userExposedRbacGroups/UserExposedRbacGroups"
   },
   {
+    "Cmdlet": "Get-XdrEndpointDeviceSecurityPolicy",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/unifiedExperience/mde/configurationManagement/mem/device/{DeviceId}/policies",
+    "Method": "GET",
+    "Parameters": {
+      "IsManagedByMde": "query.isManagedByMde",
+      "AadDeviceId": "query.aadDeviceId",
+      "Page": "query.page",
+      "PageSize": "query.pageSize"
+    }
+  },
+  {
     "Cmdlet": "Get-XdrEndpointDeviceTag",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/ndr/machines/allMachinesTags"
   },
@@ -489,6 +500,14 @@
   {
     "Cmdlet": "Get-XdrEndpointOnboardingStatus",
     "ApiUri": "https://security.microsoft.com/apiproxy/mtp/settings/EndpointOnboardingStatus"
+  },
+  {
+    "Cmdlet": "Get-XdrEndpointSecurityPolicy",
+    "ApiUri": "https://security.microsoft.com/apiproxy/mtp/unifiedExperience/mde/configurationManagement/mem/securityPolicies",
+    "Method": "POST",
+    "Parameters": {
+      "Platform": "body.platform"
+    }
   },
   {
     "Cmdlet": "Get-XdrEndpointWebContentFilteringPolicy",

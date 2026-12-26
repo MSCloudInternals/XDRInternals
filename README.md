@@ -123,6 +123,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointDeviceOsVersionFriendlyName                      | Retrieves all OS version friendly names from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceRbacGroup                                  | Retrieves device groups for Defender for Endpoint. |
 | Get-XdrEndpointDeviceRbacGroupScope                             | Retrieves all RBAC groups from Microsoft Defender for Endpoint. |
+| Get-XdrEndpointDeviceSecurityPolicy                             | Lists endpoint security policy assignments for a Microsoft Defender device. |
 | Get-XdrEndpointDeviceTag                                        | Retrieves all device tags from Microsoft Defender for Endpoint. |
 | Get-XdrEndpointDeviceTimeline                                   | Retrieves the timeline of events for a specific device from Microsoft Defender XDR. |
 | Get-XdrEndpointDeviceTotals                                     | Retrieves the device totals from Microsoft Defender XDR. |
@@ -132,6 +133,7 @@ See the [export guide](docs/export-functions.md) for hosted Azure Data Explorer,
 | Get-XdrEndpointLicenseReport                                    | Retrieves license usage report for Microsoft Defender for Endpoint. |
 | Get-XdrEndpointOnboardingActivator                              | Lists Defender for Endpoint Windows onboarding activator metadata. |
 | Get-XdrEndpointOnboardingStatus                                 | Retrieves Defender for Endpoint onboarding status. |
+| Get-XdrEndpointSecurityPolicy                                   | Lists endpoint security policies for a platform in Microsoft Defender XDR. |
 | Get-XdrEndpointWebContentFilteringPolicy                        | Retrieves Defender for Endpoint web content filtering policies. |
 | Get-XdrExposureManagementRecommendations                        | Retrieves recommendations from Exposure Management. |
 | Get-XdrIdentityAlertThreshold                                   | Retrieves alert threshold configuration for Microsoft Defender for Identity. |

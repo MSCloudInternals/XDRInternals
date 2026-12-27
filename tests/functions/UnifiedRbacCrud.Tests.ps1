@@ -10,7 +10,7 @@
                 Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
                 Headers = @{ 'x-tid' = 'fixture' }
             }
-            Role = [pscustomobject]@{ id = $roleId; isReadOnly = $false }
+            Role = [pscustomobject]@{ id = $roleId; isReadOnly = $false; isEnabled = $true }
             Assignment = [pscustomobject]@{
                 id = $assignmentId
                 roleDefinitionId = $roleId
@@ -130,6 +130,56 @@
         $fixture.Body | Should -Match '"description":""'
         $fixture.Body | Should -Match '"allowedResourceActions":\[\]'
         $fixture.Body | Should -Not -Match 'displayName|roleAssignments'
+    }
+
+    Context 'Role definition with isEnabled=<CurrentState>' -ForEach @(
+        @{ CurrentState = $false }
+        @{ CurrentState = $true }
+    ) {
+        BeforeEach {
+            $fixture.Role.isEnabled = $CurrentState
+        }
+
+        It 'preserves the fresh boolean when changing only <Field>' -ForEach @(
+            @{ Field = 'Description' }
+            @{ Field = 'DisplayName' }
+            @{ Field = 'AllowedResourceActions' }
+        ) {
+            $change = @{ $Field = 'read' }
+            Set-XdrConfigurationUnifiedRBACRoleDefinition -RoleDefinitionId $roleId @change
+            Should -Invoke Get-XdrConfigurationUnifiedRBACRoleDefinition -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Force }
+            $payload = $fixture.Body | ConvertFrom-Json
+            $payload.isEnabled | Should -BeOfType [bool]
+            $payload.isEnabled | Should -Be $CurrentState
+            if ($Field -eq 'AllowedResourceActions') {
+                $payload.rolePermissions[0].allowedResourceActions[0] | Should -Be 'read'
+            } else {
+                $payload.$Field | Should -Be 'read'
+            }
+        }
+
+        It 'honors an explicit change to the opposite state' {
+            Set-XdrConfigurationUnifiedRBACRoleDefinition -RoleDefinitionId $roleId -IsEnabled (-not $CurrentState)
+            $payload = $fixture.Body | ConvertFrom-Json
+            $payload.isEnabled | Should -BeOfType [bool]
+            $payload.isEnabled | Should -Be (-not $CurrentState)
+        }
+    }
+
+    It 'refuses to infer isEnabled from a <Kind> value' -ForEach @(
+        @{ Kind = 'missing' }
+        @{ Kind = 'null'; State = $null }
+        @{ Kind = 'string'; State = 'false' }
+        @{ Kind = 'numeric'; State = 0 }
+    ) {
+        if ($Kind -eq 'missing') {
+            $fixture.Role.PSObject.Properties.Remove('isEnabled')
+        } else {
+            $fixture.Role.isEnabled = $State
+        }
+        { Set-XdrConfigurationUnifiedRBACRoleDefinition -RoleDefinitionId $roleId -Description test } | Should -Throw '*isEnabled*'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
+        Should -Invoke Clear-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'refuses read-only mutations and empty updates' {

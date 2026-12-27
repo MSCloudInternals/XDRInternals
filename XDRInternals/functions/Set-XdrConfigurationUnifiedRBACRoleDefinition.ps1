@@ -19,7 +19,7 @@
         Resource actions to grant as a single permission entry.
 
     .PARAMETER IsEnabled
-        Whether the role is enabled. Creation defaults to true.
+        Whether the role is enabled. Omit to preserve the current setting.
 
     .PARAMETER WhatIf
         Shows the proposed change without sending it to Defender.

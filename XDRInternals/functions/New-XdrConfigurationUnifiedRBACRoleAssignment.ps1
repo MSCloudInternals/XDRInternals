@@ -21,6 +21,12 @@
     .PARAMETER Scopes
         Scope entries for this assignment.
 
+    .PARAMETER PrincipalId
+        Principal GUIDs used to build assignees. Replaces the full list. Cannot be combined with Assignees or PrincipalIds.
+
+    .PARAMETER PrincipalType
+        Type shared by all PrincipalId entries. Defaults to User.
+
     .PARAMETER Assignees
         Portal assignee records.
 
@@ -40,9 +46,9 @@
         Prompts for confirmation before sending the change.
 
     .EXAMPLE
-        New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalIds $group.Id
+        New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalId $group.Id -PrincipalType Group
     #>
-    [CmdletBinding(SupportsShouldProcess = $true)]
+    [CmdletBinding(DefaultParameterSetName = 'Explicit', SupportsShouldProcess = $true)]
     [OutputType([pscustomobject])]
     param (
         [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
@@ -54,7 +60,7 @@
         [ValidateNotNullOrEmpty()]
         [string]$DisplayName,
 
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ParameterSetName = 'Explicit')]
         [ValidateNotNullOrEmpty()]
         [string[]]$PrincipalIds,
 
@@ -62,6 +68,16 @@
 
         [object[]]$Scopes = @(),
 
+        [Parameter(Mandatory, ParameterSetName = 'Friendly')]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
+        [string[]]$PrincipalId,
+
+        [Parameter(ParameterSetName = 'Friendly')]
+        [ValidateSet('User', 'Group', 'ServicePrincipal')]
+        [string]$PrincipalType = 'User',
+
+        [Parameter(ParameterSetName = 'Explicit')]
         [object[]]$Assignees = @(),
 
         [object[]]$DataCollections = @(),
@@ -78,6 +94,10 @@
 
     process {
         if ($PSCmdlet.ShouldProcess($DisplayName, 'Create Unified RBAC role assignment')) {
+            if ($PSCmdlet.ParameterSetName -eq 'Friendly') {
+                $PrincipalIds = $PrincipalId
+                $Assignees = @(foreach ($id in $PrincipalId) { @{ id = $id; type = $PrincipalType } })
+            }
             $payload = @{
                 displayName = $DisplayName
                 id = ''

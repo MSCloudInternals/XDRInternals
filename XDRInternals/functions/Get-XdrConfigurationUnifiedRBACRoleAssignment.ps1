@@ -14,6 +14,13 @@
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the portal.
 
+    .PARAMETER Name
+        Matches displayName values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrConfigurationUnifiedRBACRoleDefinition | Get-XdrConfigurationUnifiedRBACRoleAssignment -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrConfigurationUnifiedRBACRoleDefinition | Get-XdrConfigurationUnifiedRBACRoleAssignment
 
@@ -32,7 +39,11 @@
         [string]$RoleDefinitionId,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -64,8 +75,9 @@
         }
 
         if ($response -isnot [System.Collections.IList] -and $response.value -is [System.Collections.IList]) {
-            return $response.value
+            $response = $response.value
         }
+        if ($Name) { return Select-XdrByNamePattern -Records $response -Name $Name -Property displayName }
         return $response
     }
 }

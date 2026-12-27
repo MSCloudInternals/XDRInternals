@@ -119,3 +119,115 @@
         @(Get-XdrActionsCenterHistory -Months 1 -PageIndex 1 -PageSize 1 -ErrorAction Stop) | Should -HaveCount 0
     }
 }
+
+Describe 'MCP inventory reads through ReadOnlyHost' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.McpInventoryFixture.ps1')
+
+        function Assert-McpError {
+            param($Result, $Code)
+
+            $Result.Reply.ok | Should -BeFalse
+            $Result.Reply.error | Should -BeExactly $Code
+            $Result.Reply.PSObject.Properties.Name | Should -Not -Contain 'data'
+        }
+
+        function Assert-McpDisconnect {
+            param($Failure, $Next, $Code)
+
+            Assert-McpError -Result $Failure -Code $Code
+            $Failure.Seeded | Should -BeFalse
+            $Failure.CacheCount | Should -Be 0
+            Assert-McpError -Result $Next -Code 'not_connected'
+            $Next.Calls | Should -BeExactly ''
+            $Next.Seeded | Should -BeFalse
+            $Next.CacheCount | Should -Be 0
+        }
+    }
+
+    Context '<Operation>' -ForEach @(
+        @{
+            Operation = 'list_custom_detection_rules'
+            Route = 'detection'
+            Rows = @(
+                @{ id = '41'; isEnabled = $false }
+                @{ id = '42'; isEnabled = $true }
+            )
+        }
+        @{
+            Operation = 'list_alert_tuning_rules'
+            Route = 'tuning'
+            Rows = @(
+                @{ id = '61'; isEnabled = $true; isSilent = $false }
+                @{ id = '62'; isEnabled = $false; isSilent = $true }
+            )
+        }
+    ) {
+        It 'verifies each accepted page, reuses the full catalog and projects only the requested fields' {
+            $results = Invoke-McpInventoryFixture -Operation $Operation -PageSize 1, 2, 50, 0, 51
+
+            ($results.Reply.id -join ',') | Should -BeExactly '1,2,3,4,5'
+            $results[0].Calls | Should -BeExactly "context,$Route"
+            foreach ($i in 0, 1, 2) {
+                if ($i -gt 0) { $results[$i].Calls | Should -BeExactly 'context' }
+                $reply = $results[$i].Reply
+                $reply.ok | Should -BeTrue
+                ($reply.data -is [array]) | Should -BeTrue
+                $reply.data | Should -HaveCount @(1, 2, 2)[$i]
+                for ($j = 0; $j -lt $reply.data.Count; $j++) {
+                    $actual = $reply.data[$j]
+                    $expected = $Rows[$j]
+                    $fields = ($actual.PSObject.Properties.Name | Sort-Object) -join ','
+                    $fields | Should -BeExactly (($expected.Keys | Sort-Object) -join ',')
+                    foreach ($key in $expected.Keys) {
+                        $actual.$key | Should -BeOfType ($expected[$key].GetType())
+                        $actual.$key | Should -BeExactly $expected[$key]
+                    }
+                }
+            }
+            foreach ($i in 3, 4) {
+                Assert-McpError -Result $results[$i] -Code 'invalid_arguments'
+                $results[$i].Calls | Should -BeExactly ''
+            }
+        }
+
+        It 'disconnects before serving a warm page after <Change>' -ForEach @(
+            @{ Change = 'a conflicting selector'; Calls = ''; Code = 'not_connected' }
+            @{ Change = 'token expiry and failed refresh'; Calls = 'refresh'; Code = 'not_connected' }
+            @{ Change = 'operator mismatch'; Calls = 'context'; Code = 'not_connected' }
+            @{ Change = 'tenant mismatch'; Calls = 'context'; Code = 'not_connected' }
+            @{ Change = 'context HTTP 403'; Calls = 'context/403'; Code = 'access_denied' }
+            @{ Change = 'context HTTP 500'; Calls = 'context/500'; Code = 'not_connected' }
+        ) {
+            $results = Invoke-McpInventoryFixture -Operation $Operation -PageSize 1, 1, 1 -AfterFirst $Change
+
+            $results[0].Reply.ok | Should -BeTrue
+            $results[0].Calls | Should -BeExactly "context,$Route"
+            $results[0].Seeded | Should -BeTrue
+            $results[1].Calls | Should -BeExactly $Calls
+            Assert-McpDisconnect -Failure $results[1] -Next $results[2] -Code $Code
+        }
+
+        It 'preserves unrelated cache and permits a fresh read after a data 500' {
+            $results = Invoke-McpInventoryFixture -Operation $Operation -DataStatus 500
+
+            $results[0].Calls | Should -BeExactly "context,$Route/500"
+            Assert-McpError -Result $results[0] -Code 'upstream_failed'
+            $results[0].Seeded | Should -BeTrue
+            $results[1].Calls | Should -BeExactly "context,$Route"
+            $results[1].Reply.ok | Should -BeTrue
+            $results[1].Reply.data[0].id | Should -BeExactly $Rows[0].id
+            $results[1].Seeded | Should -BeTrue
+        }
+    }
+
+    It 'clears the host cache and refuses the next read after <Operation> data HTTP <Status>' -ForEach @(
+        @{ Operation = 'list_custom_detection_rules'; Route = 'detection'; Status = 401; Code = 'not_connected' }
+        @{ Operation = 'list_custom_detection_rules'; Route = 'detection'; Status = 403; Code = 'access_denied' }
+    ) {
+        $results = Invoke-McpInventoryFixture -Operation $Operation -DataStatus $Status
+
+        $results[0].Calls | Should -BeExactly "context,$Route/$Status"
+        Assert-McpDisconnect -Failure $results[0] -Next $results[1] -Code $Code
+    }
+}

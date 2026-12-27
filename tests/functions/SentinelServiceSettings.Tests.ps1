@@ -5,6 +5,7 @@
     }
 
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         $script:sentinelFixturePriorState = & $script:sentinelFixtureModule {
             foreach ($name in 'session', 'headers', 'XdrCacheStore') {
                 $path = "variable:script:$name"
@@ -16,10 +17,6 @@
         Set-XdrConnectionSettings -SccAuth 'fixture-auth' -Xsrf 'original' -TenantId 'fixture-tenant' 6>$null
         & $script:sentinelFixtureModule { $script:headers['X-Caller-Header'] = 'fixture-custom' }
 
-        Mock Invoke-WebRequest {
-            $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'rotated%2Btoken', '/', 'security.microsoft.com'))
-            [pscustomobject]@{ StatusCode = 200 }
-        } -ModuleName XDRInternals
         Mock Invoke-RestMethod {
             [pscustomobject]@{ properties = [pscustomobject]@{ isEnabled = $true } }
         } -ModuleName XDRInternals
@@ -36,6 +33,7 @@
                 }
             }
         } $script:sentinelFixturePriorState
+        $connectionHttp.Unexpected | Should -BeFalse
     }
 
     It 'exports the workspace setting cmdlet' {
@@ -96,6 +94,15 @@
     }
 
     It 'refreshes and reuses the selected tenant token after the tenant cache entry is cleared' {
+        Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter {
+            $Method -eq 'Get' -and $ErrorAction -eq 'Stop' -and
+                [string]$Uri -ceq 'https://security.microsoft.com/?tid=fixture-tenant' -and
+                $WebSession -is [Microsoft.PowerShell.Commands.WebRequestSession] -and
+                $WebSession.Cookies.GetCookies([uri]'https://security.microsoft.com/')['sccauth'].Value -ceq 'fixture-auth'
+        } -MockWith {
+            $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'rotated%2Btoken', '/', 'security.microsoft.com'))
+            [pscustomobject]@{ StatusCode = 200 }
+        }
         & $script:sentinelFixtureModule {
             Clear-XdrCache -CacheKey XdrTenantId
             Clear-XdrCache -CacheKey XsrfToken -TenantId 'fixture-tenant'

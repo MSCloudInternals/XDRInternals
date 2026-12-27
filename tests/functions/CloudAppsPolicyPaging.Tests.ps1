@@ -1,6 +1,7 @@
 ﻿Describe 'Cloud Apps policy paging' -Tag Functions {
     InModuleScope XDRInternals {
         BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a
@@ -14,6 +15,8 @@
                 @{ data = @([pscustomobject]@{ _id = 'b'; name = 'Beta' }); hasNext = $false }
             }
         }
+
+        AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
         It 'retains named paging and separates page and complete caches before matching' {
             $filters = @{ enabled = @{ eq = @($true) } }
@@ -162,7 +165,9 @@
             @{ allPages = $true }
         ) {
             Mock Invoke-XdrPortalRequest {
-                $null = Set-XdrConnectionSettings -SccAuth other -Xsrf other -TenantId tenant-b
+                Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+                    $null = Set-XdrConnectionSettings -SccAuth other -Xsrf other -TenantId tenant-b
+                }
                 @{ data = @(); hasNext = $false }
             }
             { Get-XdrCloudAppsPolicy -All:$allPages -ErrorAction Stop } | Should -Throw '*connection changed*'

@@ -2,6 +2,7 @@
 
 Describe 'Endpoint security policies' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals {
             $script:XdrCacheStore = @{}
             $script:session = $null
@@ -14,6 +15,8 @@ Describe 'Endpoint security policies' -Tag 'Functions', 'Endpoint' {
         $script:machine = 'a' * 40
         $script:aad = '11111111-1111-1111-1111-111111111111'
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     It 'posts canonical <_> and unwraps a Windows PowerShell ArrayList' -ForEach 'Windows','Mac','Linux' {
         $platform = $_
@@ -42,7 +45,9 @@ Describe 'Endpoint security policies' -Tag 'Functions', 'Endpoint' {
         foreach ($platform in 'Mac','Mac','Linux') {
             @(Get-XdrEndpointSecurityPolicy -Platform $platform).Count | Should -Be 0
         }
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        }
         @(Get-XdrEndpointSecurityPolicy -Platform Mac).Count | Should -Be 0
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 3 -Exactly
     }
@@ -80,7 +85,9 @@ Describe 'Endpoint security policies' -Tag 'Functions', 'Endpoint' {
             @(Get-XdrEndpointDeviceSecurityPolicy -MachineId $machine @params).Count | Should -Be 0
         }
         @(Get-XdrEndpointDeviceSecurityPolicy -Id ('b' * 40)).Count | Should -Be 0
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        }
         @(Get-XdrEndpointDeviceSecurityPolicy -Id $machine).Count | Should -Be 0
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 8 -Exactly
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {

@@ -1,6 +1,7 @@
 ﻿Describe 'Defender connection status' {
     InModuleScope XDRInternals {
         BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $originalSession = $script:session
             $originalHeaders = $script:headers
             $originalProfile = $script:XdrRetainedBrowserProfilePath
@@ -10,8 +11,6 @@
             $tenant = '8612f621-73ca-4c12-973c-0da732bc44c2'
             $profile = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
 
-            Mock Invoke-RestMethod { throw 'Unexpected network request' }
-            Mock Invoke-WebRequest { throw 'Unexpected network request' }
             Mock Set-XdrCache {}
             Mock Clear-XdrCache {}
             Mock Invoke-XdrBrowserAuthentication {
@@ -35,6 +34,7 @@
             $script:session = $originalSession
             $script:headers = $originalHeaders
             $script:XdrRetainedBrowserProfilePath = $originalProfile
+            $connectionHttp.Unexpected | Should -BeFalse
         }
 
         It 'returns only the two Boolean fields without network calls' {
@@ -76,8 +76,15 @@
 
         It 'preserves the previous status if replacement fails before committing a connection' {
             Connect-XdrByBrowser -TenantId $tenant -ProfilePath $profile
+            Mock Invoke-RestMethod -ParameterFilter {
+                ($null -eq $Method -or $Method -eq 'Get') -and $ErrorAction -eq 'Stop' -and
+                    [string]$Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
+                    $WebSession -is [Microsoft.PowerShell.Commands.WebRequestSession] -and
+                    $WebSession.Cookies.GetCookies([uri]'https://security.microsoft.com/')['sccauth'].Value -ceq 'new-cookie'
+            } -MockWith { throw 'Unexpected network request' }
             { Set-XdrConnectionSettings -SccAuth 'new-cookie' -Xsrf 'fixture-xsrf' -ErrorAction Stop } |
                 Should -Throw '*Unexpected network request*'
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1
             (Get-XdrConnectionStatus).ConnectionConfigured | Should -BeTrue
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
         }

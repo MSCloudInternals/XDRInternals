@@ -125,6 +125,7 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
     }
 
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals {
             $script:previousEndpointCacheStore = $script:XdrCacheStore
             $script:previousEndpointSession = $script:session
@@ -153,6 +154,7 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
             $script:XdrCacheStore = $script:previousEndpointCacheStore
             $script:previousEndpointCacheStore = $null
         }
+        $connectionHttp.Unexpected | Should -BeFalse
     }
 
     It 'preserves empty and populated <Collection> responses and refreshes only the selected tenant' {
@@ -162,14 +164,18 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
         $empty.TenantMarker | Should -Be 'tenant-a'
         if ($ResponseType) { $empty.ExclusionType | Should -Be $ResponseType }
 
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        }
         $populated = & $command @arguments -ErrorAction Stop
         $populated.$Collection[0].Name | Should -Be 'fixture'
         if ($ResponseType) { $populated.ExclusionType | Should -BeExactly $ResponseType.ToLowerInvariant() }
         (& $command @arguments -Force -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
         (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-b'
 
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        }
         (& $command @arguments -ErrorAction Stop).TenantMarker | Should -Be 'tenant-a'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
     }
@@ -207,6 +213,7 @@ Describe 'Endpoint service settings reads' -Tag 'Functions', 'Endpoint' -ForEach
 
 Describe 'Default Device attack disruption exclusion reads' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
@@ -219,6 +226,8 @@ Describe 'Default Device attack disruption exclusion reads' -Tag 'Functions', 'E
             }
         } -ModuleName XDRInternals
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     It 'emits three labeled groups and reuses the native cache entries across modes' {
         $ip = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Type IP
@@ -236,11 +245,15 @@ Describe 'Default Device attack disruption exclusion reads' -Tag 'Functions', 'E
 
     It 'uses the connected tenant and forces each selected scope without crossing tenant cache entries' {
         $null = Get-XdrEndpointConfigurationAttackDisruptionExclusion
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        }
         (Get-XdrEndpointConfigurationAttackDisruptionExclusion)[0].Payload.Tenant | Should -Be 'tenant-b'
         $null = Get-XdrEndpointConfigurationAttackDisruptionExclusion -Force
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 6 -ParameterFilter { $Headers['tenant-id'] -eq 'tenant-b' }
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        }
         (Get-XdrEndpointConfigurationAttackDisruptionExclusion)[0].Payload.Tenant | Should -Be 'tenant-a'
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 9
     }

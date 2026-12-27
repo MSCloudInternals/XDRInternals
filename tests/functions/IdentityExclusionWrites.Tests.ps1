@@ -2,6 +2,7 @@
 
 Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
@@ -53,7 +54,10 @@ Describe 'Defender for Identity exclusion mutations' -Tag 'Functions', 'Identity
         } -ModuleName XDRInternals
     }
 
-    AfterEach { $global:__xdrIdentityExclusionWriteTest = $null }
+    AfterEach {
+        $global:__xdrIdentityExclusionWriteTest = $null
+        $connectionHttp.Unexpected | Should -BeFalse
+    }
 
     BeforeAll {
         function New-SyntheticSubnetRows {

@@ -694,3 +694,103 @@ Describe 'Azure Data Explorer ingestion status redirect policy' {
         }
     }
 }
+
+Describe 'Exposure Management initiative paging through portal transport' {
+    InModuleScope XDRInternals {
+        It 'publishes complete catalogs before row one and retains the previous catalog on page two failure' {
+            $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath'
+            $variables = $ExecutionContext.SessionState.PSVariable
+            $saved = foreach ($name in $stateNames) {
+                $path = "script:$name"
+                $item = $variables.Get($path)
+                @{ Path = $path; Exists = $null -ne $item; Value = $item.Value }
+            }
+            $blocked = [Collections.Generic.List[string]]::new()
+            Mock Invoke-RestMethod { $blocked.Add('REST'); throw 'Unexpected REST request.' }
+            Mock Invoke-WebRequest { $blocked.Add('web'); throw 'Unexpected web request.' }
+            Mock Invoke-XdrRedirectCapturingWebRequest { $blocked.Add('adapter'); throw 'Unexpected adapter request.' }
+            try {
+                $script:session = $script:headers = $script:XdrRetainedBrowserProfilePath = $null
+                $script:XdrCacheStore = @{}
+                $script:XdrBaseUrl = 'https://security.microsoft.com'
+                Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a 6>$null
+                $originalSession = $script:session
+                $catalogUri = 'https://security.microsoft.com/apiproxy/mtp/posture/oversight/initiatives?highlights=false'
+                $firstPage = "$catalogUri&pagination.pageNumber=1&pagination.numberOfPageRecords=100"
+                $secondPage = "$catalogUri&calculationId=snap%2B1&pagination.pageNumber=2&pagination.numberOfPageRecords=100"
+                $storageKey = "tenant-a_XdrExposureManagementInitiative_$catalogUri"
+                $events = [Collections.Generic.List[string]]::new()
+                $observe = {
+                    param($Stage)
+                    $entry = $script:XdrCacheStore[$storageKey]
+                    $ids = if ($null -eq $entry) { 'absent' } else { $entry.Value.id -join ',' }
+                    $events.Add("$Stage [$ids]")
+                }
+                $fixture = @{}
+                Mock Invoke-RestMethod {
+                    $page = if ($Uri.AbsoluteUri -ceq $firstPage) { 1 } else { 2 }
+                    & $observe "dispatch $page"
+                    $response = [pscustomobject]@{
+                        page = $page
+                        calculationId = 'snap+1'
+                        results = @([pscustomobject]@{ id = "$($fixture.Batch)$page" })
+                    }
+                    # Observe the response when the real pager consumes it, after transport returns.
+                    $response | Add-Member ScriptProperty recordsCount {
+                        & $observe "response $($this.page)"
+                        if ($fixture.Batch -eq 'bad' -and $this.page -eq 2) { return 3 }
+                        return 2
+                    }
+                    $response
+                } -ParameterFilter {
+                    $Method -eq 'Get' -and $Uri.AbsoluteUri -cin $firstPage, $secondPage -and
+                    [object]::ReferenceEquals($WebSession, $originalSession) -and
+                    $Headers['x-tid'] -ceq 'tenant-a' -and $Headers['tenant-id'] -ceq 'tenant-a' -and
+                    $Headers['X-XSRF-TOKEN'] -ceq 'fixture' -and $MaximumRedirection -eq 0 -and
+                    ($PSVersionTable.PSVersion.Major -lt 6 -or $MaximumRetryCount -eq 0)
+                }
+
+                $read = {
+                    param($Batch, [switch]$Force)
+                    $events.Clear()
+                    $fixture.Batch = $Batch
+                    Get-XdrExposureManagementInitiative -Force:$Force | ForEach-Object { & $observe "row $($_.id)" }
+                }
+                $pages = {
+                    param($Stored)
+                    "dispatch 1 [$Stored]", "response 1 [$Stored]", "dispatch 2 [$Stored]", "response 2 [$Stored]"
+                }
+
+                $initial = @('row a1 [a1,a2]', 'row a2 [a1,a2]')
+                & $read 'a'
+                $events | Should -BeExactly ((& $pages 'absent') + $initial)
+                & $read 'warm'
+                $events | Should -BeExactly $initial
+
+                $replacement = @('row b1 [b1,b2]', 'row b2 [b1,b2]')
+                & $read 'b' -Force
+                $events | Should -BeExactly ((& $pages 'a1,a2') + $replacement)
+                $prior = $script:XdrCacheStore[$storageKey]
+                { & $read 'bad' -Force } | Should -Throw '*page 2 or inconsistent record count*'
+                $events | Should -BeExactly (& $pages 'b1,b2')
+                [object]::ReferenceEquals($prior, $script:XdrCacheStore[$storageKey]) | Should -BeTrue
+                $script:XdrCacheStore.Count | Should -Be 3
+                & $read 'retained'
+                $events | Should -BeExactly $replacement
+
+                $recovered = @('row c1 [c1,c2]', 'row c2 [c1,c2]')
+                & $read 'c' -Force
+                $events | Should -BeExactly ((& $pages 'b1,b2') + $recovered)
+                & $read 'warm'
+                $events | Should -BeExactly $recovered
+                Should -Invoke Invoke-RestMethod -Exactly -Times 8
+            } finally {
+                foreach ($entry in $saved) {
+                    if ($entry.Exists) { $variables.Set($entry.Path, $entry.Value) }
+                    else { $variables.Remove($entry.Path) }
+                }
+                $blocked | Should -BeNullOrEmpty
+            }
+        }
+    }
+}

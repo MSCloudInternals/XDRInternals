@@ -68,6 +68,13 @@ function Limit-Count {
     return $Value
 }
 
+function Limit-RuleId {
+    param($Value)
+    if ($Value -isnot [int] -and $Value -isnot [long] -and $Value -isnot [string]) { throw 'invalid_response' }
+    if ([string]$Value -notmatch '\A(?:[0-9]{1,20}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\z') { throw 'invalid_response' }
+    return [string]$Value
+}
+
 function Limit-Flag {
     param($Value)
     if ($null -ne $Value -and $Value -isnot [bool]) { throw 'invalid_response' }
@@ -218,6 +225,20 @@ function Invoke-PortalRead {
             try { $items = @(Get-XdrExposureManagementMetric -FullData:$false -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
             , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
                     @{ id = Limit-Text $_.id; name = Limit-Text $_.name; latestScore = Limit-Score $_.latestScore; latestValue = Limit-Score $_.latestValue }
+                })
+            break
+        }
+        'list_custom_detection_rules' {
+            try { $items = @(Get-XdrAdvancedHuntingUnifiedDetectionRules -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-RuleId $_.Id; isEnabled = Limit-Flag $_.IsEnabled }
+                })
+            break
+        }
+        'list_alert_tuning_rules' {
+            try { $items = @(Get-XdrConfigurationAlertTuning -ErrorAction Stop | Select-Object -First $Parameters.pageSize) } catch { throw (Get-UpstreamErrorCode $_) }
+            , @(Confirm-Page $items $Parameters.pageSize | ForEach-Object {
+                    @{ id = Limit-RuleId $_.Id; isEnabled = Limit-Flag $_.IsEnabled; isSilent = Limit-Flag $_.IsSilent }
                 })
             break
         }

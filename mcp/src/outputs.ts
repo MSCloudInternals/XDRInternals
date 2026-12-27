@@ -37,6 +37,7 @@ const single = <T extends z.ZodType>(row: T) => z.strictObject({ items: row });
 
 const nonnegative = z.number().int().nonnegative();
 const requiredText = z.string().min(1).max(500);
+const ruleId = z.string().regex(/^(?:[0-9]{1,20}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i);
 const flag = z.boolean().nullable();
 const score = z.number().nullable();
 
@@ -56,6 +57,8 @@ export const outputs = {
     list_endpoint_device_security_policies: page(z.strictObject({ policyId: status, policyName: text, status: status })),
     list_exposure_management_initiatives: page(z.strictObject({ id: requiredText, name: text, latestScore: score, targetValue: score })),
     list_exposure_management_metrics: page(z.strictObject({ id: requiredText, name: text, latestScore: score, latestValue: score })),
+    list_custom_detection_rules: page(z.strictObject({ id: ruleId, isEnabled: flag })),
+    list_alert_tuning_rules: page(z.strictObject({ id: ruleId, isEnabled: flag, isSilent: flag })),
     list_xspm_connectors: page(z.strictObject({ id: requiredText, displayName: text, kind: text, instancesCount: nonnegative })),
     list_incidents: page(incident),
     get_incident: single(detail),

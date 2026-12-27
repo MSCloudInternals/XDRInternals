@@ -350,4 +350,20 @@ function Get-XdrXspmConnector {
     [pscustomobject]@{ id = '12345678-1234-1234-1234-123456789abc'; displayName = 'fixture'; kind = 'fixture'; instancesCount = 3; private = 'secret-cookie-should-not-leak' }
 }
 
-Export-ModuleMember -Function Get-XdrIncidentEvidence, Get-XdrIncidentAuditHistory, Get-XdrConfigurationUnifiedRBACRoleDefinition, Get-XdrConfigurationUnifiedRBACRoleAssignment, Get-XdrConfigurationUnifiedRBACPermission, Get-XdrEndpointIndicator, Get-XdrConfigurationIncidentNotification, Get-XdrIdentitySensor, Get-XdrIdentityWorkspaceHealthAlert, Get-XdrEndpointSecurityPolicy, Get-XdrEndpointDeviceSecurityPolicy, Get-XdrExposureManagementInitiative, Get-XdrExposureManagementMetric, Get-XdrXspmConnector, Connect-XdrByBrowser, Connect-XdrBySoftwarePasskey, Get-XdrIncident, Get-XdrIncidentAssociatedAlert, Get-XdrAlert, Get-XdrEndpointDevice, Get-XdrIdentityIdentity, Get-XdrIdentityUser, Get-XdrActionsCenterPending, Get-XdrActionsCenterHistory, Get-XdrCloudAppsPolicy, Clear-XdrCache, Invoke-XdrAdvancedHunting, Invoke-XdrRestMethod
+function Get-XdrAdvancedHuntingUnifiedDetectionRules {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ Id = 42; Name = 'private'; IsEnabled = $false; Query = 'private'; CreatedBy = 'private' }
+    [pscustomobject]@{ Id = 43 }
+    [pscustomobject]@{ Id = 'private@example.test' }
+}
+
+function Get-XdrConfigurationAlertTuning {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ Id = '12345678-1234-1234-1234-123456789abc'; RuleTitle = 'private'; IsEnabled = $true; IsSilent = $false; RuleConditions = 'private'; ScopeConditions = 'private'; CreatedBy = 'private' }
+    [pscustomobject]@{ Id = '44'; IsSilent = $true }
+    [pscustomobject]@{ Id = 45; IsEnabled = 'false' }
+}
+
+Export-ModuleMember -Function Get-XdrAdvancedHuntingUnifiedDetectionRules, Get-XdrConfigurationAlertTuning, Get-XdrIncidentEvidence, Get-XdrIncidentAuditHistory, Get-XdrConfigurationUnifiedRBACRoleDefinition, Get-XdrConfigurationUnifiedRBACRoleAssignment, Get-XdrConfigurationUnifiedRBACPermission, Get-XdrEndpointIndicator, Get-XdrConfigurationIncidentNotification, Get-XdrIdentitySensor, Get-XdrIdentityWorkspaceHealthAlert, Get-XdrEndpointSecurityPolicy, Get-XdrEndpointDeviceSecurityPolicy, Get-XdrExposureManagementInitiative, Get-XdrExposureManagementMetric, Get-XdrXspmConnector, Connect-XdrByBrowser, Connect-XdrBySoftwarePasskey, Get-XdrIncident, Get-XdrIncidentAssociatedAlert, Get-XdrAlert, Get-XdrEndpointDevice, Get-XdrIdentityIdentity, Get-XdrIdentityUser, Get-XdrActionsCenterPending, Get-XdrActionsCenterHistory, Get-XdrCloudAppsPolicy, Clear-XdrCache, Invoke-XdrAdvancedHunting, Invoke-XdrRestMethod

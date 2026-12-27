@@ -42,7 +42,13 @@ This is an optional local, single-operator MCP server for bounded Defender inves
 | `xdr_list_endpoint_device_security_policies` | Device policies by 40-character hexadecimal deviceId using verified device context. One page |
 | `xdr_list_exposure_management_initiatives` | Exposure Management initiatives and scores. First `pageSize` rows |
 | `xdr_list_exposure_management_metrics` | Exposure Management metrics and scores. First `pageSize` rows |
+| `xdr_list_custom_detection_rules` | Unified detection rule IDs and enabled state. First `pageSize` rows |
+| `xdr_list_alert_tuning_rules` | Alert tuning rule IDs, enabled state and silent mode. First `pageSize` rows |
 | `xdr_list_xspm_connectors` | XSPM connectors without instance configuration. First `pageSize` rows |
+
+Both rule tools accept only integer `pageSize` (1–50). They sample `Get-XdrAdvancedHuntingUnifiedDetectionRules` (first 10,000 unified rows, no additional source filter) and `Get-XdrConfigurationAlertTuning` (suppression catalog) in getter order. Both getters can cache for 30 minutes. The local cap does not reduce upstream retrieval. A full sample sets `limitReached` even if no further rows exist.
+
+Each row has a decimal or GUID `id` returned as text and a nullable boolean `isEnabled`. Tuning also returns nullable boolean `isSilent`. Null means unknown. Unexpected ID formats or non-boolean flags fail the read. Names, titles, descriptions, KQL, conditions, identities and targeting details are omitted. For independent live verification, use the opt-in live read with a permitted account and check both samples against the portal, including ID formats, enabled flags and unified catalog scope. Record only counts and pass/fail.
 
 The new lists and grouped evidence counts require `pageSize` (1–50). Paged incident and device reads also require `page` (1–10). Incident reads require a positive `incidentId`. Catalog samples cap output locally and can fetch larger upstream collections. Indicator listing fails if the page budget is exhausted. The indicator count returns one object. Device policy reads resolve Entra ID and management mode from device details. The portal can reject devices without an Entra ID. Hunting uses `Invoke-XdrAdvancedHunting` with a 60-second request timeout. The recent tables are DeviceInfo, DeviceEvents, DeviceFileEvents, DeviceNetworkEvents, AlertEvidence and IdentityLogonEvents.
 

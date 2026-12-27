@@ -330,6 +330,20 @@ export function createServer(bridge: Bridge): McpServer {
         inputSchema: sample, annotations,
     }, (args, extra) => read("list_exposure_management_metrics", args, extra.signal));
 
+    server.registerTool("xdr_list_custom_detection_rules", {
+        outputSchema: outputs.list_custom_detection_rules,
+        title: "Unified detection rule IDs and enabled state",
+        description: "Read the first pageSize catalog rows. Missing flags are null.",
+        inputSchema: sample, annotations,
+    }, (args, extra) => read("list_custom_detection_rules", args, extra.signal));
+
+    server.registerTool("xdr_list_alert_tuning_rules", {
+        outputSchema: outputs.list_alert_tuning_rules,
+        title: "Alert tuning rule IDs, enabled state and silent mode",
+        description: "Read the first pageSize catalog rows. Missing flags are null.",
+        inputSchema: sample, annotations,
+    }, (args, extra) => read("list_alert_tuning_rules", args, extra.signal));
+
     server.registerTool("xdr_list_xspm_connectors", {
         outputSchema: outputs.list_xspm_connectors,
         title: "XSPM connectors without instance configuration",

@@ -157,6 +157,15 @@
             Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter { $Method -eq $MethodName }
         }
 
+        It 'rejects ServicePrincipal during parameter binding before any I/O' {
+            { & $script:command @options -PrincipalId $script:principal -PrincipalType ServicePrincipal } |
+                Should -Throw -ExceptionType ([System.Management.Automation.ParameterBindingException])
+            Should -Invoke Initialize-XdrCollectionReadConnection -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Get-XdrConfigurationUnifiedRBACRoleAssignment -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
+
         It 'supports multiple groups' {
             & $script:command @options -PrincipalId $script:principal,$script:role -PrincipalType Group
             $body = $fixture.Body | ConvertFrom-Json
@@ -174,9 +183,11 @@
     }
 
     It 'supports a principal-only replacement' {
-        Set-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $script:role -RoleAssignmentId $assignment -PrincipalId $script:principal -PrincipalType ServicePrincipal
+        Set-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $script:role -RoleAssignmentId $assignment -PrincipalId $script:principal -PrincipalType Group
         $body = $fixture.Body | ConvertFrom-Json
         $body.displayName | Should -Be 'Old'
-        $body.assignees[0].type | Should -Be 'ServicePrincipal'
+        $body.assignees | Should -HaveCount 1
+        $body.assignees[0].id | Should -Be $script:principal
+        $body.assignees[0].type | Should -Be 'Group'
     }
 }

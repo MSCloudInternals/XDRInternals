@@ -6,6 +6,10 @@
     .DESCRIPTION
         Grants the role to principals using the supplied scopes.
 
+        Earlier versions accepted -PrincipalId as an abbreviation for -PrincipalIds.
+        Now -PrincipalId generates assignee records. If you supply -Assignees,
+        spell out -PrincipalIds to keep using your explicit records.
+
     .PARAMETER RoleDefinitionId
         UUID of the role definition.
 
@@ -25,7 +29,7 @@
         Principal GUIDs used to build assignees. Replaces the full list. Cannot be combined with Assignees or PrincipalIds.
 
     .PARAMETER PrincipalType
-        Type shared by all PrincipalId entries. Defaults to User.
+        Choose User or Group for all PrincipalId entries. Defaults to User.
 
     .PARAMETER Assignees
         Portal assignee records.
@@ -76,7 +80,7 @@
         [string[]]$PrincipalId,
 
         [Parameter(ParameterSetName = 'Friendly')]
-        [ValidateSet('User', 'Group', 'ServicePrincipal')]
+        [ValidateSet('User', 'Group')]
         [string]$PrincipalType = 'User',
 
         [Parameter(Position = 5, ParameterSetName = 'Explicit')]

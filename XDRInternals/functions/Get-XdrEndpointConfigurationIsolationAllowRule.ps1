@@ -14,6 +14,9 @@
     .PARAMETER Force
         Bypasses the cached response for the selected tenant and platform.
 
+    .PARAMETER Name
+        Matches name against one or more case-insensitive wildcard patterns. Filters each platform payload and preserves empty groups.
+
     .EXAMPLE
         Get-XdrEndpointConfigurationIsolationAllowRule
 
@@ -35,7 +38,12 @@
         [string]$OsPlatform,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     $explicit = $PSBoundParameters.ContainsKey('OsPlatform')
@@ -80,6 +88,9 @@
             }
         }
 
+        if ($Name) {
+            $result = @(Select-XdrByNamePattern -Records $result -Name $Name -Property name)
+        }
         if ($explicit) {
             return $result
         }

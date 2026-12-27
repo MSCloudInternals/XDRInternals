@@ -11,6 +11,9 @@
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
+    .PARAMETER Name
+        Matches RuleTitle against one or more case-insensitive wildcard patterns.
+
     .EXAMPLE
         Get-XdrConfigurationAlertTuning
         Retrieves the alert tuning configuration using cached data if available.
@@ -26,7 +29,12 @@
     [CmdletBinding()]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -37,6 +45,7 @@
         $currentCacheValue = Get-XdrCache -CacheKey "XdrConfigurationAlertTuning" -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XDR alert tuning configuration"
+            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property RuleTitle }
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
@@ -50,6 +59,7 @@
         try {
             $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
             Set-XdrCache -CacheKey "XdrConfigurationAlertTuning" -Value $result -TTLMinutes 30
+            if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property RuleTitle }
             return $result
         } catch {
             Write-Error "Failed to retrieve alert tuning configuration: $_"

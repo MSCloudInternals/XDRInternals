@@ -450,7 +450,14 @@ Get-XdrCloudAppsConfiguration -Type DiscoveryStream
 # Review governance and policy data
 Get-XdrCloudAppsGovernance
 Get-XdrCloudAppsPolicy -Type OAuth -Metadata
+Get-XdrCloudAppsPolicy -All -Name '*Security*'
 ```
+
+`Get-XdrCloudAppsPolicy -Name` searches one page by default (20 policies).
+With `-All`, the command starts at `-Skip` and follows `hasNext` using `-Limit`
+as the page size. It caches the complete list separately before matching names.
+Use `-Force` to refresh it. Missing or repeated IDs, invalid paging responses,
+or more than 500 requests cause an error without returning partial results.
 
 `Export-XdrCloudAppsActivityTimeline` writes six-hour recent or archived parts with up to
 eight concurrent workers. It uses timestamp-keyset pagination because the activity APIs

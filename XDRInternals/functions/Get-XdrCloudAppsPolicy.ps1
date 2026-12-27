@@ -47,7 +47,12 @@
         When specified, retrieves policy settings configuration.
 
     .PARAMETER Limit
-        The maximum number of policies to return. Default is 20.
+        The maximum number of policies per request. Default is 20.
+
+    .PARAMETER All
+        Fetches all remaining pages starting at -Skip, using -Limit as the page size.
+        Stops with an error if paging is inconsistent or requires more than 500 requests.
+        Only complete lists are cached, separately from single pages.
 
     .PARAMETER Skip
         The number of policies to skip for pagination. Default is 0.
@@ -65,7 +70,7 @@
         Bypasses the cache and retrieves fresh data from the API.
 
     .PARAMETER Name
-        Matches name values on the requested page using case-insensitive wildcard patterns after caching.
+        Matches name values on the requested page (all remaining pages with -All) using case-insensitive wildcard patterns after caching.
         Records matching multiple patterns are returned once in catalog order.
 
     .EXAMPLE
@@ -74,7 +79,12 @@
     .EXAMPLE
         Get-XdrCloudAppsPolicy
 
-        Retrieves all policies sorted by severity (highest first).
+        Retrieves the first 20 policies sorted by severity (highest first).
+
+    .EXAMPLE
+        Get-XdrCloudAppsPolicy -All -Name '*Security*'
+
+        Searches every page for policies whose names contain Security.
 
     .EXAMPLE
         Get-XdrCloudAppsPolicy -Type ConditionalAccess
@@ -150,7 +160,7 @@
     .EXAMPLE
         Get-XdrCloudAppsPolicy -Force
 
-        Forces a fresh retrieval of all policies, bypassing the cache.
+        Forces a fresh retrieval of the first page, bypassing the cache.
 
     .NOTES
         Requires an active XDR session established via Connect-XdrByEstsCookie.
@@ -213,7 +223,11 @@
         [Parameter(ParameterSetName = 'Typed')]
         [SupportsWildcards()]
         [ValidateNotNullOrEmpty()]
-        [string[]]$Name
+        [string[]]$Name,
+
+        [Parameter(ParameterSetName = 'Default')]
+        [Parameter(ParameterSetName = 'Typed')]
+        [switch]$All
     )
 
     begin {
@@ -447,8 +461,12 @@
         }
 
         # Create cache key based on parameters
-        $filterHash = if ($effectiveFilters.Count -gt 0) { ($effectiveFilters | ConvertTo-Json -Compress) } else { "none" }
+        $filterHash = if ($effectiveFilters.Count -gt 0) { ($effectiveFilters | ConvertTo-Json -Depth 10 -Compress) } else { "none" }
         $CacheKey = "${typeName}_${Limit}_${Skip}_${SortField}_${SortDirection}_${filterHash}"
+        if ($All) {
+            $CacheKey = "All_$CacheKey"
+            $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
+        }
 
         if (-not $Force) {
             $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
@@ -470,15 +488,49 @@
             sortField         = $SortField
         }
 
-        $jsonBody = $body | ConvertTo-Json -Depth 10
-
-        Write-Verbose "Retrieving policies from $Uri"
-        Write-Verbose "Request body: $jsonBody"
-
         try {
-            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $script:session -Headers $script:headers
+            if ($All) {
+                $records = [System.Collections.Generic.List[object]]::new()
+                $seen = [System.Collections.Generic.HashSet[string]]::new()
+                $pageCount = 0
+            }
 
-            $result = if ($null -ne $response.data) { $response.data } else { $response }
+            do {
+                $jsonBody = $body | ConvertTo-Json -Depth 10
+                Write-Verbose "Retrieving policies from $Uri at offset $($body.skip)"
+                if ($All) { Assert-XdrPortalConnection -Connection $connection }
+                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+
+                if (-not $All) {
+                    $result = $response
+                    if ($null -ne $response.data) { $result = $response.data }
+                    break
+                }
+
+                Assert-XdrPortalConnection -Connection $connection
+                if ($null -eq $response.data -or $response.hasNext -isnot [bool]) {
+                    throw 'Expected policy data and a Boolean hasNext flag.'
+                }
+                $page = @($response.data)
+                foreach ($policy in $page) {
+                    if ([string]::IsNullOrWhiteSpace($policy._id)) {
+                        throw 'Missing policy ID while paging.'
+                    }
+                    if (-not $seen.Add($policy._id)) {
+                        throw 'Repeated policy ID while paging. The result set may have changed.'
+                    }
+                    $records.Add($policy)
+                }
+
+                $pageCount++
+                if ($response.hasNext) {
+                    if ($page.Count -eq 0) { throw 'Empty policy page with hasNext set.' }
+                    if ($pageCount -ge 500) { throw 'Policy paging exceeded 500 requests. Increase -Limit.' }
+                    $body.skip = [int]($body.skip + $page.Count)
+                }
+            } while ($response.hasNext)
+
+            if ($All) { $result = $records.ToArray() }
 
             # Templates cache longer than policies
             $ttl = if ($Type -eq "Template") { 15 } else { 5 }

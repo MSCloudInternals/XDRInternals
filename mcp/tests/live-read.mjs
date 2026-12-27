@@ -73,7 +73,8 @@ if (!["browser", "software-passkey"].includes(authMode)) {
         const sample = await call("xdr_hunt_recent", { table: "DeviceInfo", pageSize: 2 }, 70_000);
         if (!Array.isArray(sample) || sample.length > 2 || sample.some(row => row.table !== "DeviceInfo")) throw new Error("invalid_recent_hunt");
         console.log(`live status=pass phase=device_info count=${sample.length}`);
-        for (const name of ["xdr_list_unified_rbac_role_definitions", "xdr_list_identity_sensors", "xdr_list_exposure_management_initiatives"]) {
+        for (const name of ["xdr_list_unified_rbac_role_definitions", "xdr_list_identity_sensors", "xdr_list_exposure_management_initiatives",
+            "xdr_list_custom_detection_rules", "xdr_list_alert_tuning_rules"]) {
             const rows = await call(name, { pageSize: 2 }, 70_000);
             if (!Array.isArray(rows) || rows.length > 2) throw new Error("invalid_page_result");
             console.log(`live status=pass phase=${name} count=${rows.length}`);

@@ -77,6 +77,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'list_endpoint_device_security_policies' { $null; break }
             'list_exposure_management_initiatives' { @{ pageSize = @(1, 50) }; break }
             'list_exposure_management_metrics' { @{ pageSize = @(1, 50) }; break }
+            'list_custom_detection_rules' { @{ pageSize = @(1, 50) }; break }
+            'list_alert_tuning_rules' { @{ pageSize = @(1, 50) }; break }
             'list_xspm_connectors' { @{ pageSize = @(1, 50) }; break }
             'list_incidents' { @{ days = @(1, 30); page = @(1, 10); pageSize = @(1, 50) }; break }
             'get_incident' { @{ incidentId = @(1, [int]::MaxValue) }; break }

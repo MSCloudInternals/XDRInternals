@@ -64,6 +64,13 @@
     .PARAMETER Force
         Bypasses the cache and retrieves fresh data from the API.
 
+    .PARAMETER Name
+        Matches name values on the requested page using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrCloudAppsPolicy -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrCloudAppsPolicy
 
@@ -200,7 +207,12 @@
         [hashtable]$Filters = @{},
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter(ParameterSetName = 'Default')]
+        [Parameter(ParameterSetName = 'Typed')]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -441,6 +453,9 @@
             $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
             if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
                 Write-Verbose "Returning cached policies"
+                if ($Name) {
+                    return Select-XdrByNamePattern -Records $cache.Value -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName
+                }
                 return $cache.Value | Add-XdrCloudAppsTypeName -TypeName $typeName
             }
         }
@@ -468,6 +483,9 @@
             $ttl = if ($Type -eq "Template") { 15 } else { 5 }
             Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes $ttl
 
+            if ($Name) {
+                return Select-XdrByNamePattern -Records $result -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName
+            }
             return $result | Add-XdrCloudAppsTypeName -TypeName $typeName
         } catch {
             $policyType = if ($Type) { "$Type " } else { "" }

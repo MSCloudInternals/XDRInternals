@@ -10,6 +10,13 @@
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
+    .PARAMETER Name
+        Matches Name values using case-insensitive wildcard patterns after caching.
+        Records matching multiple patterns are returned once in catalog order.
+
+    .EXAMPLE
+        Get-XdrAdvancedHuntingUnifiedDetectionRules -Name '*Security*', 'Admin?'
+
     .EXAMPLE
         Get-XdrAdvancedHuntingUnifiedDetectionRules
         Retrieves the Unified Detection Rules from Advanced Hunting.
@@ -26,7 +33,11 @@
     [CmdletBinding()]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [string[]]$Name
     )
 
     begin {
@@ -37,6 +48,7 @@
         $currentCacheValue = Get-XdrCache -CacheKey "GetXdrAdvancedHuntingUnifiedDetectionRules" -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached Get-XdrAdvancedHuntingUnifiedDetectionRules data"
+            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property Name }
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
@@ -51,6 +63,7 @@
         $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
 
         Set-XdrCache -CacheKey "GetXdrAdvancedHuntingUnifiedDetectionRules" -Value $result -TTLMinutes 30
+        if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property Name }
         return $result
     }
 

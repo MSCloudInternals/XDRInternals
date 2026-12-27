@@ -15,6 +15,9 @@
         The entity type. User identifies users, Computer identifies devices,
         DomainName identifies domains, and Subnet identifies IP addresses or subnets.
 
+    .PARAMETER Name
+        Matches SystemDisplayName against one or more case-insensitive wildcard patterns. Filters each entity payload and preserves empty groups.
+
     .EXAMPLE
         Get-XdrIdentityGlobalExclusion
 
@@ -33,7 +36,12 @@
         [Parameter()]
         [ValidateNotNullOrEmpty()]
         [ValidateSet('User', 'Computer', 'DomainName', 'Subnet')]
-        [string]$ExclusionType
+        [string]$ExclusionType,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     $explicit = $PSBoundParameters.ContainsKey('ExclusionType')
@@ -47,6 +55,9 @@
     $groups = [System.Collections.Generic.List[object]]::new()
     foreach ($wireType in $selectedTypes) {
         $entities = Get-XdrIdentityExclusionPageSet -Connection $connection -Scope Global -ExclusionType $wireType
+        if ($Name) {
+            $entities = @(Select-XdrByNamePattern -Records $entities -Name $Name -Property SystemDisplayName)
+        }
         if ($explicit) {
             return $entities
         }

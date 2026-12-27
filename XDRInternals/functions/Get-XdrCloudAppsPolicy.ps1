@@ -212,6 +212,7 @@
         [Parameter(ParameterSetName = 'Default')]
         [Parameter(ParameterSetName = 'Typed')]
         [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
         [string[]]$Name
     )
 

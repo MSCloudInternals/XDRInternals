@@ -34,6 +34,7 @@
 
         [Parameter()]
         [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
         [string[]]$Name
     )
 

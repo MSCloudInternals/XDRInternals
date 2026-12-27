@@ -36,7 +36,7 @@
         } -MockWith {
             $account = $WebSession.Cookies.GetCookies('https://security.microsoft.com/')['sccauth'].Value
             if ($account -notin 'account-a', 'account-b') { throw 'Fixture session rejected' }
-            @{ Tables = @($account) }
+            [pscustomobject]@{ Tables = @($account) }
         }
         Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-a 6>$null
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times 0
@@ -238,7 +238,7 @@
                     $Headers['x-tid'] -ceq 'fixture-b' -and $Headers['tenant-id'] -ceq 'fixture-b' -and
                     $WebSession.Cookies.GetCookies('https://security.microsoft.com/')['sccauth'].Value -ceq 'account-a'
             } -MockWith {
-                @{ Tables = @('destination-schema') }
+                [pscustomobject]@{ Tables = @('destination-schema') }
             }
 
             $null = Set-XdrConnectionSettings -SccAuth account-a -Xsrf token-a -TenantId fixture-b

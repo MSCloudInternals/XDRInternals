@@ -1,7 +1,9 @@
 ﻿Describe 'Defender rule catalog reads' -Tag 'Functions' {
     InModuleScope XDRInternals {
         BeforeEach {
-            $savedCache = $script:XdrCacheStore
+            $savedCache = @{}
+            $cache = $ExecutionContext.SessionState.PSVariable.Get('script:XdrCacheStore')
+            if ($null -ne $cache) { $savedCache.Value = $cache.Value }
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             Mock Invoke-WebRequest { throw 'Unexpected web request' }
@@ -9,7 +11,8 @@
         }
 
         AfterEach {
-            $script:XdrCacheStore = $savedCache
+            if ($savedCache.ContainsKey('Value')) { $script:XdrCacheStore = $savedCache.Value }
+            else { $ExecutionContext.SessionState.PSVariable.Remove('script:XdrCacheStore') }
             Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Method -ne 'Get' }
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
@@ -69,6 +72,7 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
             function Connect-RuleTenant ($Tenant) {
                 # Let setup discover the tenant for the same synthetic operator on each visit.
                 Set-XdrConnectionSettings -SccAuth 'fixture-operator' -Xsrf "fixture-$Tenant" -ErrorAction Stop 6>$null
+                Get-RuleFixtureTenant $script:session | Should -BeExactly $Tenant
                 $script:headers['x-tid'] | Should -BeExactly $tenantIds[$Tenant]
                 $script:headers['tenant-id'] | Should -BeExactly $tenantIds[$Tenant]
                 (Get-XdrCache -CacheKey XdrTenantId).Value | Should -BeExactly $tenantIds[$Tenant]
@@ -101,12 +105,15 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
             @{ Getter = 'Get-XdrSuppressionRule'; Field = 'RuleTitle' }
         ) {
             BeforeEach {
+                $variables = $ExecutionContext.SessionState.PSVariable
                 $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath'
                 $saved = @{}
-                foreach ($item in Get-Variable -Scope Script -Name $stateNames -ErrorAction SilentlyContinue) {
-                    $saved[$item.Name] = $item.Value
+                foreach ($name in $stateNames) {
+                    $path = "script:$name"
+                    $item = $variables.Get($path)
+                    if ($null -ne $item) { $saved[$path] = $item.Value }
+                    $variables.Set($path, $null)
                 }
-                Remove-Variable -Scope Script -Name $stateNames -ErrorAction SilentlyContinue
                 $script:XdrCacheStore = @{}
 
                 $portal = 'https://security.microsoft.com'
@@ -136,6 +143,12 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
                     }
                     if ($Uri.AbsoluteUri -ceq "$portal/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true" -and
                         $Method -in $null, 'Default', 'Get') {
+                        foreach ($selector in 'x-tid', 'tenant-id') {
+                            if ($Headers.Contains($selector) -and $tenantIds[$tenant] -cne $Headers[$selector]) {
+                                throw "Unexpected tenant selector '$selector' on discovery"
+                            }
+                        }
+                        # Count only valid requests so teardown detects swallowed errors.
                         $calls.Setup += $tenant
                         return @{ AuthInfo = @{ TenantId = $tenantIds[$tenant]; UserName = 'operator@example.invalid' } }
                     }
@@ -159,9 +172,10 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
             }
 
             AfterEach {
-                Remove-Variable -Scope Script -Name $stateNames -ErrorAction SilentlyContinue
-                foreach ($item in $saved.GetEnumerator()) {
-                    Set-Variable -Scope Script -Name $item.Key -Value $item.Value
+                foreach ($name in $stateNames) {
+                    $path = "script:$name"
+                    if ($saved.ContainsKey($path)) { $variables.Set($path, $saved[$path]) }
+                    else { $variables.Remove($path) }
                 }
                 Should -Invoke Invoke-XdrRedirectCapturingWebRequest -Exactly -Times 0
                 Should -Invoke Invoke-WebRequest -Exactly -Times $calls.Refresh.Length

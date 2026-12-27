@@ -25,6 +25,11 @@
     .PARAMETER Force
         Refreshes each selected scope for the active tenant.
 
+    .PARAMETER Name
+        Returns individual rules whose Name matches any case-insensitive wildcard
+        pattern in the selected Exclusions arrays. DefaultDeviceTag and Global
+        contain settings only and contribute no rules.
+
     .EXAMPLE
         Get-XdrConfigurationAttackDisruptionExclusion
 
@@ -52,7 +57,12 @@
         [string]$Scope,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     $deviceScopes = 'IP', 'DeviceTag', 'DefaultDeviceTag'
@@ -147,6 +157,12 @@
 
     Assert-XdrPortalConnection -Connection $connection
     foreach ($result in $results) {
-        $result
+        if ($Name) {
+            if ($result.Exclusions) {
+                Select-XdrByNamePattern -Records $result.Exclusions -Name $Name -Property Name
+            }
+        } else {
+            $result
+        }
     }
 }

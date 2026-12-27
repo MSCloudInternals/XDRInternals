@@ -21,6 +21,9 @@
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
+    .PARAMETER Name
+        Matches ruleName against one or more case-insensitive wildcard patterns.
+
     .EXAMPLE
         Get-XdrEndpointConfigurationCustomCollectionRule
         Retrieves all custom collection rules using cached data if available.
@@ -87,7 +90,12 @@
         [string]$Output = 'PSObject',
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -115,42 +123,39 @@
         }
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XDR Endpoint custom collection rules"
-            if ($Output -eq 'YAML') {
-                Write-Verbose "Converting custom collection rules to YAML format"
-                $yaml = ConvertTo-CustomCollectionYaml -Rules $currentCacheValue.Value
-                Assert-XdrPortalConnection -Connection $connection
-                return $yaml
-            }
-            Assert-XdrPortalConnection -Connection $connection
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Assert-XdrPortalConnection -Connection $connection
-            Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope
+            $result = $currentCacheValue.Value
         } else {
-            Write-Verbose "XDR Endpoint custom collection rules cache is missing or expired"
-        }
+            if ($Force) {
+                Write-Verbose "Force parameter specified, bypassing cache"
+                Assert-XdrPortalConnection -Connection $connection
+                Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope
+            } else {
+                Write-Verbose "XDR Endpoint custom collection rules cache is missing or expired"
+            }
 
-        try {
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
-            Write-Verbose "Retrieving XDR Endpoint custom collection rules"
+            try {
+                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
+                Write-Verbose "Retrieving XDR Endpoint custom collection rules"
+                Assert-XdrPortalConnection -Connection $connection
+                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
+            } catch {
+                Write-Error "Failed to retrieve custom collection rules: $_"
+                return
+            }
+
+            if ($null -eq $result) {
+                $result = @()
+            }
+
+            Write-Verbose "Retrieved $($result.Count) custom collection rule(s)"
+
             Assert-XdrPortalConnection -Connection $connection
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
-        } catch {
-            Write-Error "Failed to retrieve custom collection rules: $_"
-            return
+            Set-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -Value $result -TTLMinutes 30
         }
 
-        if ($null -eq $result) {
-            $result = @()
+        if ($Name) {
+            $result = @(Select-XdrByNamePattern -Records $result -Name $Name -Property ruleName)
         }
-
-        Write-Verbose "Retrieved $($result.Count) custom collection rule(s)"
-
-        Assert-XdrPortalConnection -Connection $connection
-        Set-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -Value $result -TTLMinutes 30
-
-        # If YAML output is requested, convert to YAML format
         if ($Output -eq 'YAML') {
             Write-Verbose "Converting custom collection rules to YAML format"
             $yaml = ConvertTo-CustomCollectionYaml -Rules $result

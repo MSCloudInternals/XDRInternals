@@ -11,6 +11,9 @@
     .PARAMETER Force
         Bypasses the cache and forces a fresh retrieval from the API.
 
+    .PARAMETER Name
+        Matches ruleName against one or more case-insensitive wildcard patterns.
+
     .EXAMPLE
         Get-XdrConfigurationAssetRuleManagement
         Retrieves the asset rule management configuration using cached data if available.
@@ -26,7 +29,12 @@
     [CmdletBinding()]
     param (
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     begin {
@@ -37,6 +45,7 @@
         $currentCacheValue = Get-XdrCache -CacheKey "XdrAssetRuleManagementConfiguration" -ErrorAction SilentlyContinue
         if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
             Write-Verbose "Using cached XDR asset rule management configuration"
+            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property ruleName }
             return $currentCacheValue.Value
         } elseif ($Force) {
             Write-Verbose "Force parameter specified, bypassing cache"
@@ -54,6 +63,7 @@
             $assetRules = $result.rules
 
             Set-XdrCache -CacheKey "XdrAssetRuleManagementConfiguration" -Value $assetRules -TTLMinutes 30
+            if ($Name) { return Select-XdrByNamePattern -Records $assetRules -Name $Name -Property ruleName }
             return $assetRules
         } catch {
             Write-Error "Failed to retrieve asset rule management configuration: $_"

@@ -27,6 +27,9 @@
         The entity type. User identifies users, Computer identifies devices,
         DomainName identifies domains, and Subnet identifies IP addresses or subnets.
 
+    .PARAMETER Name
+        Matches SecurityAlertTypeName against one or more case-insensitive wildcard patterns. Available only in catalog mode.
+
     .EXAMPLE
         Get-XdrIdentityDetectionExclusion
 
@@ -61,7 +64,12 @@
         [Parameter(ParameterSetName = 'Detection')]
         [ValidateNotNullOrEmpty()]
         [ValidateSet('User', 'Computer', 'DomainName', 'Subnet')]
-        [string]$ExclusionType
+        [string]$ExclusionType,
+
+        [Parameter(ParameterSetName = 'Catalog')]
+        [SupportsWildcards()]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Name
     )
 
     if ($PSBoundParameters.ContainsKey('ListDetections') -and -not $ListDetections) {
@@ -87,6 +95,7 @@
                 }
             })
         }
+        if ($Name) { return Select-XdrByNamePattern -Records $catalog -Name $Name -Property SecurityAlertTypeName }
         return $catalog
     }
 

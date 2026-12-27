@@ -42,7 +42,8 @@
                 $fixture.Module = Get-Module XDRInternals
                 & $fixture.Module {
                     if ((Get-Command Invoke-RestMethod).Definition -ne 'Invoke-FixtureRest' -or
-                        (Get-Command Invoke-WebRequest).Definition -ne 'Invoke-FixtureRefresh') { Block-UnexpectedCall }
+                        (Get-Command Invoke-WebRequest).Definition -ne 'Invoke-FixtureRefresh' -or
+                        (Get-Command Invoke-XdrRedirectCapturingWebRequest).Definition -ne 'Block-UnexpectedCall') { Block-UnexpectedCall }
                     Set-XdrConnectionSettings -TenantId $env:XDR_MCP_TENANT_ID -SccAuth fixture -Xsrf synthetic
                     Set-XdrCache -CacheKey Unrelated -TenantId $fixture.OtherTenant -Value 'present' -TTLMinutes 30
                     if ((Get-XdrCache -CacheKey Unrelated -TenantId $fixture.OtherTenant).Value -ne 'present') { throw 'Seed failed' }
@@ -118,6 +119,7 @@
             Set-Alias Connect-XdrBySoftwarePasskey Block-UnexpectedCall -Option Constant,AllScope
             Set-Alias Invoke-WebRequest Invoke-FixtureRefresh -Option Constant,AllScope
             Set-Alias Invoke-RestMethod Invoke-FixtureRest -Option Constant,AllScope
+            Set-Alias Invoke-XdrRedirectCapturingWebRequest Block-UnexpectedCall -Option Constant,AllScope
             if ((Get-Alias Connect-XdrByBrowser).Definition -ne 'Connect-FixtureOperator' -or
                 (Get-Alias Connect-XdrBySoftwarePasskey).Definition -ne 'Block-UnexpectedCall') { throw 'Missing sign-in guard' }
 

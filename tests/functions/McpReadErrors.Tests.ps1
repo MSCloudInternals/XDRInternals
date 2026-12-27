@@ -11,8 +11,9 @@
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrCache { $null } -ModuleName XDRInternals
         Mock Set-XdrCache { throw 'Failed reads must not populate the cache' } -ModuleName XDRInternals
+        $mcpHttp = @{}
         Mock Invoke-RestMethod {
-            $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]$global:__pester_data.McpHttpStatus)
+            $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]$mcpHttp.Status)
             $exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new('Request for incident 401 failed.', $response)
             $failure = [System.Management.Automation.ErrorRecord]::new($exception, 'SyntheticHttpFailure', 'InvalidOperation', $null)
             $failure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":"Access denied"}')
@@ -36,7 +37,7 @@
         param($Name, $Command, $Arguments)
 
         foreach ($statusCode in @(401, 403, 404, 500)) {
-            $global:__pester_data.McpHttpStatus = $statusCode
+            $mcpHttp.Status = $statusCode
             $failure = $null
             try { & $Command @Arguments -ErrorAction Stop } catch { $failure = $_ }
 

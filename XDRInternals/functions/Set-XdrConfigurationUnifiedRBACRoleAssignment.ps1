@@ -16,10 +16,16 @@
         Name shown in Defender.
 
     .PARAMETER AppScopeIds
-        Application scope IDs. Creation defaults to All.
+        Application scope IDs. Omit to preserve current scopes.
 
     .PARAMETER Scopes
         Scope entries for this assignment.
+
+    .PARAMETER PrincipalId
+        Principal GUIDs used to build assignees. Replaces the full list. Cannot be combined with -Assignees.
+
+    .PARAMETER PrincipalType
+        Choose User or Group for all PrincipalId entries. Defaults to User.
 
     .PARAMETER Assignees
         Portal assignee records.
@@ -42,31 +48,47 @@
     .EXAMPLE
         Set-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -RoleAssignmentId $assignment.Id -DisplayName 'Audit readers'
     #>
-    [CmdletBinding(SupportsShouldProcess = $true)]
+    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Explicit', SupportsShouldProcess = $true)]
     [OutputType([pscustomobject])]
     param (
-        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 0, Mandatory, ValueFromPipelineByPropertyName)]
         [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
         [string]$RoleDefinitionId,
 
-        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 1, Mandatory, ValueFromPipelineByPropertyName)]
         [Alias('Id')]
         [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
         [string]$RoleAssignmentId,
 
+        [Parameter(Position = 2)]
         [ValidateNotNullOrEmpty()]
         [string]$DisplayName,
 
+        [Parameter(Position = 3)]
         [string[]]$AppScopeIds,
 
+        [Parameter(Position = 4)]
         [object[]]$Scopes,
 
+        [Parameter(Mandatory, ParameterSetName = 'Friendly')]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
+        [string[]]$PrincipalId,
+
+        [Parameter(ParameterSetName = 'Friendly')]
+        [ValidateSet('User', 'Group')]
+        [string]$PrincipalType = 'User',
+
+        [Parameter(Position = 5, ParameterSetName = 'Explicit')]
         [object[]]$Assignees,
 
+        [Parameter(Position = 6)]
         [object[]]$DataCollections,
 
+        [Parameter(Position = 7)]
         [string[]]$AllowedLabelIds,
 
+        [Parameter(Position = 8)]
         [string[]]$RestrictedLabelIds
     )
 
@@ -77,7 +99,7 @@
 
     process {
         $fields = 'DisplayName', 'AppScopeIds', 'Scopes', 'Assignees', 'DataCollections', 'AllowedLabelIds', 'RestrictedLabelIds'
-        if (-not ($fields | Where-Object { $PSBoundParameters.ContainsKey($_) })) {
+        if ($PSCmdlet.ParameterSetName -ne 'Friendly' -and -not ($fields | Where-Object { $PSBoundParameters.ContainsKey($_) })) {
             throw 'Specify at least one field to update.'
         }
 
@@ -91,6 +113,9 @@
                 $key = $field.Substring(0, 1).ToLowerInvariant() + $field.Substring(1)
                 $value = $current.$field
                 if ($PSBoundParameters.ContainsKey($field)) { $value = $PSBoundParameters[$field] }
+                if ($field -eq 'Assignees' -and $PSCmdlet.ParameterSetName -eq 'Friendly') {
+                    $value = @(foreach ($id in $PrincipalId) { @{ id = $id; type = $PrincipalType } })
+                }
                 if ($field -eq 'DisplayName') {
                     if ([string]::IsNullOrWhiteSpace($value)) { throw 'Missing assignment display name.' }
                     $payload[$key] = $value

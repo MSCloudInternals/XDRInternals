@@ -6,6 +6,10 @@
     .DESCRIPTION
         Grants the role to principals using the supplied scopes.
 
+        Earlier versions accepted -PrincipalId as an abbreviation for -PrincipalIds.
+        Now -PrincipalId generates assignee records. If you supply -Assignees,
+        spell out -PrincipalIds to keep using your explicit records.
+
     .PARAMETER RoleDefinitionId
         UUID of the role definition.
 
@@ -20,6 +24,12 @@
 
     .PARAMETER Scopes
         Scope entries for this assignment.
+
+    .PARAMETER PrincipalId
+        Principal GUIDs used to build assignees. Replaces the full list. Cannot be combined with Assignees or PrincipalIds.
+
+    .PARAMETER PrincipalType
+        Choose User or Group for all PrincipalId entries. Defaults to User.
 
     .PARAMETER Assignees
         Portal assignee records.
@@ -40,34 +50,49 @@
         Prompts for confirmation before sending the change.
 
     .EXAMPLE
-        New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalIds $group.Id
+        New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalId $group.Id -PrincipalType Group
     #>
-    [CmdletBinding(SupportsShouldProcess = $true)]
+    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Explicit', SupportsShouldProcess = $true)]
     [OutputType([pscustomobject])]
     param (
-        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 0, Mandatory, ValueFromPipelineByPropertyName)]
         [Alias('Id')]
         [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
         [string]$RoleDefinitionId,
 
-        [Parameter(Mandatory)]
+        [Parameter(Position = 1, Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$DisplayName,
 
-        [Parameter(Mandatory)]
+        [Parameter(Position = 2, Mandatory, ParameterSetName = 'Explicit')]
         [ValidateNotNullOrEmpty()]
         [string[]]$PrincipalIds,
 
+        [Parameter(Position = 3)]
         [string[]]$AppScopeIds = @('All'),
 
+        [Parameter(Position = 4)]
         [object[]]$Scopes = @(),
 
+        [Parameter(Mandatory, ParameterSetName = 'Friendly')]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
+        [string[]]$PrincipalId,
+
+        [Parameter(ParameterSetName = 'Friendly')]
+        [ValidateSet('User', 'Group')]
+        [string]$PrincipalType = 'User',
+
+        [Parameter(Position = 5, ParameterSetName = 'Explicit')]
         [object[]]$Assignees = @(),
 
+        [Parameter(Position = 6)]
         [object[]]$DataCollections = @(),
 
+        [Parameter(Position = 7)]
         [string[]]$AllowedLabelIds = @(),
 
+        [Parameter(Position = 8)]
         [string[]]$RestrictedLabelIds = @()
     )
 
@@ -78,6 +103,10 @@
 
     process {
         if ($PSCmdlet.ShouldProcess($DisplayName, 'Create Unified RBAC role assignment')) {
+            if ($PSCmdlet.ParameterSetName -eq 'Friendly') {
+                $PrincipalIds = $PrincipalId
+                $Assignees = @(foreach ($id in $PrincipalId) { @{ id = $id; type = $PrincipalType } })
+            }
             $payload = @{
                 displayName = $DisplayName
                 id = ''

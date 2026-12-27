@@ -19,7 +19,7 @@
         Resource actions to grant as a single permission entry.
 
     .PARAMETER IsEnabled
-        Whether the role is enabled. Creation defaults to true.
+        Whether the role is enabled. Omit to preserve the current setting.
 
     .PARAMETER WhatIf
         Shows the proposed change without sending it to Defender.
@@ -65,10 +65,18 @@
                 throw 'Cannot change a read-only or unverified role definition.'
             }
 
-            $payload = @{ id = $RoleDefinitionId }
+            # Defender enables disabled roles when isEnabled is omitted from PATCH.
+            $enabled = $IsEnabled
+            if (-not $PSBoundParameters.ContainsKey('IsEnabled')) {
+                $enabled = $roles[0].isEnabled
+                if ($enabled -isnot [bool]) {
+                    throw 'Cannot preserve isEnabled because the current role lacks a boolean isEnabled value.'
+                }
+            }
+
+            $payload = @{ id = $RoleDefinitionId; isEnabled = $enabled }
             if ($PSBoundParameters.ContainsKey('DisplayName')) { $payload.displayName = $DisplayName }
             if ($PSBoundParameters.ContainsKey('Description')) { $payload.description = $Description }
-            if ($PSBoundParameters.ContainsKey('IsEnabled')) { $payload.isEnabled = $IsEnabled }
             if ($PSBoundParameters.ContainsKey('AllowedResourceActions')) {
                 $payload.rolePermissions = @(@{ allowedResourceActions = @($AllowedResourceActions) })
             }

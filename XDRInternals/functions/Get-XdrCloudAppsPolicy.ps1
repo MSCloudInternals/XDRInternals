@@ -52,7 +52,8 @@
     .PARAMETER All
         Fetches all remaining pages starting at -Skip, using -Limit as the page size.
         Stops with an error if paging is inconsistent or requires more than 500 requests.
-        Only complete lists are cached, separately from single pages.
+        Each page must contain an array of policies with unique, nonblank string or integer IDs.
+        Only complete lists are cached, separately from single pages for the active tenant.
 
     .PARAMETER Skip
         The number of policies to skip for pagination. Default is 0.
@@ -465,13 +466,16 @@
         $CacheKey = "${typeName}_${Limit}_${Skip}_${SortField}_${SortDirection}_${filterHash}"
         if ($All) {
             $CacheKey = "All_$CacheKey"
-            $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         }
 
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
+        $cacheScope = @{ TenantId = $connection.CacheTenantId; ExactTenant = $true }
+
         if (-not $Force) {
-            $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
+            $cache = Get-XdrCache -CacheKey $CacheKey @cacheScope -ErrorAction SilentlyContinue
             if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
                 Write-Verbose "Returning cached policies"
+                Assert-XdrPortalConnection -Connection $connection
                 if ($Name) {
                     return Select-XdrByNamePattern -Records $cache.Value -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName
                 }
@@ -498,8 +502,8 @@
             do {
                 $jsonBody = $body | ConvertTo-Json -Depth 10
                 Write-Verbose "Retrieving policies from $Uri at offset $($body.skip)"
-                if ($All) { Assert-XdrPortalConnection -Connection $connection }
-                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
+                Assert-XdrPortalConnection -Connection $connection
+                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
 
                 if (-not $All) {
                     $result = $response
@@ -508,15 +512,22 @@
                 }
 
                 Assert-XdrPortalConnection -Connection $connection
-                if ($null -eq $response.data -or $response.hasNext -isnot [bool]) {
-                    throw 'Expected policy data and a Boolean hasNext flag.'
+                if ($response.data -isnot [array] -or $response.hasNext -isnot [bool]) {
+                    throw 'Expected a policy data array and a Boolean hasNext flag.'
                 }
-                $page = @($response.data)
+                $page = $response.data
                 foreach ($policy in $page) {
-                    if ([string]::IsNullOrWhiteSpace($policy._id)) {
-                        throw 'Missing policy ID while paging.'
+                    # Reject nested arrays before PowerShell enumerates their _id properties.
+                    if ($policy -isnot [System.Collections.IDictionary] -and
+                        $policy -isnot [System.Management.Automation.PSCustomObject]) {
+                        throw 'Expected a policy object in the data page.'
                     }
-                    if (-not $seen.Add($policy._id)) {
+                    $recordId = $policy._id
+                    $isInteger = $recordId -is [int] -or $recordId -is [long] -or $recordId -is [bigint]
+                    if (-not $isInteger -and ($recordId -isnot [string] -or [string]::IsNullOrWhiteSpace($recordId))) {
+                        throw 'Missing or invalid policy ID while paging.'
+                    }
+                    if (-not $seen.Add([string]$recordId)) {
                         throw 'Repeated policy ID while paging. The result set may have changed.'
                     }
                     $records.Add($policy)
@@ -534,7 +545,9 @@
 
             # Templates cache longer than policies
             $ttl = if ($Type -eq "Template") { 15 } else { 5 }
-            Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes $ttl
+            Assert-XdrPortalConnection -Connection $connection
+            Set-XdrCache -CacheKey $CacheKey @cacheScope -Value $result -TTLMinutes $ttl
+            Assert-XdrPortalConnection -Connection $connection
 
             if ($Name) {
                 return Select-XdrByNamePattern -Records $result -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName

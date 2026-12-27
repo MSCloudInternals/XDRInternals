@@ -365,3 +365,84 @@ Describe 'Partial response headers over the native portal transport' -Tag 'Funct
         }
     }
 }
+
+Describe 'Desktop portal settings JSON fallback' -Tag 'Functions' {
+    InModuleScope XDRInternals {
+        BeforeAll {
+            # Force only the runtime capability probe off, even on .NET 10.
+            $source = (Get-Command Get-XdrPortalSettingsObject).ScriptBlock.ToString()
+            $probe = "'System.Text.Json.JsonDocumentOptions' -as [type]"
+            $source.Contains($probe) | Should -BeTrue
+            $fallback = [scriptblock]::Create($source.Replace($probe, '$null'))
+
+            function Read-FixtureSetting {
+                param([string]$JsonText)
+                $reply = @{ StatusCode = 200; Content = $JsonText }
+                Mock Invoke-XdrPortalRequest { $reply }
+                & $fallback -Uri 'https://example.invalid/settings' -Connection ([pscustomobject]@{}) -SettingName 'fixture'
+            }
+        }
+
+        It 'preserves both Int64 limits exactly' {
+            $result = Read-FixtureSetting -JsonText '{"min":-9223372036854775808,"max":9223372036854775807}'
+            $result.min | Should -BeOfType ([long])
+            $result.max | Should -BeOfType ([long])
+            $result.min.ToString() | Should -BeExactly '-9223372036854775808'
+            $result.max.ToString() | Should -BeExactly '9223372036854775807'
+        }
+
+        It 'accepts 64 levels including the root and rejects level 65' {
+            $json = '{"items":' + ('[' * 63) + '0' + (']' * 63) + '}'
+            (Read-FixtureSetting -JsonText $json).items.Length | Should -Be 1
+            $json = '{"items":' + ('[' * 64) + '0' + (']' * 64) + '}'
+            { Read-FixtureSetting -JsonText $json } | Should -Throw '*contained invalid JSON*'
+        }
+
+        It 'preserves DeviceTag arrays, escaped strings, numbers, nulls and string dates' {
+            $fixtureJson = ' {"ExclusionType":"DeviceTag","Exclusions":[{"Name":"A\"B\\C\/D","Date":"2026-01-01T00:00:00Z","Values":[[],[null],true,false,-1,2.5e2]}],"Other":{"Name":"\u0041"}} '
+            $result = Read-FixtureSetting -JsonText $fixtureJson
+            $result.ExclusionType | Should -BeExactly 'DeviceTag'
+            $result.Exclusions.GetType().IsArray | Should -BeTrue
+            $rule = $result.Exclusions[0]
+            $rule.Name | Should -BeExactly 'A"B\C/D'
+            $rule.Date | Should -BeOfType ([string])
+            $rule.Date | Should -BeExactly '2026-01-01T00:00:00Z'
+            $rule.Values[0].Length | Should -Be 0
+            $rule.Values[1].Length | Should -Be 1
+            $rule.Values[1][0] | Should -BeNullOrEmpty
+            ($rule.Values[2..5] -join ',') | Should -Be 'True,False,-1,250'
+            $result.Other.Name | Should -BeExactly 'A'
+        }
+
+        It 'does not unwrap a non-object root <fixtureJson>' -ForEach @(
+            @{ fixtureJson = '[{"Name":"fixture"}]' }
+            @{ fixtureJson = 'null' }
+            @{ fixtureJson = '"fixture"' }
+            @{ fixtureJson = 'true' }
+        ) {
+            @(Read-FixtureSetting -JsonText $fixtureJson).Count | Should -Be 0
+        }
+
+        It 'rejects invalid JSON without leaking content for <fixtureJson>' -ForEach @(
+            @{ fixtureJson = '{"private":1,"private":2}' }
+            @{ fixtureJson = '{"private":1,"pr\u0069vate":2}' }
+            @{ fixtureJson = '{"items":[{"private":null,"private":true}]}' }
+            @{ fixtureJson = '{"items":[{"private":null,"pr\u0069vate":true}]}' }
+            @{ fixtureJson = '{"private":1} junk' }
+            @{ fixtureJson = '{"private":1}{}' }
+            @{ fixtureJson = '{"private":1,}' }
+            @{ fixtureJson = '{"private":[1,]}' }
+            @{ fixtureJson = '{"private":01}' }
+            @{ fixtureJson = '{"private":9223372036854775808}' }
+            @{ fixtureJson = '{"private":-9223372036854775809}' }
+            @{ fixtureJson = '{"private":1e999}' }
+            @{ fixtureJson = '{"private":"\x20"}' }
+            @{ fixtureJson = '{"private":/*comment*/true}' }
+            @{ fixtureJson = '{"private":' }
+            @{ fixtureJson = '' }
+        ) {
+            $errorRecord = { Read-FixtureSetting -JsonText $fixtureJson } | Should -Throw -PassThru
+            $errorRecord.Exception.Message | Should -BeExactly 'The Defender XDR fixture response contained invalid JSON.'
+        }
+    }
+}

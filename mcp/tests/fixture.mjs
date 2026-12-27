@@ -31,6 +31,8 @@ export const inventoryCases = [
     ["xdr_list_endpoint_device_security_policies", "list_endpoint_device_security_policies", { deviceId, page: 1, pageSize: 1 }],
     ["xdr_list_exposure_management_initiatives", "list_exposure_management_initiatives", { pageSize: 1 }],
     ["xdr_list_exposure_management_metrics", "list_exposure_management_metrics", { pageSize: 1 }],
+    ["xdr_list_custom_detection_rules", "list_custom_detection_rules", { pageSize: 1 }],
+    ["xdr_list_alert_tuning_rules", "list_alert_tuning_rules", { pageSize: 1 }],
     ["xdr_list_xspm_connectors", "list_xspm_connectors", { pageSize: 1 }],
 ];
 

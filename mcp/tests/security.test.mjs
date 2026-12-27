@@ -926,6 +926,12 @@ test("network selectors require scalar kind and canonical IPv4", () => {
 test("inventory rejects invalid selectors, page limits and file arguments at both boundaries", async () => {
     const invalid = inventoryCases.flatMap(([, operation, args]) => {
         const inputs = [{ ...args, OutputPath: "forbidden" }, { ...args, pageSize: 51 }];
+        if (operation.endsWith("_rules")) {
+            inputs.push({}, { pageSize: 0 }, { pageSize: 1.5 }, { pageSize: "1" }, { PageSize: 1 });
+            for (const key of ["query", "conditions", "name", "force", "uri", "action"]) {
+                inputs.push({ ...args, [key]: "private" });
+            }
+        }
         for (const key of Object.keys(args)) inputs.push({ ...args, [key]: "invalid/path" });
         return inputs.map(args => ({ operation, args }));
     });
@@ -979,4 +985,17 @@ test("device policy context must come from the requested machine", () => {
         { id: "2", operation: "list_endpoint_device_security_policies", args: { deviceId: "a".repeat(40), page: 1, pageSize: 1, isManagedByMde: true } },
     ]);
     assert.deepEqual(responses.map(r => r.error), ["invalid_response", "invalid_arguments"]);
+});
+
+test("rule catalogs project only governance fields and fail closed on malformed rows", () => {
+    const results = runHost(["list_custom_detection_rules", "list_alert_tuning_rules"]
+        .flatMap(operation => [2, 50].map(pageSize => ({ operation, args: { pageSize } })))
+        .map((request, i) => ({ ...request, id: String(i + 1) })));
+    assert.deepEqual(results[0].data, [{ id: "42", isEnabled: false }, { id: "43", isEnabled: null }]);
+    assert.deepEqual(results[2].data, [
+        { id: "12345678-1234-1234-1234-123456789abc", isEnabled: true, isSilent: false },
+        { id: "44", isEnabled: null, isSilent: true },
+    ]);
+    for (const i of [1, 3]) assert.equal(results[i].error, "invalid_response");
+    assert.doesNotMatch(JSON.stringify(results), /private/);
 });

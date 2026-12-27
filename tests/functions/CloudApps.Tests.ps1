@@ -201,6 +201,7 @@
     It 'skips null entries when returning cached typed policy arrays' {
         $cachedPolicy = [pscustomobject]@{ name = 'Shadow IT policy' }
         Mock Get-XdrCache {
+            if ($CacheKey -eq 'XdrTenantId') { return [pscustomobject]@{ Value = 'tenant-a' } }
             [pscustomobject]@{
                 NotValidAfter = (Get-Date).AddMinutes(5)
                 Value         = @(

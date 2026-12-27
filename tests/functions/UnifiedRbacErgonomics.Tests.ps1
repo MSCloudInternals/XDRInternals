@@ -106,6 +106,44 @@
             if ($Verb -eq 'Set') { $options.RoleAssignmentId = $assignment }
         }
 
+        It 'keeps both friendly parameters named only' {
+            $friendly = (Get-Command $script:command).ParameterSets | Where-Object Name -eq 'Friendly'
+            foreach ($parameter in 'PrincipalId', 'PrincipalType') {
+                ($friendly.Parameters | Where-Object Name -eq $parameter).Position | Should -Be ([int]::MinValue)
+            }
+        }
+
+        It 'binds the original three positional arguments with WhatIf' {
+            if ($Verb -eq 'New') {
+                & $script:command $script:role Readers $script:principal -WhatIf
+            } else {
+                & $script:command $script:role $assignment Readers -WhatIf
+            }
+            Should -Invoke Invoke-XdrPortalWriteRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
+
+        It 'preserves all nine original positional arguments in the write payload' {
+            $scope = @{ scopeValue = 'scope' }
+            $assignee = @{ id = $script:principal; displayName = 'Original' }
+            $collection = @{ id = 'collection' }
+            if ($Verb -eq 'New') {
+                & $script:command $script:role Readers $script:principal App $scope $assignee $collection Allow Restrict
+            } else {
+                & $script:command $script:role $assignment Readers App $scope $assignee $collection Allow Restrict
+            }
+            $body = $fixture.Body | ConvertFrom-Json
+            $body.roleDefinitionId | Should -Be $script:role
+            if ($Verb -eq 'New') { $body.principalIds[0] | Should -Be $script:principal }
+            else { $body.id | Should -Be $assignment }
+            $body.displayName | Should -Be 'Readers'
+            $body.appScopeIds[0] | Should -Be 'App'
+            $body.scopes[0].scopeValue | Should -Be 'scope'
+            $body.assignees[0].displayName | Should -Be 'Original'
+            $body.dataCollections[0].id | Should -Be 'collection'
+            $body.allowedLabelIds[0] | Should -Be 'Allow'
+            $body.restrictedLabelIds[0] | Should -Be 'Restrict'
+        }
+
         It 'sends a minimal user array via the protected write path' {
             & $script:command @options -PrincipalId $script:principal
             $body = $fixture.Body | ConvertFrom-Json

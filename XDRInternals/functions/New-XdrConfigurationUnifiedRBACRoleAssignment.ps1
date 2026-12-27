@@ -48,24 +48,26 @@
     .EXAMPLE
         New-XdrConfigurationUnifiedRBACRoleAssignment -RoleDefinitionId $role.Id -DisplayName 'Audit readers' -PrincipalId $group.Id -PrincipalType Group
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Explicit', SupportsShouldProcess = $true)]
+    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Explicit', SupportsShouldProcess = $true)]
     [OutputType([pscustomobject])]
     param (
-        [Parameter(Mandatory, ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 0, Mandatory, ValueFromPipelineByPropertyName)]
         [Alias('Id')]
         [ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z')]
         [string]$RoleDefinitionId,
 
-        [Parameter(Mandatory)]
+        [Parameter(Position = 1, Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$DisplayName,
 
-        [Parameter(Mandatory, ParameterSetName = 'Explicit')]
+        [Parameter(Position = 2, Mandatory, ParameterSetName = 'Explicit')]
         [ValidateNotNullOrEmpty()]
         [string[]]$PrincipalIds,
 
+        [Parameter(Position = 3)]
         [string[]]$AppScopeIds = @('All'),
 
+        [Parameter(Position = 4)]
         [object[]]$Scopes = @(),
 
         [Parameter(Mandatory, ParameterSetName = 'Friendly')]
@@ -77,13 +79,16 @@
         [ValidateSet('User', 'Group', 'ServicePrincipal')]
         [string]$PrincipalType = 'User',
 
-        [Parameter(ParameterSetName = 'Explicit')]
+        [Parameter(Position = 5, ParameterSetName = 'Explicit')]
         [object[]]$Assignees = @(),
 
+        [Parameter(Position = 6)]
         [object[]]$DataCollections = @(),
 
+        [Parameter(Position = 7)]
         [string[]]$AllowedLabelIds = @(),
 
+        [Parameter(Position = 8)]
         [string[]]$RestrictedLabelIds = @()
     )
 

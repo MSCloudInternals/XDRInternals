@@ -27,6 +27,49 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
         }
     }
 
+    It 'loads one catalog per pipeline and keeps report selectors and cached results separate' {
+        InModuleScope XDRInternals {
+            $definitions = Get-XdrReportCatalog
+            Mock Get-XdrReportCatalog { $definitions }
+            $responses = @{}
+            Mock Get-XdrCache { $responses[$CacheKey] }
+            Mock Set-XdrCache {
+                $responses[$CacheKey] = @{ NotValidAfter = (Get-Date).AddMinutes(30); Value = $Value }
+            }
+            Mock Invoke-RestMethod {
+                [pscustomobject]@{ Provider = [System.Web.HttpUtility]::ParseQueryString(([uri]$Uri).Query)['dataProviders'] }
+            }
+            $reports = @(
+                [pscustomobject]@{ Name = 'MonthlySecurity.SecureScore' }
+                [pscustomobject]@{ Name = 'MonthlySecurity.Incidents' }
+                [pscustomobject]@{ Name = 'monthlysecurity.securescore' }
+            )
+            $rows = @($reports | Get-XdrReport)
+            ($rows.Provider -join ',') | Should -BeExactly 'SecureScore,Incidents,SecureScore'
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 1
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+
+            (Get-XdrReport -Name 'MonthlySecurity.Incidents').Provider | Should -BeExactly 'Incidents'
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 2
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+        }
+    }
+
+    It 'loads the catalog only on input and rejects unknown names before refreshing the connection' {
+        InModuleScope XDRInternals {
+            $definitions = Get-XdrReportCatalog
+            Mock Get-XdrReportCatalog { $definitions }
+            @() | Get-XdrReport
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 0
+
+            $valid = [pscustomobject]@{ Name = 'MonthlySecurity.SecureScore' }
+            $missing = [pscustomobject]@{ Name = 'Missing' }
+            { $valid, $missing | Get-XdrReport } | Should -Throw "*Unknown report 'Missing'*"
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 1
+            Should -Invoke Update-XdrConnectionSettings -Exactly -Times 1
+        }
+    }
+
     It 'rejects unknown report names and query parameters before connecting' {
         { Get-XdrReport -Name 'Missing' } | Should -Throw '*Unknown report*'
         { Get-XdrReport -Name 'Hunting.Quota' -Parameters @{ unexpected = 'value' } } | Should -Throw '*Unknown query*'

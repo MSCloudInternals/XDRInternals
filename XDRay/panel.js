@@ -1,12 +1,32 @@
-﻿let cmdletMapping = [];
-let capturedRequests = [];
+﻿let capturedRequests = [];
+const cmdletRoutes = [];
+const reportRoutes = new Map();
 
-// Load mapping
+function reportRouteKey(method, path) {
+    return method.toLowerCase() + ' ' + path.toLowerCase();
+}
+
+function loadCmdletMapping(mappings) {
+    cmdletRoutes.length = 0;
+    reportRoutes.clear();
+    for (const map of mappings) {
+        const api = new URL(map.ApiUri);
+        if (map.Cmdlet === 'Get-XdrReport') {
+            if (map.ReportBinary) continue;
+            // A report endpoint can serve several ordered query or body variants.
+            const key = reportRouteKey(map.Method, api.pathname);
+            if (!reportRoutes.has(key)) reportRoutes.set(key, []);
+            reportRoutes.get(key).push(map);
+        } else {
+            const pattern = '^' + api.pathname.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
+            cmdletRoutes.push({ map, api, regex: new RegExp(pattern, 'i') });
+        }
+    }
+}
+
 fetch('CmdletApiMapping.json')
     .then(response => response.json())
-    .then(data => {
-        cmdletMapping = data;
-    })
+    .then(loadCmdletMapping)
     .catch(err => console.error('Failed to load mapping', err));
 
 // Add disclaimer on load
@@ -35,9 +55,8 @@ chrome.devtools.network.onRequestFinished.addListener(request => {
 function findReportMapping(url, method, body) {
     const path = getDefenderRequestPath(url);
     if (!path) return null;
-    return cmdletMapping.find(map => map.Cmdlet === 'Get-XdrReport' && !map.ReportBinary &&
-        new URL(map.ApiUri).pathname.toLowerCase() === path.toLowerCase() &&
-        map.Method.toLowerCase() === method.toLowerCase() &&
+    const candidates = reportRoutes.get(reportRouteKey(method, path));
+    return candidates?.find(map =>
         Object.entries(map.QueryMatch || {}).every(([key, value]) => url.searchParams.getAll(key).length === 1 && url.searchParams.get(key) === value) &&
         Object.entries(map.BodyMatch || {}).every(([key, value]) => {
             let actualValue = body;
@@ -84,8 +103,7 @@ function processRequest(request) {
     let matchedApiUri;
     let matchedReport = null;
 
-    for (const map of cmdletMapping) {
-        if (map.Cmdlet === 'Get-XdrReport') continue;
+    for (const { map, api, regex } of cmdletRoutes) {
         if (map.Method && map.Method !== method) continue;
 
         if (map.Query !== undefined) {
@@ -96,14 +114,10 @@ function processRequest(request) {
             if (requestQuery.toString() !== mappingQuery.toString()) continue;
         }
 
-        const mappingPath = new URL(map.ApiUri).pathname;
-        const regexStr = '^' + mappingPath.replace(/\{[^}]+\}/g, '([^/]+)') + '$';
-        const regex = new RegExp(regexStr, 'i');
-
         if (map.Cmdlet === 'Get-XdrAdvancedHuntingTableSchema' && request.request.url !== map.ApiUri) continue;
 
         if (map.Cmdlet === 'Get-XdrIncidentCase') {
-            const template = getDefenderRequestPath(new URL(map.ApiUri));
+            const template = getDefenderRequestPath(api);
             const placeholder = '{CaseId}';
             if (!template?.endsWith(placeholder)) continue;
             const prefix = template.slice(0, -placeholder.length);
@@ -123,7 +137,7 @@ function processRequest(request) {
             break;
         }
 
-        if (url.pathname.toLowerCase() === mappingPath.toLowerCase()) {
+        if (url.pathname.toLowerCase() === api.pathname.toLowerCase()) {
             matchedCmdlet = map.Cmdlet;
             matchedParams = map.Parameters;
             matchedApiUri = map.ApiUri;
@@ -193,7 +207,7 @@ function processRequest(request) {
                 if (reportMap) {
                     matchedCmdlet = reportMap.Cmdlet;
                     matchedParams = reportMap.Parameters;
-                    matchedReport = { name: reportMap.Parameters.Name.substring(6), queryKeys: reportMap.ReportQueryKeys, binary: reportMap.ReportBinary };
+                    matchedReport = { name: reportMap.Parameters.Name.substring(6), queryKeys: reportMap.ReportQueryKeys };
                     body = reportBody;
                 }
             }

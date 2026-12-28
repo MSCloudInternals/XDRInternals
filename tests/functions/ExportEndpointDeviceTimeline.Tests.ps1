@@ -153,7 +153,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             }
         }
 
-        It 'recovers tied-timestamp cut-off events, identical duplicates, missing ReportIds, and differing payloads at the same ReportId' {
+        It 'recovers cross-page timestamp ties, identical duplicates, missing ReportIds, and differing payloads at the same ReportId' {
             $server = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 $q = $req.Url.Query
@@ -168,19 +168,31 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                 }
 
-                if ($q -match 'ReportIdForScrolling=') {
+                if ($q -match 'ReportIdForScrolling=r2') {
                     $items = @(
                         @{ ActionTimeIsoString = '2026-12-20T12:10:00.0000000Z'; ActionType = 'NetworkConnection'; ReportId = 99 }
                     )
                     return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                 }
 
-                # Page 1 returns 2 of 5 tied events (1st Payload=A with page-merged neighbor 501 + NoReportId-1)
+                # The second page finishes the carried 12:40 tie and starts the 12:30 group to reconcile.
+                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?generateIdentityEvents=true&includeIdentityEvents=true&supportMdiOnlyEvents=true&fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234567Z&doNotUseCache=false&forceUseCache=false&pageSize=2&includeSentinelEvents=true&IsScrollingForward=False&ReportIdForScrolling=r1&extraSentinelParam=ok'
+                if ($q -match 'ReportIdForScrolling=r1') {
+                    $items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; Payload = 'NoReportId-1' })
+                    $prev = $prev.Replace('1234567Z', '1234566Z').Replace('ReportIdForScrolling=r1', 'ReportIdForScrolling=r2')
+                    return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
+                }
+
+                if ($q -notmatch 'ReportIdForScrolling=') {
+                    $items = @(@{ ActionTimeIsoString = '2026-12-20T12:40:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 102 })
+                    $prev = $prev.Replace('12:30:', '12:40:').Replace('ReportIdForScrolling=r1', 'ReportIdForScrolling=r0')
+                    return @{ Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
+                }
+
                 $items = @(
+                    @{ ActionTimeIsoString = '2026-12-20T12:40:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 101 }
                     @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 100; Payload = 'A'; MergedItemsReportIds = @(501) }
-                    @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; Payload = 'NoReportId-1' }
                 )
-                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?generateIdentityEvents=true&includeIdentityEvents=true&supportMdiOnlyEvents=true&fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&doNotUseCache=false&forceUseCache=false&pageSize=2&includeSentinelEvents=true&IsScrollingForward=False&ReportIdForScrolling=r1&extraSentinelParam=ok'
                 return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
             }
 
@@ -198,19 +210,19 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
 
                 $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 2 -ChunkHours 4 -ThrottleLimit 1 -IncludeSentinelEvents -Path $outPath
 
-                $summary.TotalEvents | Should -Be 6
-                $summary.TotalPages | Should -Be 2
+                $summary.TotalEvents | Should -Be 8
+                $summary.TotalPages | Should -Be 4
                 $summary.BoundaryProbes | Should -Be 1
                 $summary.RecoveredBoundaryEvents | Should -Be 3
                 $summary.TemporaryPartsRetained | Should -BeFalse
 
                 $rows = @(Get-Content -LiteralPath $outPath | ForEach-Object { $_ | ConvertFrom-Json })
-                $rows.Count | Should -Be 6
-                @($rows | Where-Object { $_.ReportId -eq 100 -and $_.Payload -eq 'A' }).Count | Should -Be 2
-                @($rows | Where-Object { $_.ReportId -eq 100 -and $_.Payload -eq 'B' }).Count | Should -Be 1
-                @($rows | Where-Object { $_.Payload -eq 'NoReportId-1' }).Count | Should -Be 1
-                @($rows | Where-Object { $_.Payload -eq 'NoReportId-2' }).Count | Should -Be 1
-                @($rows | Where-Object { $_.ReportId -eq 99 }).Count | Should -Be 1
+                $rows.Count | Should -Be 8
+                $rows[0].ReportId | Should -Be 102
+                $rows[1].ReportId | Should -Be 101
+                $rows[2..6].Payload -join ',' | Should -Be 'A,NoReportId-1,A,B,NoReportId-2'
+                $rows[2,4,5].ReportId -join ',' | Should -Be '100,100,100'
+                $rows[7].ReportId | Should -Be 99
             } finally {
                 Close-TimelineLoopbackServer -Server $server
             }
@@ -313,6 +325,48 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $subSummary.RecoveredBoundaryEvents | Should -Be 0
             } finally {
                 Close-TimelineLoopbackServer -Server $subsetServer
+            }
+        }
+
+        It 'enforces the exact-tick limit across 500-row pages with <EventCount> tied events' -ForEach @(
+            @{ EventCount = 1000; Pages = 2 }
+            @{ EventCount = 1001; Pages = 3 }
+        ) {
+            $server = Open-TimelineLoopbackServer -Handler {
+                param($req)
+                $count = [int]$req.Headers['x-event-count']
+                $offset = if ($req.Url.Query -match 'ReportIdForScrolling=(\d+)') { [int]$Matches[1] } else { 0 }
+                $end = [Math]::Min($offset + 500, $count)
+                $items = @(for ($i = $offset + 1; $i -le $end; $i++) {
+                    @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = $i }
+                })
+                $prev = if ($end -lt $count) {
+                    "/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234567Z&pageSize=500&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=$end"
+                }
+                return @{ Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+            }
+            try {
+                & $script:module {
+                    param($u, $count)
+                    $script:XdrBaseUrl = $u
+                    $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                    $script:headers = @{ 'x-tid' = 'tenant-1'; 'x-event-count' = [string]$count }
+                } $server.BaseUrl $EventCount
+
+                $outPath = Join-Path $script:testDir 'limit.ndjson'
+                $from = [datetime]::Parse('2026-12-20T12:00:00.000Z').ToUniversalTime()
+                $to = $from.AddHours(1)
+                $export = { Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 500 -ThrottleLimit 1 -Path $outPath }
+                if ($EventCount -eq 1000) {
+                    (& $export).TotalEvents | Should -Be 1000
+                    [IO.File]::ReadAllLines($outPath) | Should -HaveCount 1000
+                } else {
+                    $export | Should -Throw '*exceeded 1000 events at exact timestamp*completeness cannot be verified*'
+                    Test-Path -LiteralPath $outPath | Should -BeFalse
+                }
+                $server.Requests.Count | Should -Be $Pages
+            } finally {
+                Close-TimelineLoopbackServer -Server $server
             }
         }
 

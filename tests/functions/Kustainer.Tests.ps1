@@ -246,10 +246,68 @@ Describe 'Kustainer inline export behavior' {
 
     It 'keeps cloud routing and transform emulator-specific' {
         InModuleScope XDRInternals {
-            $hosted = Resolve-XdrAzureDataExplorerTableProfile -Source CloudAppsActivityTimeline -InputEvent @{ timestamp = 1 }
+            $routing = Get-XdrAzureDataExplorerTableRouting -Source CloudAppsActivityTimeline
+            $hosted = Resolve-XdrAzureDataExplorerTableProfile -Routing $routing -InputEvent @{ timestamp = 1 }
             $local = Get-XdrKustainerTableProfile -ResolvedProfile $hosted
             ($hosted.ColumnMappings | Where-Object Column -eq 'Date').Properties.Path | Should -BeExactly '$.date'
             ($local.ColumnMappings | Where-Object Column -eq 'Date').Properties.Transform | Should -BeExactly 'DateTimeFromUnixMilliseconds'
+        }
+    }
+
+    Context 'with invocation-local typed routing' {
+        BeforeEach {
+            $catalogBuilder = InModuleScope XDRInternals { (Get-Command Get-XdrAzureDataExplorerTableProfile).ScriptBlock }
+            $mappingAdapter = InModuleScope XDRInternals { (Get-Command Get-XdrKustainerTableProfile).ScriptBlock }
+            Mock Get-XdrAzureDataExplorerTableProfile -MockWith $catalogBuilder -ModuleName XDRInternals
+            Mock Get-XdrKustainerTableProfile -MockWith $mappingAdapter -ModuleName XDRInternals
+        }
+
+        It 'prepares <Timeline> once and preserves the staged bytes (SkipBootstrap=<Skip>)' -ForEach @(
+            @{ Timeline = 'CloudAppsActivityTimeline'; Skip = $false }
+            @{ Timeline = 'CloudAppsTimeline'; Skip = $true }
+        ) {
+            $params = $script:target
+            $rows = 1..3 | ForEach-Object { [pscustomobject]@{ timestamp = 1700000000000L + $_; uid = "event-$_" } }
+            $rows | Export-XdrKustainer @params -Source $Timeline -SkipBootstrap:$Skip -KeepTempFiles
+
+            Should -Invoke Get-XdrAzureDataExplorerTableProfile -ModuleName XDRInternals -Exactly -Times 1
+            Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $TableName -eq 'XDRCloudAppsActivityTimeline' -and $MappingName -eq 'XDRCloudAppsActivityTimeline_EventMapping'
+            }
+            if ($Skip) {
+                Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 0
+                Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 0
+            }
+            else {
+                Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 1
+                Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                    $dateMapping = ($TableProfile.ColumnMappings | Where-Object Column -eq Date).Properties
+                    $dateMapping.Path -ceq '$.timestamp' -and $dateMapping.Transform -ceq 'DateTimeFromUnixMilliseconds'
+                }
+            }
+            $file = Get-ChildItem -LiteralPath $TestDrive -Recurse -Filter '*.json'
+            $expected = $rows | ForEach-Object { "{`"timestamp`":$($_.timestamp),`"uid`":`"$($_.uid)`"}`n" }
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName)) |
+                Should -BeExactly ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(-join $expected)))
+            Get-ChildItem -LiteralPath $TestDrive -Directory -Filter 'XdrKustainer-*' | Remove-Item -Recurse -Force
+        }
+
+        It 'adapts each device destination once across interleaved rows including the catch-all' {
+            $params = $script:target
+            'ProcessCreated', 'UnmappedAction', 'FileCreated', 'ProcessCreated', 'UnmappedAction' |
+                ForEach-Object { [pscustomobject]@{ ActionType = $_ } } |
+                Export-XdrKustainer @params -Source DeviceTimeline
+
+            Should -Invoke Get-XdrAzureDataExplorerTableProfile -ModuleName XDRInternals -Exactly -Times 1
+            Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 3
+            foreach ($table in 'XDRDeviceTimelineProcessEvents', 'XDRDeviceTimelineOtherEvents', 'XDRDeviceTimelineFileEvents') {
+                Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                    $ResolvedProfile.TableName -eq $table
+                }
+                Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                    $TableName -eq $table
+                }
+            }
         }
     }
 }

@@ -110,6 +110,8 @@ Typed tables created automatically:
 
 Every typed table includes an `Event` dynamic column containing the complete original event, so fields that aren't promoted remain available.
 
+With `-Source IdentityTimeline`, unmatched records go to `XDRIdentityTimelineOtherEvents` by default. Use `-TableName` to choose a different raw fallback. Azure Data Explorer exports now reject any typed XDR table name as a fallback so raw and typed rows cannot share an ingestion mapping.
+
 ### Manual table mode
 
 For custom schemas or ad-hoc exports, specify a table name directly:

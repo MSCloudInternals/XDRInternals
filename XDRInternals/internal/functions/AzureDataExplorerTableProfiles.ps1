@@ -646,34 +646,56 @@
     }
 }
 
-function Resolve-XdrAzureDataExplorerTableProfile {
+function Get-XdrAzureDataExplorerTableRouting {
     [CmdletBinding()]
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)]
         [string]$Source,
 
-        [Parameter(Mandatory)]
-        [object]$InputEvent
+        [string]$FallbackTableName
     )
+
+    $profiles = Get-XdrAzureDataExplorerTableProfile
+    if ($FallbackTableName -and $profiles.ContainsKey($FallbackTableName)) {
+        throw 'Choose a raw fallback table name distinct from the typed XDR table names.'
+    }
 
     $resolvedSource = switch ($Source) {
         'CloudAppsTimeline' { 'CloudAppsActivityTimeline' }
         default { $Source }
     }
 
-    $profiles = Get-XdrAzureDataExplorerTableProfile
     $sourceProfiles = @($profiles.Values | Where-Object { $_.Source -eq $resolvedSource })
+    $routed = @($sourceProfiles | Where-Object { $_.RoutingField })
+    @{
+        Source = $resolvedSource
+        FixedProfile = if ($routed.Count -eq 0 -and $sourceProfiles.Count -gt 0) { $sourceProfiles[0] } else { $null }
+        RoutedProfiles = $routed
+        CatchAll = $routed | Where-Object { $_.RoutingValues.Count -eq 0 }
+    }
+}
 
-    if ($sourceProfiles.Count -eq 0) {
-        Write-Verbose "No table profiles found for source '$resolvedSource'"
-        return $null
+function Resolve-XdrAzureDataExplorerTableProfile {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$Routing,
+
+        [Parameter(Mandatory)]
+        [object]$InputEvent
+    )
+
+    if ($Routing.FixedProfile) {
+        return $Routing.FixedProfile
     }
 
-    # Standalone tables have no routing field — return the single profile directly
-    $routed = @($sourceProfiles | Where-Object { $_.RoutingField })
+    $resolvedSource = $Routing.Source
+    $routed = $Routing.RoutedProfiles
     if ($routed.Count -eq 0) {
-        return $sourceProfiles[0]
+        Write-Verbose "No table profiles found for source '$resolvedSource'"
+        return $null
     }
 
     # Determine the routing value from the event
@@ -689,7 +711,7 @@ function Resolve-XdrAzureDataExplorerTableProfile {
     }
 
     # Check for a catch-all profile (empty RoutingValues)
-    $catchAll = $routed | Where-Object { $_.RoutingValues.Count -eq 0 }
+    $catchAll = $Routing.CatchAll
     if ($catchAll) {
         Write-Verbose "No specific profile matched '$routingValue' for source '$resolvedSource', using catch-all table '$($catchAll.TableName)'"
         return $catchAll

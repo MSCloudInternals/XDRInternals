@@ -1,41 +1,23 @@
 ﻿Describe 'Public cmdlet transitive portal transport guardrail' {
     BeforeAll {
+        $portalIndex = & (Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1')
+        $excluded = @(
+            'Get-XdrEndpointDeviceTimeline', 'Export-XdrEndpointDeviceTimeline'
+            'Connect-XdrByBrowser', 'Connect-XdrByCredential', 'Connect-XdrByEstsCookie'
+            'Connect-XdrByPhoneSignIn', 'Connect-XdrBySoftwarePasskey', 'Connect-XdrBySSO'
+            'Connect-XdrByTemporaryAccessPass', 'Set-XdrConnectionSettings', 'Invoke-XdrRestMethod'
+        )
+        $roots = [string[]]($portalIndex.PublicNames | Where-Object { $_ -notin $excluded })
+        $roots.Count | Should -BeGreaterThan 100
+
         function Find-PortalTransportViolation {
             param([string]$Probe)
 
-            $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
-            $publicPath = (Resolve-Path -LiteralPath (Join-Path $moduleRoot 'functions')).Path
-            $internalPath = Join-Path $moduleRoot 'internal/functions'
-            $excluded = @(
-                'Get-XdrEndpointDeviceTimeline', 'Export-XdrEndpointDeviceTimeline'
-                'Connect-XdrByBrowser', 'Connect-XdrByCredential', 'Connect-XdrByEstsCookie'
-                'Connect-XdrByPhoneSignIn', 'Connect-XdrBySoftwarePasskey', 'Connect-XdrBySSO'
-                'Connect-XdrByTemporaryAccessPass', 'Set-XdrConnectionSettings', 'Invoke-XdrRestMethod'
-            )
-            $functions = @{}
-            $pending = [Collections.Generic.Queue[string]]::new()
-            foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter '*.ps1' -File -Recurse) {
-                $parseErrors = $null
-                $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
-                $parseErrors | Should -BeNullOrEmpty
-                foreach ($definition in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-                    $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name }
-                    $functions[$definition.Name] = $entry
-                    foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
-                        if ($attribute.TypeName.Name -notin 'Alias', 'AliasAttribute', 'System.Management.Automation.AliasAttribute') { continue }
-                        foreach ($argument in $attribute.PositionalArguments) {
-                            $functions[$argument.Value] = $entry
-                        }
-                    }
-                    if ($file.DirectoryName -eq $publicPath -and
-                        $file.BaseName -eq $definition.Name -and $definition.Name -notin $excluded) {
-                        $pending.Enqueue($definition.Name)
-                    }
-                }
-            }
-            $pending.Count | Should -BeGreaterThan 100
+            # Keep the parsed function bodies read-only and each probe local to its traversal.
+            $functions = $portalIndex.Functions
             if ($Probe) {
-                $pending.Clear()
+                $functions = $functions.Clone()
+                $pending = [Collections.Generic.Queue[string]]::new()
                 $functions['Invoke-TestPortalCaller'] = @{
                     Name = 'Invoke-TestPortalCaller'
                     File = 'Caller.ps1'
@@ -47,6 +29,8 @@
                     Body = [System.Management.Automation.Language.Parser]::ParseInput($Probe, [ref]$null, [ref]$null)
                 }
                 $pending.Enqueue('Invoke-TestPortalCaller')
+            } else {
+                $pending = [Collections.Generic.Queue[string]]::new($roots)
             }
 
             $dispatch = @{
@@ -217,6 +201,8 @@
     ) {
         @(Find-PortalTransportViolation -Probe $Probe | Where-Object { $_ -like 'Probe.ps1*' -and $_ -like $Message }).Count |
             Should -BeGreaterThan 0
+        $portalIndex.Functions.ContainsKey('Invoke-TestPortalCaller') | Should -BeFalse
+        $portalIndex.Functions.ContainsKey('Invoke-TestPortalProbe') | Should -BeFalse
     }
 }
 

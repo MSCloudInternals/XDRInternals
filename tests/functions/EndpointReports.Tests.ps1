@@ -55,6 +55,21 @@ Describe 'Discovered report catalog' -Tag 'Functions', 'Reports' {
         }
     }
 
+    It 'loads the catalog only on input and rejects unknown names before refreshing the connection' {
+        InModuleScope XDRInternals {
+            $definitions = Get-XdrReportCatalog
+            Mock Get-XdrReportCatalog { $definitions }
+            @() | Get-XdrReport
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 0
+
+            $valid = [pscustomobject]@{ Name = 'MonthlySecurity.SecureScore' }
+            $missing = [pscustomobject]@{ Name = 'Missing' }
+            { $valid, $missing | Get-XdrReport } | Should -Throw "*Unknown report 'Missing'*"
+            Should -Invoke Get-XdrReportCatalog -Exactly -Times 1
+            Should -Invoke Update-XdrConnectionSettings -Exactly -Times 1
+        }
+    }
+
     It 'rejects unknown report names and query parameters before connecting' {
         { Get-XdrReport -Name 'Missing' } | Should -Throw '*Unknown report*'
         { Get-XdrReport -Name 'Hunting.Quota' -Parameters @{ unexpected = 'value' } } | Should -Throw '*Unknown query*'

@@ -424,22 +424,34 @@
         $result.FailureClass | Should -Be 'PartialResponse'
     }
 
-    It 'preserves ISO milliseconds and interprets numeric dates consistently in the worker and getter' {
-        $from = ([datetime]'2026-01-01T00:00:00.123Z').ToUniversalTime()
+    It 'validates <Format> at the inclusive start and exclusive end in the worker' -ForEach @(
+        @{ Format = 'ISO'; Time = '2026-01-01T00:00:00.123Z'; Row = '{"timestamp":"2026-01-01T00:00:00.123Z"}' }
+        @{ Format = 'epoch milliseconds'; Time = '2026-01-01T00:00:00.123Z'; Row = '{"date":1767225600123}' }
+        @{ Format = 'epoch seconds'; Time = '2026-01-01T00:00:00Z'; Row = '{"timestamp":1767225600}' }
+    ) {
+        $from = ([datetime]$Time).ToUniversalTime()
         $handler = {
-            param($Request)
+            param($Request, $State)
             if ($Request.Path -like '*/count/') { return @{ total = 1; moreThanTotal = $false } }
-            return '{"data":[{"timestamp":"2026-01-01T00:00:00.123Z"}],"hasNext":false}'
+            return '{"data":[' + $State.Row + '],"hasNext":false}'
         }
-        $requestState = @{}
-        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddMilliseconds(1); Archived = $false; FileName = 'millisecond.ndjson' }
+        $requestState = @{ Row = $Row }
+        $chunk = @{ Index = 0; FromDate = $from; ToDate = $from.AddMilliseconds(1); Archived = $false; FileName = "$Format.ndjson" }
         $shared = @{ PartsPath = $TestDrive; BaseUrl = 'https://security.microsoft.com'; Filters = @{}; CookieData = @(); HeadersData = @{}; PageSize = 250; MaxRetries = 1; RequestTimeoutSeconds = 30; MaxPagesPerChunk = 100 }
         $status = [System.Collections.Concurrent.ConcurrentDictionary[int, object]]::new()
-        $result = Invoke-TestCloudAppsWorker -Worker (& $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }) -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        $worker = & $script:timelineTestModule { New-XdrCloudAppsActivityTimelineExportWorker }
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
         $result.Error | Should -BeNullOrEmpty
         $result.Success | Should -BeTrue
-        & $script:timelineTestModule { Get-XdrCloudAppsActivityEventTime -Activity $args[0] } @{ timestamp = $from.ToString('o') } | Should -Be $from
-        & $script:timelineTestModule { Get-XdrCloudAppsActivityEventTime -Activity $args[0] } @{ date = [datetimeoffset]::new($from).ToUnixTimeMilliseconds() } | Should -Be $from
+        [IO.File]::ReadAllText($result.FilePath) | Should -BeExactly "$Row`n"
+
+        $chunk.FromDate = $from.AddMilliseconds(-1)
+        $chunk.ToDate = $from
+        $chunk.FileName = "$Format-outside.ndjson"
+        $result = Invoke-TestCloudAppsWorker -Worker $worker -Chunk $chunk -Shared $shared -Status $status -Handler $handler -State $requestState
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'outside its logical interval'
+        Test-Path $result.FilePath | Should -BeFalse
     }
 
     It 'accepts an empty response only when the count is zero' {

@@ -271,47 +271,6 @@
         }
     }
 
-    It 'skips unreadable activity part files when partial data is allowed' {
-        $chunkPath = Join-Path $TestDrive 'chunk_bad.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1"' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $result = @(Read-XdrCloudAppsActivityPartFile -File (Get-Item -Path $ChunkPath) -AllowPartial -WarningAction SilentlyContinue)
-
-            $result | Should -BeNullOrEmpty
-        }
-    }
-
-    It 'reads activity part files that contain keys differing only by case' {
-        $chunkPath = Join-Path $TestDrive 'chunk_case_keys.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1","timestamp":1710000000000,"level":"low","Level":"High"}' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $activity = @(Read-XdrCloudAppsActivityPartFile -File (Get-Item -Path $ChunkPath))[0]
-
-            (Get-XdrCloudAppsObjectValue -InputObject $activity -Name 'level') | Should -Be 'low'
-            (Get-XdrCloudAppsObjectValue -InputObject $activity -Name 'Level') | Should -Be 'High'
-            (Get-XdrCloudAppsActivityEventTime -Activity $activity).Kind | Should -Be ([DateTimeKind]::Utc)
-        }
-    }
-
-    It 'throws unreadable activity part errors when partial data is not allowed' {
-        $chunkPath = Join-Path $TestDrive 'chunk_bad_strict.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1"' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $file = Get-Item -LiteralPath $ChunkPath
-            { Read-XdrCloudAppsActivityPartFile -File $file } |
-                Should -Throw -ExpectedMessage '*Conversion from JSON failed*'
-        }
-    }
-
     It 'routes discovered app note updates through the write cmdlet' {
         Set-XdrCloudAppsDiscoveredApp -AppId '12345' -Note 'Approved' -Confirm:$false | Out-Null
 
@@ -519,6 +478,42 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         $deep = $persisted[0].payload
         for ($i = 0; $i -lt 25; $i++) { $deep = $deep.deep }
         $deep | Should -Be 'retained'
+    }
+
+    It 'holds a chunk until all rows pass <Failure> verification' -ForEach @(
+        @{ Failure = 'parse'; Message = '*Conversion from JSON failed*' }
+        @{ Failure = 'digest'; Message = '*failed SHA-256 integrity verification*' }
+        @{ Failure = 'count'; Message = '*event count mismatch*' }
+    ) {
+        Mock New-XdrCloudAppsActivityTimelineExportWorker {
+            return {
+                param($chunk, $sharedParameters, $statusMap)
+                $filePath = Join-Path $sharedParameters.PartsPath $chunk.FileName
+                $line = '{"chunk":' + $chunk.Index + "}`n"
+                [IO.File]::WriteAllText($filePath, $line)
+                $hash = (Get-FileHash -LiteralPath $filePath).Hash
+                $eventCount = 1
+                if ($chunk.Index -eq 0) {
+                    switch ($sharedParameters.Filters.fixtureFailure) {
+                        'parse' { [IO.File]::AppendAllText($filePath, "{broken}`n") }
+                        'digest' { [IO.File]::WriteAllText($filePath, $line.Replace('0', '9')) }
+                        'count' { $eventCount = 2 }
+                    }
+                }
+                [pscustomobject]@{ Success = $true; ChunkIndex = $chunk.Index; FilePath = $filePath; FileSha256 = $hash; EventCount = $eventCount }
+            }
+        } -ModuleName XDRInternals
+
+        $request = $activityWindow + @{ ChunkHours = 1; TempPath = $TestDrive; Filters = @{ fixtureFailure = $Failure } }
+        $emitted = [Collections.Generic.List[object]]::new()
+        {
+            Get-XdrCloudAppsActivityTimeline @request | ForEach-Object { $emitted.Add($_) }
+        } | Should -Throw -ExpectedMessage $Message
+        $emitted.Count | Should -Be 0
+
+        $events = @(Get-XdrCloudAppsActivityTimeline @request -AllowPartial -WarningAction SilentlyContinue)
+        $events | Should -HaveCount 1
+        $events[0]['chunk'] | Should -Be 1
     }
 
     It 'preserves an existing NDJSON destination when PassThru parsing fails' {

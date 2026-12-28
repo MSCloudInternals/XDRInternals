@@ -2,6 +2,7 @@
 
 Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals {
             $script:XdrCacheStore = @{}
             $script:session = $null
@@ -15,6 +16,8 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
         $script:machineA = 'a' * 40
         $script:machineB = 'b' * 40
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     Context 'Get-XdrVulnerabilityManagementAffectedDevice' {
         It 'paginates affected devices, sets api-version on cloned headers, and handles ArrayList' {
@@ -117,7 +120,9 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             @(Get-XdrVulnerabilityManagementAffectedDevice -CveId $cve).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly
 
-            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+            Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+            }
             @(Get-XdrVulnerabilityManagementAffectedDevice -CveId $cve).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly
 
@@ -296,7 +301,9 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 1 -Exactly
 
-            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+            Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+            }
             @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly
 
@@ -401,7 +408,9 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             } -ModuleName XDRInternals
 
             { Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA -PageIndex 1 } | Should -Throw '*connection changed*'
-            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+            Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+            }
             { Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA } | Should -Throw '*connection changed*'
             Should -Invoke Set-XdrCache -ModuleName XDRInternals -Times 0 -Exactly -ParameterFilter {
                 $CacheKey -like 'XdrVulnerabilityManagementDeviceExposure_*'

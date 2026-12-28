@@ -2,6 +2,7 @@
 
 Describe 'Get-XdrEndpointIndicator' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals {
             $script:XdrCacheStore = @{}
             $script:session = $null
@@ -12,6 +13,8 @@ Describe 'Get-XdrEndpointIndicator' -Tag 'Functions', 'Endpoint' {
         Mock Get-XdrPortalBaseUrl { 'https://security.microsoft.us' } -ModuleName XDRInternals
         Mock Invoke-XdrPortalRequest { throw 'Unexpected request' } -ModuleName XDRInternals
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     It 'reads zero-based pages without a type and preserves singleton rows and nested fields' {
         Mock Invoke-XdrPortalRequest {

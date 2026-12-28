@@ -1,5 +1,11 @@
 ﻿Describe 'Get-XdrEndpointOnboardingActivator' -Tag 'Functions', 'Endpoint' {
+    BeforeAll {
+        $script:activatorWebRequest = Get-Command Invoke-WebRequest -CommandType Cmdlet
+        $script:activatorRedirect = InModuleScope XDRInternals { Get-Command Invoke-XdrRedirectCapturingWebRequest -CommandType Function }
+    }
+
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         $originalState = InModuleScope XDRInternals {
             $state = @{
                 XdrCacheStore = $script:XdrCacheStore
@@ -29,6 +35,7 @@
                 }
             }
         }
+        $connectionHttp.Unexpected | Should -BeFalse
     }
 
     It 'preserves a bare <Count>-item HTTP array and warms the cache' -ForEach @(
@@ -84,7 +91,9 @@
 
         (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-a'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
-        Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+            Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-b
+        }
         (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
 
@@ -103,7 +112,9 @@
         (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b-recovered'
         (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-b-recovered'
 
-        Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-a
+        Invoke-XdrOfflineSetup -DataMock Invoke-XdrPortalRequest {
+            Set-XdrConnectionSettings -SccAuth fixture -Xsrf ActivatorFixtureRequestMarker -TenantId tenant-a
+        }
         (@(Get-XdrEndpointOnboardingActivator)[0]).Tenant | Should -Be 'tenant-a'
         @(Get-XdrEndpointOnboardingActivator -Hidden).Count | Should -Be 0
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 7
@@ -227,6 +238,19 @@
                         $client.Dispose()
                     }
                 }
+            }
+
+            # Only the GET to this test's listener can reach the native transport.
+            $localGet = {
+                $Method -eq 'Get' -and ([uri]$Uri).AbsoluteUri -ceq "$loopback/" -and
+                    $null -ne $Headers -and $Headers['X-XSRF-TOKEN'] -ceq 'ActivatorFixtureRequestMarker' -and
+                    ($MaximumRedirection -eq 0 -or ($null -eq $MaximumRedirection -and $PesterBoundParameters.LegacyPortalRequest))
+            }
+            Mock Invoke-WebRequest -ModuleName XDRInternals -ParameterFilter $localGet -MockWith {
+                & $script:activatorWebRequest @PesterBoundParameters
+            }
+            Mock Invoke-XdrRedirectCapturingWebRequest -ModuleName XDRInternals -ParameterFilter $localGet -MockWith {
+                & $script:activatorRedirect @PesterBoundParameters
             }
 
             InModuleScope XDRInternals -Parameters @{ LoopbackUri = $loopback } {

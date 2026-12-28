@@ -1,7 +1,7 @@
 ﻿Describe 'Identity inventory sort direction contract' {
     BeforeEach {
         Mock Get-XdrPortalBaseUrl -ModuleName XDRInternals { 'https://security.microsoft.com' }
-        Mock Initialize-XdrCollectionReadConnection { Get-XdrPortalConnectionSnapshot } -ModuleName XDRInternals
+        Mock Initialize-XdrCollectionReadConnection { InModuleScope XDRInternals { Get-XdrPortalConnectionSnapshot } } -ModuleName XDRInternals
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Get-XdrIdentityHeaders { @{} } -ModuleName XDRInternals
         Mock Get-XdrCache { $null } -ModuleName XDRInternals

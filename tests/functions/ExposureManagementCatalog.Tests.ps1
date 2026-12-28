@@ -1,6 +1,7 @@
 ﻿Describe 'Exposure Management catalog reads' -Tag 'Functions', 'ExposureManagement' {
     InModuleScope XDRInternals {
         BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a
@@ -20,6 +21,8 @@
                 @{ results = $rows; recordsCount = 2; calculationId = 'snap+1' }
             }
         }
+
+        AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
         It 'pages IList results using the first snapshot and indexed filters' {
             $items = @(Get-XdrExposureManagementInitiative -InitiativeTypes XSPM,'T&A' -DaysAgo 0)

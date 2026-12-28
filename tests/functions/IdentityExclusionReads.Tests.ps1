@@ -2,6 +2,7 @@
 
 Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
@@ -56,7 +57,10 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         } -ModuleName XDRInternals
     }
 
-    AfterEach { $global:__xdrIdentityExclusionReadTest = $null }
+    AfterEach {
+        $global:__xdrIdentityExclusionReadTest = $null
+        $connectionHttp.Unexpected | Should -BeFalse
+    }
 
     It 'rejects mismatched initial tenant headers before a catalog or entity read' {
         InModuleScope XDRInternals { $script:headers['tenant-id'] = 'tenant-b' }
@@ -73,7 +77,9 @@ Describe 'Defender for Identity exclusion reads' -Tag 'Functions', 'Identity' {
         Mock Invoke-RestMethod {
             if ($Uri -like '*$skip=0*') {
                 $global:__xdrIdentityExclusionReadTest.Original = InModuleScope XDRInternals { Get-XdrPortalConnectionSnapshot }
-                $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+                Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+                    $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+                }
                 $items = @(1..20 | ForEach-Object {
                     [pscustomobject]@{ SecurityAlertTypeName = "Detection$_"; ExclusionTypes = 'Subnet'; Id = "fixture$_"; ExclusionType = 'Subnet' }
                 })

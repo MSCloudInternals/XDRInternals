@@ -40,6 +40,7 @@ Describe 'Additional Endpoint service settings' -Tag 'Functions', 'Endpoint' {
 
 Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals {
             $script:XdrCacheStore = @{}
             $script:session = $null
@@ -48,6 +49,8 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     It 'uses the canonical <Platform> query and caches a successful empty array' -ForEach @(
         @{ Platform = 'Windows'; InputPlatform = 'windows' }
@@ -78,12 +81,16 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
         $windows.Platform | Should -Be 'Windows'
         $mac.Platform | Should -Be 'MacOs'
 
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
+        }
         (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Tenant | Should -Be 'tenant-b'
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows -Force
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows
 
-        $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        Invoke-XdrOfflineSetup -DataMock Invoke-RestMethod {
+            $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-a
+        }
         (Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform Windows).Tenant | Should -Be 'tenant-a'
         $null = Get-XdrEndpointConfigurationIsolationAllowRule -OsPlatform MacOs
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 4
@@ -157,11 +164,14 @@ Describe 'Endpoint isolation allow rules' -Tag 'Functions', 'Endpoint' {
 
 Describe 'Collection getter tenant preflight' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
         InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
         $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf xsrf -TenantId tenant-b
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Invoke-RestMethod { throw 'Unexpected transport' } -ModuleName XDRInternals
     }
+
+    AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
     It 'rejects a stale cached selector in <Temperature> reads before refresh or data retrieval' -ForEach @(
         @{ Temperature = 'warm'; KeepToken = $true }

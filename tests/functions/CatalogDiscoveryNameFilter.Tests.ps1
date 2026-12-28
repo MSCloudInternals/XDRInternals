@@ -1,6 +1,7 @@
 ﻿Describe 'Catalog discovery by friendly name' -Tag 'Functions' {
     InModuleScope XDRInternals {
         BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a
@@ -29,6 +30,8 @@
                 }
             }
         }
+
+        AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
         It 'filters <cmd> once per record and preserves the full cache' -ForEach @(
             @{ cmd = 'Get-XdrExposureManagementInitiative' }

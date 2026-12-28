@@ -1,10 +1,13 @@
 ﻿Describe 'Remaining catalog name filters and validation' -Tag 'Functions' {
     InModuleScope XDRInternals {
         BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             $null = Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a
         }
+
+        AfterEach { $connectionHttp.Unexpected | Should -BeFalse }
 
         It 'filters <cmd> by <field> and caches all records' -ForEach @(
             @{ cmd = 'Get-XdrConfigurationAlertTuning'; field = 'RuleTitle' }

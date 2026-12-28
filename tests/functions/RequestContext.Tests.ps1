@@ -1,8 +1,11 @@
 ﻿InModuleScope XDRInternals {
     Describe 'Defender request context preservation' {
+        BeforeEach { . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1') }
+
         AfterEach {
             $script:session = $null
             $script:headers = $null
+            $connectionHttp.Unexpected | Should -BeFalse
         }
 
         It 'includes the authenticated browser user-agent in worker snapshots' {

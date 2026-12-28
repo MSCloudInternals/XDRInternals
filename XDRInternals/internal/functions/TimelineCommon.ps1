@@ -1071,7 +1071,10 @@ function Test-XdrTimelineMergedNdjsonFile {
             $hasToHexString = $null -ne [Convert].GetMethod('ToHexString', [type[]]@([byte[]]))
             $script:XdrTimelineHasConvertToHexString = $hasToHexString
         }
-        $whole = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        # A single segment covers the whole stream once the byte checks pass.
+        if ($Plan.Count -gt 1) {
+            $whole = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        }
         $segment = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
         $buffer = [byte[]]::new(1MB)
         $events = 0L
@@ -1081,7 +1084,7 @@ function Test-XdrTimelineMergedNdjsonFile {
             while ($remaining -gt 0) {
                 $read = $stream.Read($buffer, 0, [int][math]::Min($remaining, [long]$buffer.Length))
                 if ($read -eq 0) { return $false }
-                $whole.AppendData($buffer, 0, $read)
+                if ($null -ne $whole) { $whole.AppendData($buffer, 0, $read) }
                 $segment.AppendData($buffer, 0, $read)
                 $offset = 0
                 while ($offset -lt $read) {
@@ -1105,11 +1108,14 @@ function Test-XdrTimelineMergedNdjsonFile {
             }
         }
 
-        $wholeBytes = $whole.GetHashAndReset()
-        $wholeHex = if ($hasToHexString) {
-            [Convert]::ToHexString($wholeBytes).ToLowerInvariant()
-        } else {
-            [BitConverter]::ToString($wholeBytes).Replace('-', '').ToLowerInvariant()
+        $wholeHex = $segmentHex
+        if ($null -ne $whole) {
+            $wholeBytes = $whole.GetHashAndReset()
+            $wholeHex = if ($hasToHexString) {
+                [Convert]::ToHexString($wholeBytes).ToLowerInvariant()
+            } else {
+                [BitConverter]::ToString($wholeBytes).Replace('-', '').ToLowerInvariant()
+            }
         }
         return $stream.Position -eq $stream.Length -and
             $events -eq [long]$Summary.EventCount -and

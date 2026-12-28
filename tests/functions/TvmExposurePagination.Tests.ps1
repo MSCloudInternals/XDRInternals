@@ -3,26 +3,25 @@
         Mock Get-XdrPortalBaseUrl { 'https://portal.example.test' } -ModuleName XDRInternals
     }
 
-    It 'uses the configured portal and zero-based indices and stops at Top' {
+    It 'uses the configured portal and one-based indices and stops at Top' {
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
-            $first = if ($Uri -like '*page=0') { 1 } else { 3 }
-            [pscustomobject]@{ rows = @(@{ id = $first }, @{ id = $first + 1 }); total = '9'; details = @{ First = $first } }
+            $first = if ($Uri -like '*page=1') { 1 } else { 3 }
+            [pscustomobject]@{ results = @(@{ id = $first }, @{ id = $first + 1 }); total = '9'; meta = @{ First = $first } }
         }
 
         InModuleScope XDRInternals {
             $result = Invoke-XdrPaginatedPortalRequest -BuildUri { param($index) "/inventory?page=$index" } `
-                -DisplayName 'fixtures' -StartPageIndex 0 -PageSize 2 -MaxResults 3 `
-                -ResultsProperty rows -CountProperty total -MetaProperty details
+                -DisplayName 'fixtures' -PageSize 2 -MaxResults 3 -CountProperty total
             $result.Results.id | Should -Be @(1, 2, 3)
             $result.TotalCount | Should -Be 9
             $result.Metadata.First | Should -Be 1
             $result.Complete | Should -BeFalse
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1 -ParameterFilter {
-                $Uri -eq 'https://portal.example.test/inventory?page=0'
+                $Uri -eq 'https://portal.example.test/inventory?page=1'
             }
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1 -ParameterFilter {
-                $Uri -eq 'https://portal.example.test/inventory?page=1'
+                $Uri -eq 'https://portal.example.test/inventory?page=2'
             }
         }
     }
@@ -77,14 +76,14 @@
     }
 
     It 'accepts an empty default response with <Name>' -ForEach @(
-        @{ Name = 'an empty results field'; Response = [pscustomobject]@{ rows = @() } }
-        @{ Name = 'a null dictionary results field'; Response = @{ rows = $null } }
+        @{ Name = 'an empty results field'; Response = [pscustomobject]@{ results = @() } }
+        @{ Name = 'a null dictionary results field'; Response = @{ results = $null } }
         @{ Name = 'an explicit zero count'; Response = @{ numOfResults = 0 } }
     ) {
         Mock Invoke-XdrPortalRequest { $Response } -ModuleName XDRInternals
 
         InModuleScope XDRInternals {
-            $result = Invoke-XdrPaginatedPortalRequest -BuildUri { '/inventory' } -DisplayName 'fixtures' -ResultsProperty rows -WarningVariable warnings
+            $result = Invoke-XdrPaginatedPortalRequest -BuildUri { '/inventory' } -DisplayName 'fixtures' -WarningVariable warnings
             $result.Results | Should -HaveCount 0
             $result.TotalCount | Should -Be 0
             $result.Complete | Should -BeTrue
@@ -148,9 +147,9 @@ Describe 'Migrated TVM and Exposure requests' {
         }
     }
 
-    It 'routes <Command> Top reads through the portal transport' -ForEach @(
+    It 'routes both pages of <Command> Top reads through the portal transport' -ForEach @(
         @{ Command = 'Get-XdrVulnerabilityManagementChangeEvents'; Endpoint = 'changeEvents'; Options = @{} }
-        @{ Command = 'Get-XdrVulnerabilityManagementBaseline'; Endpoint = 'profiles'; Options = @{ Profiles = $true } }
+        @{ Command = 'Get-XdrVulnerabilityManagementBaseline'; Endpoint = 'baseline/profiles'; Options = @{ Profiles = $true } }
         @{ Command = 'Get-XdrVulnerabilityManagementCertificates'; Endpoint = 'certificates'; Options = @{} }
         @{ Command = 'Get-XdrVulnerabilityManagementVulnerabilities'; Endpoint = 'vulnerabilities'; Options = @{} }
         @{ Command = 'Get-XdrVulnerabilityManagementExtensions'; Endpoint = 'extensions'; Options = @{} }
@@ -158,12 +157,17 @@ Describe 'Migrated TVM and Exposure requests' {
         @{ Command = 'Get-XdrVulnerabilityManagementAdvisories'; Endpoint = 'advisories'; Options = @{} }
     ) {
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
-            [pscustomobject]@{ results = @([pscustomobject]@{ id = 'a' }, [pscustomobject]@{ id = 'b' }); numOfResults = 2 }
+            $rows = if ($Uri -match 'pageIndex=1(?:&|$)') { 'a' } else { 'b', 'c' }
+            [pscustomobject]@{ results = @($rows | ForEach-Object { @{ id = $_ } }); numOfResults = 3 }
         }
 
-        (& $Command -Top 1 @Options).id | Should -BeExactly 'a'
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri -like "https://portal.example.test/*/${Endpoint}?pageIndex=1*" -and $Headers['api-version'] -eq '1.0'
+        (& $Command -Top 2 @Options).id | Should -Be @('a', 'b')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($page in 1, 2) {
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -match "^https://portal\.example\.test/apiproxy/mtp/tvm/analytics/${Endpoint}\?pageIndex=$page(?:&|$)" -and
+                $Headers['api-version'] -eq '1.0'
+            }
         }
         InModuleScope XDRInternals { $script:headers['api-version'] | Should -BeExactly 'original' }
     }
@@ -190,12 +194,17 @@ Describe 'Migrated TVM and Exposure requests' {
 
     It 'uses the exposure count field and retains endpoint-specific headers' {
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
-            [pscustomobject]@{ results = @([pscustomobject]@{ id = 'posture' }); recordsCount = 1 }
+            $page = ([uri]$Uri).Query -replace '^.*&pagination\.pageNumber=(\d+)&.*$', '$1'
+            [pscustomobject]@{ results = @(@{ id = "posture-$page" }); recordsCount = '2' }
         }
 
-        (Get-XdrExposureManagementRecommendations -Misconfigurations -Top 1).id | Should -BeExactly 'posture'
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri -like '*posture/oversight/recommendations?*pagination.pageNumber=1*' -and $Headers['api-version'] -eq 'original'
+        (Get-XdrExposureManagementRecommendations -Misconfigurations -Top 2).id | Should -Be @('posture-1', 'posture-2')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        foreach ($page in 1, 2) {
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $Uri -like "*posture/oversight/recommendations?*&pagination.pageNumber=$page&*" -and
+                $Headers['api-version'] -eq 'original'
+            }
         }
     }
 
@@ -346,16 +355,38 @@ Describe 'Migrated TVM and Exposure requests' {
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
-    It 'warns without caching when the 1000-page limit leaves one row unread' {
+    It 'warns without caching when the page limit leaves one row unread' {
         Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
-            [pscustomobject]@{ results = @(@{ id = ([uri]$Uri).Query }); numOfResults = 1001 }
+            [pscustomobject]@{ results = @(@{ id = ([uri]$Uri).Query }); numOfResults = 4 }
         }
 
-        @(Get-XdrExposureManagementRecommendations -WarningVariable warnings) | Should -HaveCount 1000
-        $warnings | Should -HaveCount 1
-        $warnings[0].Message | Should -Match '1000-page limit.*1000 of 1001'
-        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1000
+        InModuleScope XDRInternals {
+            $PSDefaultParameterValues = @{ 'Invoke-XdrPaginatedPortalRequest:MaxPages' = 3 }
+            $rows = @(Get-XdrExposureManagementRecommendations -WarningVariable warnings)
+            $rows.id | Should -Be @('?pageIndex=1', '?pageIndex=2', '?pageIndex=3')
+            $warnings | Should -HaveCount 1
+            $warnings[0].Message | Should -Match '3-page limit.*3 of 4'
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
+    It 'caches a complete recommendations read on the last allowed request' {
+        Mock Set-XdrCache {} -ModuleName XDRInternals
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            [pscustomobject]@{ results = @(@{ id = ([uri]$Uri).Query }); numOfResults = 3 }
+        }
+
+        InModuleScope XDRInternals {
+            $PSDefaultParameterValues = @{ 'Invoke-XdrPaginatedPortalRequest:MaxPages' = 3 }
+            $rows = @(Get-XdrExposureManagementRecommendations -WarningVariable warnings)
+            $rows.id | Should -Be @('?pageIndex=1', '?pageIndex=2', '?pageIndex=3')
+            $warnings | Should -HaveCount 0
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Value.numOfResults -eq 3 -and $Value.results.Count -eq 3
+        }
     }
 }

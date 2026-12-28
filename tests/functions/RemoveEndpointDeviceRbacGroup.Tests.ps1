@@ -22,7 +22,7 @@
             if ($Method -eq 'Get') {
                 $fixture.Reads++
                 if ($fixture.Change -and $fixture.Reads -eq 2) { return @{ items = @($fixture.Items[1]) } }
-                if ($fixture.Writes -and $fixture.After) { return @{ items = $fixture.After } }
+                if ($fixture.Writes -and $fixture.ContainsKey('After')) { return @{ items = $fixture.After } }
                 return @{ items = $fixture.Items }
             }
             $fixture.Writes++
@@ -101,8 +101,11 @@
         $fixture.Writes | Should -Be 1
     }
 
-    It 'rejects an unrelated replacement even when the remaining group count matches' {
-        $fixture.After = @([pscustomobject]@{ MachineGroupId = 25 })
+    It 'rejects confirmation when the remaining group is <Change>' -ForEach @(
+        @{ Change = 'missing'; After = @() }
+        @{ Change = 'replaced with an unrelated group'; After = @([pscustomobject]@{ MachineGroupId = 25 }) }
+    ) {
+        $fixture.After = $After
         { Remove-XdrEndpointDeviceRbacGroup -Id 42 -PassThru -Confirm:$false } | Should -Throw '*unconfirmed*'
         $fixture.Writes | Should -Be 1
     }

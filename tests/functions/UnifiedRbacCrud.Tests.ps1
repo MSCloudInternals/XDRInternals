@@ -6,7 +6,7 @@
             ($Actual -is [array]) | Should -BeTrue
             $Actual.Count | Should -Be $Expected.Count
             for ($i = 0; $i -lt $Expected.Count; $i++) {
-                $Actual[$i] | Should -BeOfType ([string])
+                ($Actual[$i] -is [string]) | Should -BeTrue
                 $Actual[$i] | Should -BeExactly $Expected[$i]
             }
         }
@@ -144,8 +144,10 @@
         $payload = $fixture.Body | ConvertFrom-Json
         $payload.id | Should -Be $roleId
         $payload.isEnabled | Should -BeFalse
-        $payload.description | Should -BeOfType ([string])
+        ($payload.description -is [string]) | Should -BeTrue
         $payload.description | Should -BeExactly ''
+        ($payload.rolePermissions -is [array]) | Should -BeTrue
+        $payload.rolePermissions.Count | Should -Be 1
         Assert-StringArray $payload.rolePermissions[0].allowedResourceActions
         $payload.PSObject.Properties.Name | Should -Not -Contain 'displayName'
         $payload.PSObject.Properties.Name | Should -Not -Contain 'roleAssignments'
@@ -213,7 +215,7 @@
     It 'creates an assignment with array defaults from a piped role' {
         $fixture.Role | New-XdrConfigurationUnifiedRBACRoleAssignment -DisplayName Readers -PrincipalIds principal
         $payload = $fixture.Body | ConvertFrom-Json
-        $payload.id | Should -BeOfType ([string])
+        ($payload.id -is [string]) | Should -BeTrue
         $payload.id | Should -BeExactly ''
         Assert-StringArray $payload.principalIds @('principal')
         Assert-StringArray $payload.appScopeIds @('All')

@@ -146,6 +146,18 @@ Describe 'MCP inventory reads through ReadOnlyHost' {
         }
     }
 
+    It 'fails the final fixture guard after a <Probe>' -ForEach @(
+        @{ Probe = 'swallowed REST body' }
+        @{ Probe = 'swallowed REST timeout' }
+        @{ Probe = 'swallowed web binding error' }
+        @{ Probe = 'swallowed browser tenant' }
+        @{ Probe = 'swallowed passkey call' }
+        @{ Probe = 'swallowed platform call' }
+    ) {
+        { Invoke-McpInventoryFixture -Operation list_custom_detection_rules -AfterFirst $Probe } |
+            Should -Throw -ExpectedMessage '*Fixture boundary failed*'
+    }
+
     Context '<Operation>' -ForEach @(
         @{
             Operation = 'list_custom_detection_rules'

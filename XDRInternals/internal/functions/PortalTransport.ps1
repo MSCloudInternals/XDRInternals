@@ -517,14 +517,8 @@ function Invoke-XdrPaginatedPortalRequest {
     .PARAMETER WebSession
         Authenticated portal session passed to the portal transport.
 
-    .PARAMETER ResultsProperty
-        Name of the property containing the page rows.
-
     .PARAMETER CountProperty
         Name of the property containing the inventory total.
-
-    .PARAMETER MetaProperty
-        Name of the property containing the first page's metadata.
 
     .PARAMETER MaxResults
         Maximum number of rows to return. Zero requests the entire inventory.
@@ -535,9 +529,6 @@ function Invoke-XdrPaginatedPortalRequest {
 
     .PARAMETER MaxPages
         Maximum number of page requests, including the first page.
-
-    .PARAMETER StartPageIndex
-        Index of the initial request. Defaults to one.
 
     .PARAMETER StrictValidation
         Requires a consistent total, an array of rows with unique vulnerability
@@ -561,9 +552,7 @@ function Invoke-XdrPaginatedPortalRequest {
 
         [System.Collections.IDictionary]$Headers,
         [Microsoft.PowerShell.Commands.WebRequestSession]$WebSession,
-        [string]$ResultsProperty = 'results',
         [string]$CountProperty = 'numOfResults',
-        [string]$MetaProperty = 'meta',
 
         [ValidateRange(0, [int]::MaxValue)]
         [int]$MaxResults,
@@ -573,9 +562,6 @@ function Invoke-XdrPaginatedPortalRequest {
 
         [ValidateRange(1, [int]::MaxValue)]
         [int]$MaxPages = 1000,
-
-        [ValidateRange(0, [int]::MaxValue)]
-        [int]$StartPageIndex = 1,
 
         [switch]$StrictValidation,
         [switch]$AlwaysShowTop
@@ -593,8 +579,7 @@ function Invoke-XdrPaginatedPortalRequest {
 
     try {
         $baseUrl = Get-XdrPortalBaseUrl
-        for ($page = 0; $page -lt $MaxPages; $page++) {
-            $pageIndex = [long]$StartPageIndex + $page
+        for ([long]$pageIndex = 1; $pageIndex -le $MaxPages; $pageIndex++) {
             $path = & $BuildUri $pageIndex
             try {
                 if ($StrictValidation) {
@@ -610,7 +595,7 @@ function Invoke-XdrPaginatedPortalRequest {
                 throw
             }
 
-            $pageRows = $response.$ResultsProperty
+            $pageRows = $response.results
             $baseResults = $pageRows
             if ($pageRows -is [psobject]) { $baseResults = $pageRows.PSObject.BaseObject }
             $validSingleton = $baseResults -is [System.Management.Automation.PSCustomObject] -or $baseResults -is [System.Collections.IDictionary]
@@ -621,14 +606,14 @@ function Invoke-XdrPaginatedPortalRequest {
 
             $rows = [object[]]$pageRows
             $pageCount = $rows.Length
-            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -ResultsProperty $ResultsProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation -and $pageCount -eq 0)
+            $reportedCount = Get-XdrPortalPageCount -Response $response -CountProperty $CountProperty -DisplayName $DisplayName -PageIndex $pageIndex -AllowMissing:(-not $StrictValidation -and $pageCount -eq 0)
             if ($StrictValidation -and $pageRows -isnot [array]) {
                 throw "Missing results array for $DisplayName (page $pageIndex)."
             }
 
-            if ($page -eq 0) {
+            if ($pageIndex -eq 1) {
                 $totalResults = $reportedCount
-                $metadata = $response.$MetaProperty
+                $metadata = $response.meta
                 $targetCount = if ($MaxResults -gt 0) { [Math]::Min([long]$MaxResults, $totalResults) } else { $totalResults }
                 $showProgress = $targetCount -gt $progressThreshold
                 if ($StrictValidation) {

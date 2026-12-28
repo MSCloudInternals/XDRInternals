@@ -104,8 +104,10 @@
                 throw 'The device group collection changed. Review the current groups before retrying.'
             }
             # Keep the outer array explicit on both PowerShell editions, even for zero or one group.
+            $expectedIds = @{}
             $remaining = @(foreach ($entry in $groups) {
                 if ($entry.Id -ne $target.Id) {
+                    $expectedIds[$entry.Id] = $true
                     ConvertTo-Json -InputObject $entry.Group -Depth 10 -Compress -ErrorAction Stop -WarningAction Stop
                 }
             })
@@ -118,7 +120,7 @@
                 Clear-XdrCache -CacheKey 'GetXdrEndpointDeviceRbacGroup' -TenantId $connection.TenantId
             }
             $after = @(& $readGroups)
-            $unexpected = @($after | Where-Object { $_.Id -eq $target.Id -or $_.Id -notin $groups.Id })
+            $unexpected = @($after | Where-Object { -not $expectedIds.ContainsKey($_.Id) })
             if ($unexpected.Count -or $after.Count -ne $remaining.Count) {
                 throw 'Device group removal is unconfirmed. Verify the current groups before retrying.'
             }

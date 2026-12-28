@@ -125,10 +125,10 @@ function Invoke-XdrAdvancedHunting {
     }
     if ($env:XDR_MCP_TEST_HUNT_TOO_MANY) { return [pscustomobject]@{ Results = @(1, 2) } }
     if ($env:XDR_MCP_TEST_HUNT_INVALID) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+        throw [System.Management.Automation.ErrorRecord]::new(
             [System.IO.InvalidDataException]::new('Malformed fixture result.'),
             'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
-        ))
+        )
     }
     if ($env:XDR_MCP_TEST_HUNT_BAD_RESULTS -eq '1') { return [pscustomobject]@{ Results = 'malformed' } }
     if ($env:XDR_MCP_TEST_HUNT_MISMATCH -eq '1') {

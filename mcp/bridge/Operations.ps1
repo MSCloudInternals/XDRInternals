@@ -55,7 +55,7 @@ function Invoke-BoundedPortalHunt {
         $result = Invoke-XdrAdvancedHunting -Query $Query -StartTime $end.AddMinutes(-$Minutes) -EndTime $end `
             -MaxRecordCount $PageSize -TimeoutSeconds 60 -Raw -ErrorAction Stop
     } catch {
-        if ($_.Exception.Message -like 'Invalid Advanced Hunting response.*') { throw 'invalid_response' }
+        if (($_.FullyQualifiedErrorId -split ',', 2)[0] -eq 'XdrInvalidAdvancedHuntingResponse') { throw 'invalid_response' }
         throw (Get-UpstreamErrorCode $_)
     }
     if ($result -isnot [pscustomobject] -or $result.Results -isnot [array] -or $result.Results.Count -gt $PageSize) { throw 'invalid_response' }

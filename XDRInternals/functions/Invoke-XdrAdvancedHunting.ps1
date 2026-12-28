@@ -94,7 +94,10 @@
             -WebSession $script:session -Headers $script:headers.Clone() -TimeoutSeconds $TimeoutSeconds -ErrorAction Stop
 
         if ($response.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
-            throw 'Invalid Advanced Hunting response. Expected a response object.'
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected a response object.'),
+                'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+            ))
         }
 
         $queryError = 'Advanced Hunting reported a query error. Check the KQL and query window.'
@@ -117,11 +120,17 @@
         }
         if ($response.Results -isnot [array] -or
             $response.Results.Count -gt $MaxRecordCount) {
-            throw 'Invalid Advanced Hunting response. Expected a Results array within the requested row limit.'
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected a Results array within the requested row limit.'),
+                'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+            ))
         }
         foreach ($row in $response.Results) {
             if ($row.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
-                throw 'Invalid Advanced Hunting response. Expected an object for each result row.'
+                $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                    [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected an object for each result row.'),
+                    'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+                ))
             }
         }
         if ($Raw) { $response } else { $response.Results }

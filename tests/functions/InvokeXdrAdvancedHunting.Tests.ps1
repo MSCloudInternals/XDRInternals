@@ -110,6 +110,24 @@
             $raw.Results[0].Value | Should -Be 7
         }
 
+        It 'maps a <Kind> through the bridge using the real cmdlet' -ForEach @(
+            @{ Kind = 'malformed envelope'; Reply = 'bad'; Code = 'invalid_response' }
+            @{ Kind = 'missing Results'; Reply = [pscustomobject]@{}; Code = 'invalid_response' }
+            @{ Kind = 'malformed row'; Reply = [pscustomobject]@{ Results = @(1) }; Code = 'invalid_response' }
+            @{ Kind = 'query error'; Reply = [pscustomobject]@{ Error = 'bad query' }; Code = 'upstream_failed' }
+            @{ Kind = 'transport error with similar wording'; Reply = [InvalidOperationException]::new('Invalid Advanced Hunting response. Transport failed.'); Code = 'upstream_failed' }
+        ) {
+            . (Join-Path $PSScriptRoot '../../mcp/bridge/Connection.ps1')
+            . (Join-Path $PSScriptRoot '../../mcp/bridge/Operations.ps1')
+            Mock Invoke-XdrPortalRequest {
+                if ($Reply -is [Exception]) { throw $Reply }
+                $Reply
+            }
+
+            { Invoke-BoundedPortalHunt -Query 'print 1' -PageSize 1 } | Should -Throw -ExpectedMessage $Code
+            Should -Invoke Invoke-XdrPortalRequest -Times 1 -Exactly
+        }
+
         It 'rejects a <Kind> response' -ForEach @(
             @{ Kind = 'login page'; Reply = '<html>login</html>' }
             @{ Kind = 'plain string'; Reply = 'unexpected' }

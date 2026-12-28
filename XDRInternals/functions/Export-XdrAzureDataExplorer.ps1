@@ -43,6 +43,7 @@
         When -Source is specified, -TableName is optional and serves as a fallback table for
         events that don't match any typed table profile. IdentityTimeline defaults this fallback
         to XDRIdentityTimelineOtherEvents and retains the full record in its Event column.
+        The fallback name must be distinct from all typed XDR table names.
 
     .PARAMETER Source
         Enables typed table routing. Events are automatically routed to the appropriate typed
@@ -176,15 +177,15 @@
         $tableStates = @{}
         $cleanupCompleted = $false
 
-        $connection = Get-XdrAzureDataExplorerConnection
         $isSourceMode = $PSCmdlet.ParameterSetName -eq 'TypedSource'
         if ($Source -eq 'IdentityTimeline' -and -not $TableName) {
             $TableName = 'XDRIdentityTimelineOtherEvents'
         }
         if ($isSourceMode) {
-            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source
+            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source -FallbackTableName $TableName
         }
 
+        $connection = Get-XdrAzureDataExplorerConnection
         $timeout = if ($WaitForIngestion) { $WaitTimeoutMinutes } else { 0 }
         $requestContext = New-XdrAzureDataExplorerRequestContext -Connection $connection -TimeoutMinutes $timeout
         $token = $requestContext.Token

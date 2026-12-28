@@ -147,11 +147,7 @@
         $effectiveMaxBatchSizeMB = if ($PSBoundParameters.ContainsKey('MaxBatchSizeMB')) { $MaxBatchSizeMB } else { 100.0 }
 
         if ($isSourceMode) {
-            $catalog = Get-XdrAzureDataExplorerTableProfile
-            if ($TableName -and $catalog.ContainsKey($TableName)) {
-                throw 'Choose a raw fallback table name distinct from the typed XDR table names.'
-            }
-            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source -Profiles $catalog
+            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source -FallbackTableName $TableName
         }
         if ($TempPath) {
             $stagingRoot = Resolve-Path -LiteralPath $TempPath -ErrorAction Stop

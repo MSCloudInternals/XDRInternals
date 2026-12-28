@@ -653,15 +653,20 @@ function Get-XdrAzureDataExplorerTableRouting {
         [Parameter(Mandatory)]
         [string]$Source,
 
-        [hashtable]$Profiles = (Get-XdrAzureDataExplorerTableProfile)
+        [string]$FallbackTableName
     )
+
+    $profiles = Get-XdrAzureDataExplorerTableProfile
+    if ($FallbackTableName -and $profiles.ContainsKey($FallbackTableName)) {
+        throw 'Choose a raw fallback table name distinct from the typed XDR table names.'
+    }
 
     $resolvedSource = switch ($Source) {
         'CloudAppsTimeline' { 'CloudAppsActivityTimeline' }
         default { $Source }
     }
 
-    $sourceProfiles = @($Profiles.Values | Where-Object { $_.Source -eq $resolvedSource })
+    $sourceProfiles = @($profiles.Values | Where-Object { $_.Source -eq $resolvedSource })
     $routed = @($sourceProfiles | Where-Object { $_.RoutingField })
     @{
         Source = $resolvedSource

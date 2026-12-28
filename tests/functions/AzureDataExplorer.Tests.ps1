@@ -2138,6 +2138,18 @@
             }
         }
 
+        It 'rejects a typed table as the raw identity fallback before export (<First> first)' -ForEach @(
+            @{ First = 'MDI'; Second = 'Alerts' }
+            @{ First = 'Alerts'; Second = 'MDI' }
+        ) {
+            $rows = $First, $Second | ForEach-Object { [pscustomobject]@{ SourceTable = $_ } }
+            { $rows | Export-XdrAzureDataExplorer -Source IdentityTimeline -TableName XDRIdentityTimelineAlerts -TempPath $TestDrive } |
+                Should -Throw '*raw fallback table name distinct*'
+            Should -Invoke Get-XdrAzureAccessToken -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Initialize-XdrAzureDataExplorerTable -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Exactly -Times 0
+        }
+
         It 'keeps explicit fallback routing and existing typed identity profiles' {
             $records = @(
                 [pscustomobject]@{ SourceTable = 'MDI' }

@@ -386,7 +386,7 @@
         $targetProfile = $null
 
         if ($isSourceMode) {
-            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data -Routing $tableRouting
+            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Routing $tableRouting -InputEvent $Data
 
             if (-not $resolvedProfile) {
                 if ($TableName) {

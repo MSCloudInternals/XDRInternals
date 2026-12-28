@@ -676,17 +676,12 @@ function Resolve-XdrAzureDataExplorerTableProfile {
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)]
-        [string]$Source,
+        [hashtable]$Routing,
 
         [Parameter(Mandatory)]
-        [object]$InputEvent,
-
-        [hashtable]$Routing
+        [object]$InputEvent
     )
 
-    if (-not $Routing) {
-        $Routing = Get-XdrAzureDataExplorerTableRouting -Source $Source
-    }
     if ($Routing.FixedProfile) {
         return $Routing.FixedProfile
     }

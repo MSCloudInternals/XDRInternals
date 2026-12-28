@@ -1912,132 +1912,29 @@
     }
 
     Describe 'Profile Resolution' {
-        It 'routes DeviceTimeline ProcessCreated to XDRDeviceTimelineProcessEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'ProcessCreated' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineProcessEvents'
+        It 'routes <Source> to <Table>' -ForEach @(
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'ProcessCreated' }; Table = 'XDRDeviceTimelineProcessEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'FileCreated' }; Table = 'XDRDeviceTimelineFileEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'ConnectionSuccess' }; Table = 'XDRDeviceTimelineNetworkEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'RegistryValueSet' }; Table = 'XDRDeviceTimelineRegistryEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'LogonSuccess' }; Table = 'XDRDeviceTimelineLogonEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'OneCyber' }; Table = 'XDRDeviceTimelineAlertEvents' }
+            @{ Source = 'DeviceTimeline'; Row = @{ ActionType = 'SomeUnknownType' }; Table = 'XDRDeviceTimelineOtherEvents' }
+            @{ Source = 'IdentityTimeline'; Row = @{ SourceTable = 'CloudAppEvents' }; Table = 'XDRIdentityTimelineCloudAppEvents' }
+            @{ Source = 'IdentityTimeline'; Row = @{ SourceTable = 'SignInEvents' }; Table = 'XDRIdentityTimelineSignInEvents' }
+            @{ Source = 'IdentityTimeline'; Row = @{ SourceTable = 'Alerts' }; Table = 'XDRIdentityTimelineAlerts' }
+            @{ Source = 'CloudAppsActivityTimeline'; Row = @{ _id = 'activity-1'; appName = 'Microsoft 365' }; Table = 'XDRCloudAppsActivityTimeline' }
+            @{ Source = 'CloudAppsTimeline'; Row = @{ _id = 'activity-1'; appName = 'Microsoft 365' }; Table = 'XDRCloudAppsActivityTimeline' }
+            @{ Source = 'Alert'; Row = @{ alertId = 'alert-1' }; Table = 'XDRAlerts' }
+            @{ Source = 'Incident'; Row = @{ IncidentId = 42 }; Table = 'XDRIncidents' }
+            @{ Source = 'Device'; Row = @{ MachineId = 'machine-1' }; Table = 'XDRDevices' }
+            @{ Source = 'AdvancedHunting'; Row = @{ QueryTimestamp = '2024-01-01T00:00:00Z' }; Table = 'XDRAdvancedHuntingResults' }
+        ) {
+            $resolved = InModuleScope XDRInternals -Parameters @{ Source = $Source; Row = $Row } {
+                $routing = Get-XdrAzureDataExplorerTableRouting -Source $Source
+                Resolve-XdrAzureDataExplorerTableProfile -Routing $routing -InputEvent ([pscustomobject]$Row)
             }
-        }
-
-        It 'routes DeviceTimeline FileCreated to XDRDeviceTimelineFileEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'FileCreated' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineFileEvents'
-            }
-        }
-
-        It 'routes DeviceTimeline ConnectionSuccess to XDRDeviceTimelineNetworkEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'ConnectionSuccess' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineNetworkEvents'
-            }
-        }
-
-        It 'routes DeviceTimeline RegistryValueSet to XDRDeviceTimelineRegistryEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'RegistryValueSet' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineRegistryEvents'
-            }
-        }
-
-        It 'routes DeviceTimeline LogonSuccess to XDRDeviceTimelineLogonEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'LogonSuccess' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineLogonEvents'
-            }
-        }
-
-        It 'routes DeviceTimeline OneCyber to XDRDeviceTimelineAlertEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'OneCyber' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineAlertEvents'
-            }
-        }
-
-        It 'routes DeviceTimeline unknown ActionType to XDRDeviceTimelineOtherEvents catch-all' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ ActionType = 'SomeUnknownType' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'DeviceTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDeviceTimelineOtherEvents'
-            }
-        }
-
-        It 'routes IdentityTimeline CloudAppEvents to XDRIdentityTimelineCloudAppEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ SourceTable = 'CloudAppEvents' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'IdentityTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRIdentityTimelineCloudAppEvents'
-            }
-        }
-
-        It 'routes IdentityTimeline SignInEvents to XDRIdentityTimelineSignInEvents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ SourceTable = 'SignInEvents' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'IdentityTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRIdentityTimelineSignInEvents'
-            }
-        }
-
-        It 'routes IdentityTimeline Alerts to XDRIdentityTimelineAlerts' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ SourceTable = 'Alerts' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'IdentityTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRIdentityTimelineAlerts'
-            }
-        }
-
-        It 'routes CloudAppsActivityTimeline source to XDRCloudAppsActivityTimeline' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ _id = 'activity-1'; appName = 'Microsoft 365' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'CloudAppsActivityTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRCloudAppsActivityTimeline'
-            }
-        }
-
-        It 'routes CloudAppsTimeline alias to XDRCloudAppsActivityTimeline' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ _id = 'activity-1'; appName = 'Microsoft 365' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'CloudAppsTimeline' -InputEvent $event
-                $result.TableName | Should -Be 'XDRCloudAppsActivityTimeline'
-            }
-        }
-
-        It 'routes Alert source to XDRAlerts with no routing field' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ alertId = 'alert-1' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'Alert' -InputEvent $event
-                $result.TableName | Should -Be 'XDRAlerts'
-            }
-        }
-
-        It 'routes Incident source to XDRIncidents' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ IncidentId = 42 }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'Incident' -InputEvent $event
-                $result.TableName | Should -Be 'XDRIncidents'
-            }
-        }
-
-        It 'routes Device source to XDRDevices' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ MachineId = 'machine-1' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'Device' -InputEvent $event
-                $result.TableName | Should -Be 'XDRDevices'
-            }
-        }
-
-        It 'routes AdvancedHunting source to XDRAdvancedHuntingResults' {
-            InModuleScope XDRInternals {
-                $event = [pscustomobject]@{ QueryTimestamp = '2024-01-01T00:00:00Z' }
-                $result = Resolve-XdrAzureDataExplorerTableProfile -Source 'AdvancedHunting' -InputEvent $event
-                $result.TableName | Should -Be 'XDRAdvancedHuntingResults'
-            }
+            $resolved.TableName | Should -Be $Table
         }
     }
 

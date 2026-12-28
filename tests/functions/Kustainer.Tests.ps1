@@ -246,7 +246,8 @@ Describe 'Kustainer inline export behavior' {
 
     It 'keeps cloud routing and transform emulator-specific' {
         InModuleScope XDRInternals {
-            $hosted = Resolve-XdrAzureDataExplorerTableProfile -Source CloudAppsActivityTimeline -InputEvent @{ timestamp = 1 }
+            $routing = Get-XdrAzureDataExplorerTableRouting -Source CloudAppsActivityTimeline
+            $hosted = Resolve-XdrAzureDataExplorerTableProfile -Routing $routing -InputEvent @{ timestamp = 1 }
             $local = Get-XdrKustainerTableProfile -ResolvedProfile $hosted
             ($hosted.ColumnMappings | Where-Object Column -eq 'Date').Properties.Path | Should -BeExactly '$.date'
             ($local.ColumnMappings | Where-Object Column -eq 'Date').Properties.Transform | Should -BeExactly 'DateTimeFromUnixMilliseconds'
@@ -254,12 +255,9 @@ Describe 'Kustainer inline export behavior' {
     }
 
     Context 'with invocation-local typed routing' {
-        BeforeAll {
+        BeforeEach {
             $catalogBuilder = InModuleScope XDRInternals { (Get-Command Get-XdrAzureDataExplorerTableProfile).ScriptBlock }
             $mappingAdapter = InModuleScope XDRInternals { (Get-Command Get-XdrKustainerTableProfile).ScriptBlock }
-        }
-
-        BeforeEach {
             Mock Get-XdrAzureDataExplorerTableProfile -MockWith $catalogBuilder -ModuleName XDRInternals
             Mock Get-XdrKustainerTableProfile -MockWith $mappingAdapter -ModuleName XDRInternals
         }
@@ -273,14 +271,15 @@ Describe 'Kustainer inline export behavior' {
             $rows | Export-XdrKustainer @params -Source $Timeline -SkipBootstrap:$Skip -KeepTempFiles
 
             Should -Invoke Get-XdrAzureDataExplorerTableProfile -ModuleName XDRInternals -Exactly -Times 1
-            Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 1
             Should -Invoke Send-XdrKustainerInlineIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
                 $TableName -eq 'XDRCloudAppsActivityTimeline' -and $MappingName -eq 'XDRCloudAppsActivityTimeline_EventMapping'
             }
             if ($Skip) {
+                Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 0
                 Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 0
             }
             else {
+                Should -Invoke Get-XdrKustainerTableProfile -ModuleName XDRInternals -Exactly -Times 1
                 Should -Invoke Initialize-XdrKustainerTable -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
                     $dateMapping = ($TableProfile.ColumnMappings | Where-Object Column -eq Date).Properties
                     $dateMapping.Path -ceq '$.timestamp' -and $dateMapping.Transform -ceq 'DateTimeFromUnixMilliseconds'

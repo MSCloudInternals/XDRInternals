@@ -179,9 +179,7 @@
                 [string]$TargetTableName,
 
                 [Parameter(Mandatory)]
-                [string]$TargetMappingName,
-
-                $TargetProfile
+                [string]$TargetMappingName
             )
 
             $tableStagingPath = Join-Path $sessionStagingPath $TargetTableName
@@ -196,7 +194,6 @@
                 confirmedCount  = 0
                 tableName     = $TargetTableName
                 mappingName   = $TargetMappingName
-                profile       = $TargetProfile
                 initialized   = $false
                 writer        = $null
                 jsonPath      = $null
@@ -243,9 +240,7 @@
 
         if (-not $isSourceMode) {
             $resolvedMappingName = if ($PSBoundParameters.ContainsKey('MappingName')) { $MappingName } else { "${TableName}_EventMapping" }
-            $tableStates[$TableName] = & $newTableState $TableName $resolvedMappingName $null
-
-
+            $tableStates[$TableName] = & $newTableState $TableName $resolvedMappingName
         }
         } catch {
             . $cleanupExport
@@ -261,7 +256,7 @@
         $resolvedProfile = $null
 
         if ($isSourceMode) {
-            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data -Routing $tableRouting
+            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Routing $tableRouting -InputEvent $Data
             if (-not $resolvedProfile) {
                 if (-not $TableName) {
                     throw "No table profile matched this '$Source' event. Specify -TableName to supply a fallback destination."
@@ -281,8 +276,7 @@
         }
 
         if (-not $tableStates.ContainsKey($targetTableName)) {
-            $targetProfile = if ($resolvedProfile) { Get-XdrKustainerTableProfile -ResolvedProfile $resolvedProfile }
-            $tableStates[$targetTableName] = & $newTableState $targetTableName $targetMappingName $targetProfile
+            $tableStates[$targetTableName] = & $newTableState $targetTableName $targetMappingName
         }
 
         $tableState = $tableStates[$targetTableName]
@@ -306,8 +300,8 @@
                 MappingName = $tableState.mappingName
                 PreserveExistingMapping = (-not $isSourceMode -and $PSBoundParameters.ContainsKey('MappingName'))
             }
-            if ($tableState.profile) {
-                $initializeParams['TableProfile'] = $tableState.profile
+            if ($resolvedProfile) {
+                $initializeParams['TableProfile'] = Get-XdrKustainerTableProfile -ResolvedProfile $resolvedProfile
             }
 
             Initialize-XdrKustainerTable @initializeParams

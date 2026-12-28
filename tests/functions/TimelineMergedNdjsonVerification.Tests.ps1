@@ -1,8 +1,12 @@
 ﻿Describe 'Timeline merged NDJSON verification' {
     Context '<PartCount> part(s)' -ForEach @(@{ PartCount = 1 }, @{ PartCount = 2 }) {
         It 'returns <Expected> for <Case>' -ForEach @(
-            @{ Case = 'matching metadata'; Expected = $true }
-            @{ Case = 'missing final LF'; Expected = $false }
+            @{ Case = 'matching metadata'; Expected = $true; Field = $null }
+            @{ Case = 'missing final LF'; Expected = $false; Field = $null }
+            if ($PartCount -eq 1) {
+                @{ Case = 'empty part'; Expected = $true; Field = $null }
+                @{ Case = 'unplanned trailing line'; Expected = $false; Field = $null }
+            }
             foreach ($target in 'Part', 'Summary') {
                 foreach ($field in 'FileSha256', 'EventCount', 'FileBytes') {
                     @{ Case = "incorrect $target $field"; Expected = $false; Target = $target; Field = $field }
@@ -15,7 +19,9 @@
             $text = ''
             $plan = @(for ($i = 0; $i -lt $PartCount; $i++) {
                 $line = $lines[$i] + "`n"
-                if ($Case -eq 'missing final LF' -and $i -eq $PartCount - 1) {
+                if ($Case -eq 'empty part') {
+                    $line = ''
+                } elseif ($Case -eq 'missing final LF' -and $i -eq $PartCount - 1) {
                     $line = $lines[$i]
                 }
                 $text += $line
@@ -31,6 +37,11 @@
                 FileBytes = (Get-Item -LiteralPath $path).Length
                 EventCount = ($plan | Measure-Object -Property EventCount -Sum).Sum
                 FileSha256 = (Get-FileHash -LiteralPath $path).Hash
+            }
+            if ($Case -eq 'unplanned trailing line') {
+                # Only the summary length accounts for the extra line. Both hashes cover the planned prefix.
+                [IO.File]::AppendAllText($path, $lines[1] + "`n")
+                $summary.FileBytes = (Get-Item -LiteralPath $path).Length
             }
             if ($Field) {
                 $metadata = if ($Target -eq 'Part') { $plan[-1] } else { $summary }

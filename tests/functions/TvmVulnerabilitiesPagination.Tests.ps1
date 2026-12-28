@@ -51,21 +51,26 @@
     }
 
     It 'returns a capped catalog prefix with one warning and leaves the cache empty (<Name>)' -ForEach @(
-        @{ Name = 'all'; Options = @{} }
-        @{ Name = 'top'; Options = @{ Top = 1001 } }
+        @{ Name = 'all'; Options = @{}; PagerDefaults = @{}; Limit = 1000; Total = 1002; Target = 1002 }
+        @{ Name = 'top'; Options = @{ Top = 4 }; PagerDefaults = @{ 'Invoke-XdrPaginatedPortalRequest:MaxPages' = 3 }; Limit = 3; Total = 5; Target = 4 }
     ) {
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             $page = ([uri]$Uri).Query -replace '^\?pageIndex=(\d+).*', '$1'
-            [pscustomobject]@{ numOfResults = 1002; results = @([pscustomobject]@{ id = "fixture-$page" }) }
+            [pscustomobject]@{ numOfResults = $Total; results = @([pscustomobject]@{ id = "fixture-$page" }) }
         }
 
-        $rows = @(Get-XdrVulnerabilityManagementVulnerabilities -AllVulnerabilities -PageSize 1 @Options -WarningVariable warnings)
-        $rows | Should -HaveCount 1000
-        $warnings | Should -HaveCount 1
-        $warnings[0].Message | Should -Match '1000-page limit and returned 1000 of 100[12] requested'
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1000
+        InModuleScope XDRInternals -Parameters @{ Options = $Options; PagerDefaults = $PagerDefaults; Limit = $Limit; Target = $Target } {
+            $PSDefaultParameterValues = $PagerDefaults
+            $rows = @(Get-XdrVulnerabilityManagementVulnerabilities -AllVulnerabilities -PageSize 1 @Options -WarningVariable warnings)
+            $rows | Should -HaveCount $Limit
+            $rows[0].id | Should -BeExactly 'fixture-1'
+            $rows[-1].id | Should -BeExactly "fixture-$Limit"
+            $warnings | Should -HaveCount 1
+            $warnings[0].Message | Should -BeLike "*$Limit-page limit and returned $Limit of $Target requested *"
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $Limit
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri -like '*?pageIndex=1000&pageSize=1'
+            $Uri -like "*?pageIndex=$Limit&pageSize=1"
         }
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
@@ -249,14 +254,18 @@ Describe 'TVM vulnerability inventory cache' {
         }
         Mock Invoke-RestMethod -ModuleName XDRInternals {
             $page = ([uri]$Uri).Query -replace '^\?pageIndex=(\d+).*', '$1'
-            [pscustomobject]@{ numOfResults = 1002; results = @([pscustomobject]@{ id = "fresh-$page" }) }
+            [pscustomobject]@{ numOfResults = 5; results = @([pscustomobject]@{ id = "fresh-$page" }) }
         }
 
-        $rows = @(Get-XdrVulnerabilityManagementVulnerabilities -Force -Top 1001 -PageSize 1 -WarningVariable warnings)
-        $rows | Should -HaveCount 1000
-        $warnings | Should -HaveCount 1
+        InModuleScope XDRInternals {
+            $PSDefaultParameterValues = @{ 'Invoke-XdrPaginatedPortalRequest:MaxPages' = 3 }
+            $rows = @(Get-XdrVulnerabilityManagementVulnerabilities -Force -Top 4 -PageSize 1 -WarningVariable warnings)
+            $rows.id | Should -Be @('fresh-1', 'fresh-2', 'fresh-3')
+            $warnings | Should -HaveCount 1
+            $warnings[0].Message | Should -Match '3-page limit and returned 3 of 4 requested'
+        }
         (Get-XdrVulnerabilityManagementVulnerabilities).id | Should -BeExactly 'cached'
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1000
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 3
     }
 
     It 'keeps complete ordered rows and first-page metadata available to Top and CountOnly' {

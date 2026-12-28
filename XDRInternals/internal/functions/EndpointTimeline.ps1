@@ -1046,7 +1046,7 @@ function Invoke-XdrEndpointTimelineChunk {
         $writerOptions.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
         $jsonWriter = [System.Text.Json.Utf8JsonWriter]::new($hashingStream, $writerOptions)
 
-        # Bounded per-worker state: retains cloned JsonElements only for the active oldest timestamp (<= 1000).
+        # Only the active oldest timestamp group is retained across pages (<= 1000).
         $trackedTailTimestampUtc = $null
         $trackedTailElements = [System.Collections.Generic.List[System.Text.Json.JsonElement]]::new()
         $previousTimestampUtc = $null
@@ -1072,6 +1072,7 @@ function Invoke-XdrEndpointTimelineChunk {
             $retryCount += [int]$fetchResult.RetryCount
             $pageDoc = $fetchResult.Document
             $prevReference = $null
+            $firstBorrowedTailIndex = $trackedTailElements.Count
 
             try {
                 $root = $pageDoc.RootElement
@@ -1105,12 +1106,11 @@ function Invoke-XdrEndpointTimelineChunk {
                     if ($null -eq $trackedTailTimestampUtc -or $utcTimestamp -lt $trackedTailTimestampUtc) {
                         $trackedTailTimestampUtc = $utcTimestamp
                         $trackedTailElements.Clear()
-                        $trackedTailElements.Add($itemElement.Clone())
-                    } elseif ($utcTimestamp -eq $trackedTailTimestampUtc) {
-                        $trackedTailElements.Add($itemElement.Clone())
-                        if ($trackedTailElements.Count -gt $maxExactTickEvents) {
-                            throw [System.InvalidOperationException]::new("BoundaryOverflow|0|Chunk $chunkIndex exceeded $maxExactTickEvents events at exact timestamp $($trackedTailTimestampUtc.ToString('o')); completeness cannot be verified.")
-                        }
+                        $firstBorrowedTailIndex = 0
+                    }
+                    $trackedTailElements.Add($itemElement)
+                    if ($trackedTailElements.Count -gt $maxExactTickEvents) {
+                        throw [System.InvalidOperationException]::new("BoundaryOverflow|0|Chunk $chunkIndex exceeded $maxExactTickEvents events at exact timestamp $($trackedTailTimestampUtc.ToString('o')); completeness cannot be verified.")
                     }
 
                     $itemElement.WriteTo($jsonWriter)
@@ -1123,6 +1123,14 @@ function Invoke-XdrEndpointTimelineChunk {
                 $prevProp = [System.Text.Json.JsonElement]::new()
                 if ($root.TryGetProperty('Prev', [ref]$prevProp) -and $prevProp.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
                     $prevReference = $prevProp.GetString()
+                }
+                if ([string]::IsNullOrWhiteSpace($prevReference)) {
+                    $trackedTailElements.Clear()
+                } else {
+                    # Clone the surviving rows borrowed from this document before disposing it.
+                    for ($i = $firstBorrowedTailIndex; $i -lt $trackedTailElements.Count; $i++) {
+                        $trackedTailElements[$i] = $trackedTailElements[$i].Clone()
+                    }
                 }
             } finally {
                 $pageDoc.Dispose()

@@ -12,10 +12,24 @@ async function main() {
         let listener;
         let body = null;
         const captured = [];
+        const mappings = [
+            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/api/Report/GetReportSummaryData/', Parameters: { Name: 'fixed:Email.ZapReport.Summary' }, Method: 'Post', QueryMatch: { reportId: 'ZapReport', dataSourceId: 'AggZapReport' }, ReportQueryKeys: [], ReportBinary: false },
+            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/api/Report/GetReportSummaryData/', Parameters: { Name: 'fixed:Email.TopMalware.Summary' }, Method: 'Post', QueryMatch: { reportId: 'TopMalware', dataSourceId: 'MailTrafficSummaryReport' }, ReportQueryKeys: [], ReportBinary: false },
+            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/aatp/api/reports/Summary', Parameters: { Name: 'fixed:Identity.Summary.Download' }, Method: 'Get', QueryMatch: {}, ReportQueryKeys: ['localeId'], ReportBinary: true },
+            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/di/Search/SubmissionDIESData', Parameters: { Name: 'fixed:Email.AdminSubmissions.Detail' }, Method: 'Post', QueryMatch: {}, BodyMatch: { 'QueryFilter.Filter.Value': 2 }, ReportQueryKeys: [], ReportBinary: false },
+            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/di/Search/SubmissionDIESData', Parameters: { Name: 'fixed:Email.UserSubmissions.Detail' }, Method: 'Post', QueryMatch: {}, BodyMatch: { 'QueryFilter.Filter.Value': '1,4,5,6' }, ReportQueryKeys: [], ReportBinary: false }
+        ];
+        let templateReads = 0;
+        class CountingURL extends URL {
+            constructor(input, base) {
+                super(input, base);
+                if (input === mappings[0].ApiUri) templateReads++;
+            }
+        }
         const context = vm.createContext({
-            URL, URLSearchParams, console, Date, Blob,
+            URL: CountingURL, URLSearchParams, console, Date, Blob,
             document: { getElementById: createElement, createElement, querySelectorAll() { return []; } },
-            fetch: async () => ({ json: async () => [] }),
+            fetch: async () => ({ json: async () => mappings }),
             chrome: {
                 devtools: { network: { onRequestFinished: { addListener(callback) { listener = callback; } } } },
                 runtime: { sendMessage(request, callback) { callback({ success: true, body: body ? JSON.stringify(body) : null }); } }
@@ -24,17 +38,10 @@ async function main() {
         });
         const source = fs.readFileSync(path.join(__dirname, '..', '..', directory, 'panel.js'), 'utf8');
         vm.runInContext(source, context);
-        await Promise.resolve();
-        await Promise.resolve();
-        const mappings = [
-            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/api/Report/GetReportSummaryData/', Parameters: { Name: 'fixed:Email.ZapReport.Summary' }, Method: 'Post', QueryMatch: { reportId: 'ZapReport', dataSourceId: 'AggZapReport' }, ReportQueryKeys: [], ReportBinary: false },
-            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/api/Report/GetReportSummaryData/', Parameters: { Name: 'fixed:Email.TopMalware.Summary' }, Method: 'Post', QueryMatch: { reportId: 'TopMalware', dataSourceId: 'MailTrafficSummaryReport' }, ReportQueryKeys: [], ReportBinary: false },
-            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/aatp/api/reports/Summary', Parameters: { Name: 'fixed:Identity.Summary.Download' }, Method: 'Get', QueryMatch: {}, ReportQueryKeys: ['localeId'], ReportBinary: true },
-            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/di/Search/SubmissionDIESData', Parameters: { Name: 'fixed:Email.AdminSubmissions.Detail' }, Method: 'Post', QueryMatch: {}, BodyMatch: { 'QueryFilter.Filter.Value': 2 }, ReportQueryKeys: [], ReportBinary: false },
-            { Cmdlet: 'Get-XdrReport', ApiUri: 'https://security.microsoft.com/apiproxy/di/Search/SubmissionDIESData', Parameters: { Name: 'fixed:Email.UserSubmissions.Detail' }, Method: 'Post', QueryMatch: {}, BodyMatch: { 'QueryFilter.Filter.Value': '1,4,5,6' }, ReportQueryKeys: [], ReportBinary: false }
-        ];
-        context.mappings = mappings;
-        vm.runInContext('cmdletMapping = mappings; addRequestToUI = capture;', context);
+        await new Promise(setImmediate);
+        vm.runInContext('addRequestToUI = capture;', context);
+        const readsAfterLoad = templateReads;
+        assert.ok(readsAfterLoad > 0, directory);
         body = { Category: "O'Brien $value `test" };
         listener({ request: { url: 'https://security.microsoft.com/api/Report/GetReportSummaryData/?reportId=TopMalware&dataSourceId=MailTrafficSummaryReport', method: 'POST', headers: [] } });
         assert.equal(captured[0].report.name, 'Email.TopMalware.Summary', directory);
@@ -59,11 +66,17 @@ async function main() {
         body.QueryFilter.Filter.Value = 2;
         listener({ request: { url: 'https://security.microsoft.com/apiproxy/di/Search/SubmissionDIESData', method: 'POST', headers: [] } });
         assert.equal(captured[4].report.name, 'Email.AdminSubmissions.Detail');
+        const summary = 'https://security.microsoft.com/api/Report/GetReportsummarydata/?reportId=ZapReport&dataSourceId=AggZapReport';
+        listener({ request: { url: summary, method: 'POST', headers: [] } });
+        assert.equal(captured.at(-1).report.name, 'Email.ZapReport.Summary', directory);
+        listener({ request: { url: summary + '&reportId=TopMalware', method: 'POST', headers: [] } });
+        assert.equal(captured.at(-1).report, null, directory);
         context.mappings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', directory, 'CmdletApiMapping.json'), 'utf8').replace(/^\uFEFF/, ''));
-        vm.runInContext('cmdletMapping = mappings;', context);
+        assert.equal(templateReads, readsAfterLoad, `${directory}: requests must reuse parsed report routes`);
+        vm.runInContext('loadCmdletMapping(mappings);', context);
         body = { schemaId: 'dashboardsAndReports_CoverageByPlan', paging: { pageSize: 200 }, filters: [] };
         listener({ request: { url: 'https://security.microsoft.com/apiproxy/mdc/views/dashboards/items?c=en-us&v=1.0.3236.0', method: 'POST', headers: [] } });
-        assert.equal(captured[5].report.name, 'Cloud.CoverageByPlan', directory);
+        assert.equal(captured.at(-1).report.name, 'Cloud.CoverageByPlan', directory);
         body = {
             startDateTime: '2026-09-01T00:00:00.000Z',
             metricsProperties: [{
@@ -77,14 +90,14 @@ async function main() {
         };
         const trendRequest = { request: { url: 'https://security.microsoft.com/apiproxy/mdc/views/dashboards/overtimeData?c=en-us&v=1.0.3236.0', method: 'POST', headers: [] } };
         listener(trendRequest);
-        assert.equal(captured[6].report.name, 'Cloud.SecureScore.Compute.Trend', directory);
+        assert.equal(captured.at(-1).report.name, 'Cloud.SecureScore.Compute.Trend', directory);
         body.metricsProperties[0].dimensionsFilters[0].value = 'network';
         listener(trendRequest);
-        assert.equal(captured[7].report.name, 'Cloud.SecureScore.Network.Trend', directory);
+        assert.equal(captured.at(-1).report.name, 'Cloud.SecureScore.Network.Trend', directory);
         body.metricsProperties[0].metricId = '02b6c709-62b7-47af-9a65-786f53eae965';
         body.metricsProperties[0].dimensionsFilters = [{ id: 'severity', operator: 'NotEquals', value: [0] }];
         listener(trendRequest);
-        assert.equal(captured[8].report.name, 'Cloud.Vulnerabilities.Trend', directory);
+        assert.equal(captured.at(-1).report.name, 'Cloud.Vulnerabilities.Trend', directory);
         body.metricsProperties[0].metricId = 'bfe1ef21-4a0f-4403-8c3b-974634756076';
         for (const category of ['Secrets', 'Vulnerabilities', 'Misconfigurations']) {
             body.metricsProperties[0].dimensionsFilters = [

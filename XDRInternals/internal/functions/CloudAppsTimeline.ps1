@@ -114,7 +114,7 @@ function Test-XdrCloudAppsTimelineReplayLoss {
     param($Result)
 
     return $Result.FailureClass -eq 'UnpageableBoundary' -and
-        $Result.Error -like '*lost previously observed activities during pagination replay*'
+        $Result.ReplayLoss -eq $true
 }
 
 function Test-XdrCloudAppsTimelinePartialOwnership {
@@ -194,6 +194,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
     $entryAtRisk = $null
     $finalized = $null
     $published = $false
+    $replayLoss = $false
     $errorText = $null
     $ownershipError = "Chunk $chunkIndex encountered a part ownership collision. Preserve the parts directory and choose another Path."
     $buffer = $null
@@ -768,6 +769,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
         }
         if (-not $withheldKeys.IsSubsetOf($seenKeys)) {
             $state.FailureClass = 'UnpageableBoundary'
+            $replayLoss = $true
             throw "Chunk $chunkIndex lost previously observed activities during pagination replay."
         }
         $countDelta = $eventCount - $expectedEventCount
@@ -855,6 +857,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
         DuplicateRepresentationCount = $duplicateRepresentationCount
         ElapsedSeconds         = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
         Error                  = $errorText
+        ReplayLoss             = $replayLoss
         FailureClass           = if ($published) { $null } else { [string]$state.FailureClass }
     }
 }

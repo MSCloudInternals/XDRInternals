@@ -412,7 +412,7 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 if ($State.Calls -eq 1) { return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '25' } } }
                 return @{ StatusCode = [int]$State.Mode }
             }
-            if ($State.Mode -in @('transient replay', 'persistent replay')) {
+            if ($State.Mode -in @('transient replay', 'persistent replay', 'unpageable density')) {
                 if ($Request.Path -like '*/count/') {
                     $State.Generation = [int]$State.Generation + 1
                     $State.Page = 0
@@ -420,10 +420,11 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 }
                 $bounds = (ConvertFrom-Json -InputObject $Request.Body).filters.date
                 $State.Page++
-                if ($State.Page -eq 1) {
+                if ($State.Page -eq 1 -or $State.Mode -eq 'unpageable density') {
+                    $step = if ($State.Mode -eq 'unpageable density') { 0 } else { 1 }
                     $State.Boundary = [long]$bounds.lte - 249L
                     $events = @(for ($i = 0; $i -lt 250; $i++) {
-                        @{ _id = "fixture-$i"; timestamp = [long]$bounds.lte - $i; created = 1 }
+                        @{ _id = "fixture-$i"; timestamp = [long]$bounds.lte - ($i * $step); created = 1 }
                     })
                     return @{ Body = (ConvertTo-Json -InputObject @{ data = $events; hasNext = $true } -Compress) }
                 }
@@ -594,6 +595,8 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         @{ Mode = 'persistent replay'; Command = 'Get'; ExpectedRequests = 3 }
         @{ Mode = 'transient replay'; Command = 'Export'; ExpectedRequests = 2 }
         @{ Mode = 'persistent replay'; Command = 'Export'; ExpectedRequests = 3 }
+        @{ Mode = 'unpageable density'; Command = 'Get'; ExpectedRequests = 1 }
+        @{ Mode = 'unpageable density'; Command = 'Export'; ExpectedRequests = 1 }
     ) {
         $script:cloudAppsServer.State.Mode = $Mode
         $window = @{ FromDate = $script:activityWindow.ToDate.AddMinutes(-20); ToDate = $script:activityWindow.ToDate }
@@ -607,8 +610,10 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 Export-XdrCloudAppsActivityTimeline @window -Path $destination -Force
             }
         }
-        if ($Mode -eq 'persistent replay') {
-            { & $retrieve } | Should -Throw '*lost previously observed activities during pagination replay*'
+        if ($Mode -ne 'transient replay') {
+            $message = if ($Mode -eq 'persistent replay') { '*lost previously observed activities during pagination replay*' }
+            else { '*one created timestamp millisecond filled a complete*' }
+            { & $retrieve } | Should -Throw -ExpectedMessage $message
             [IO.File]::ReadAllText($destination) | Should -BeExactly 'original'
         }
         else {

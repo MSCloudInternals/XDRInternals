@@ -259,13 +259,25 @@
         } | Should -Throw -ExpectedMessage '*archived API does not support that filter*'
     }
 
+    It 'decides whether to retry <FailureClass> with ReplayLoss=<ReplayLoss> independently of the diagnostic' -ForEach @(
+        @{ FailureClass = 'UnpageableBoundary'; ReplayLoss = $true; Diagnostic = 'Replay omitted activities.'; Expected = $true }
+        @{ FailureClass = 'UnpageableBoundary'; ReplayLoss = $false; Diagnostic = 'Chunk 0 lost previously observed activities during pagination replay.'; Expected = $false }
+        @{ FailureClass = 'OwnershipCollision'; ReplayLoss = $true; Diagnostic = 'Chunk 0 encountered a part ownership collision.'; Expected = $false }
+    ) {
+        $result = [pscustomobject]@{ FailureClass = $FailureClass; ReplayLoss = $ReplayLoss; Error = $Diagnostic }
+        $retry = InModuleScope XDRInternals -Parameters @{ Result = $result } {
+            Test-XdrCloudAppsTimelineReplayLoss -Result $Result
+        }
+        $retry | Should -Be $Expected
+    }
+
     It 'does not collapse distinct payloads that reuse an activity identifier' {
         InModuleScope XDRInternals {
             $first = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"first"}')
             $second = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"second"}')
             try {
-                $firstKey = Get-XdrCloudAppsActivityStableKey -Element $first.RootElement
-                $firstKey | Should -Not -Be (Get-XdrCloudAppsActivityStableKey -Element $second.RootElement)
+                $firstKey = Get-XdrTimelineCanonicalJsonHash -Element $first.RootElement
+                $firstKey | Should -Not -Be (Get-XdrTimelineCanonicalJsonHash -Element $second.RootElement)
             }
             finally { $first.Dispose(); $second.Dispose() }
         }

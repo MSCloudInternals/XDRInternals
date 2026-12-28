@@ -34,19 +34,6 @@
     return $null
 }
 
-function Get-XdrCloudAppsActivityStableKey {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [Parameter(Mandatory)]
-        [System.Text.Json.JsonElement]$Element,
-
-        [System.IO.MemoryStream]$BufferStream
-    )
-
-    Get-XdrTimelineCanonicalJsonHash -Element $Element -BufferStream $BufferStream
-}
-
 function Test-XdrCloudAppsTimelineReplayLoss {
     [CmdletBinding()]
     [OutputType([bool])]
@@ -87,7 +74,6 @@ function Get-XdrCloudAppsTimelineWorkerFunctionName {
     'Close-XdrTimelinePrivatePartialFile'
     'Test-XdrTimelineRegularSidecar'
     'Test-XdrCloudAppsTimelinePartialOwnership'
-    'Get-XdrCloudAppsActivityStableKey'
     'Invoke-XdrCloudAppsTimelineChunk'
 }
 
@@ -409,7 +395,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 if ($timestamp.UtcDateTime -eq $chunkFromDate -or $timestamp.UtcDateTime -eq $chunkToDate) {
                     $boundaryTimestampCount++
                 }
-                $pageRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $activity))
+                $pageRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer), $activity))
             }
 
             $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
@@ -492,7 +478,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                                 }
                                 $secondaryPreviousMilliseconds = $created.ToUnixTimeMilliseconds()
 
-                                $payloadKey = Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer
+                                $payloadKey = Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer
                                 $activityId = & $registerDenseActivity $activity $payloadKey
                                 if ($denseSeenIds.Add($activityId)) {
                                     $null = $seenKeys.Add($payloadKey)
@@ -630,7 +616,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                         $secondaryPreviousMilliseconds = $createdMilliseconds
                         if ($null -eq $secondaryNewestMilliseconds) { $secondaryNewestMilliseconds = $createdMilliseconds }
                         $secondaryOldestMilliseconds = $createdMilliseconds
-                        $secondaryRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($createdMilliseconds, (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $activity))
+                        $secondaryRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($createdMilliseconds, (Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer), $activity))
                     }
 
                     $secondaryPageIsFull = $secondaryData.Count -eq [int]$sharedParameters.PageSize

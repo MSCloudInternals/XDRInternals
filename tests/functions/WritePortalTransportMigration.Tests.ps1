@@ -15,10 +15,9 @@
 
             # Keep the parsed function bodies read-only and each probe local to its traversal.
             $functions = $portalIndex.Functions
-            $pending = [Collections.Generic.Queue[string]]::new($roots)
             if ($Probe) {
                 $functions = $functions.Clone()
-                $pending.Clear()
+                $pending = [Collections.Generic.Queue[string]]::new()
                 $functions['Invoke-TestPortalCaller'] = @{
                     Name = 'Invoke-TestPortalCaller'
                     File = 'Caller.ps1'
@@ -30,6 +29,8 @@
                     Body = [System.Management.Automation.Language.Parser]::ParseInput($Probe, [ref]$null, [ref]$null)
                 }
                 $pending.Enqueue('Invoke-TestPortalCaller')
+            } else {
+                $pending = [Collections.Generic.Queue[string]]::new($roots)
             }
 
             $dispatch = @{
@@ -200,6 +201,8 @@
     ) {
         @(Find-PortalTransportViolation -Probe $Probe | Where-Object { $_ -like 'Probe.ps1*' -and $_ -like $Message }).Count |
             Should -BeGreaterThan 0
+        $portalIndex.Functions.ContainsKey('Invoke-TestPortalCaller') | Should -BeFalse
+        $portalIndex.Functions.ContainsKey('Invoke-TestPortalProbe') | Should -BeFalse
     }
 }
 

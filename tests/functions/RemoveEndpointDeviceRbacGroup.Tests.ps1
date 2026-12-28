@@ -22,6 +22,7 @@
             if ($Method -eq 'Get') {
                 $fixture.Reads++
                 if ($fixture.Change -and $fixture.Reads -eq 2) { return @{ items = @($fixture.Items[1]) } }
+                if ($fixture.Writes -and $fixture.After) { return @{ items = $fixture.After } }
                 return @{ items = $fixture.Items }
             }
             $fixture.Writes++
@@ -98,6 +99,21 @@
         $fixture.IgnoreWrite = $true
         { Remove-XdrEndpointDeviceRbacGroup -Id 42 -PassThru -Confirm:$false } | Should -Throw '*unconfirmed*'
         $fixture.Writes | Should -Be 1
+    }
+
+    It 'rejects an unrelated replacement even when the remaining group count matches' {
+        $fixture.After = @([pscustomobject]@{ MachineGroupId = 25 })
+        { Remove-XdrEndpointDeviceRbacGroup -Id 42 -PassThru -Confirm:$false } | Should -Throw '*unconfirmed*'
+        $fixture.Writes | Should -Be 1
+    }
+
+    It 'accepts reordered survivors and keeps their original order in the request' {
+        $fixture.Items += [pscustomobject]@{ MachineGroupId = 'Team-A'; Name = 'Engineering' }
+        $fixture.After = @([pscustomobject]@{ MachineGroupId = 'team-a' }, $fixture.Items[1])
+        (Remove-XdrEndpointDeviceRbacGroup -Id 42 -PassThru -Confirm:$false).Name | Should -Be Retired
+        $fixture.Writes | Should -Be 1
+        $fixture.Items[0].Id | Should -Be 17
+        $fixture.Items[1].MachineGroupId | Should -BeExactly 'Team-A'
     }
 
     It 'clears the original tenant cache without replaying a redirected write' {

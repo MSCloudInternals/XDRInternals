@@ -1,4 +1,17 @@
 ﻿Describe 'Unified RBAC writes' {
+    BeforeAll {
+        function Assert-StringArray {
+            param($Actual, [string[]]$Expected = @())
+
+            ($Actual -is [array]) | Should -BeTrue
+            $Actual.Count | Should -Be $Expected.Count
+            for ($i = 0; $i -lt $Expected.Count; $i++) {
+                $Actual[$i] | Should -BeOfType ([string])
+                $Actual[$i] | Should -BeExactly $Expected[$i]
+            }
+        }
+    }
+
     BeforeEach {
         $roleId = '11111111-2222-3333-4444-555555555555'
         $assignmentId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -117,9 +130,13 @@
 
     It 'creates a role with a single permission and empty assignments' {
         New-XdrConfigurationUnifiedRBACRoleDefinition -DisplayName Readers -AllowedResourceActions read
-        $fixture.Body | Should -Match '"rolePermissions":\[\{"allowedResourceActions":\["read"\]\}\]'
-        $fixture.Body | Should -Match '"roleAssignments":\[\]'
-        ($fixture.Body | ConvertFrom-Json).isEnabled | Should -BeTrue
+        $payload = $fixture.Body | ConvertFrom-Json
+        ($payload.rolePermissions -is [array]) | Should -BeTrue
+        $payload.rolePermissions.Count | Should -Be 1
+        $payload.rolePermissions[0].PSObject.Properties.Name | Should -BeExactly 'allowedResourceActions'
+        Assert-StringArray $payload.rolePermissions[0].allowedResourceActions @('read')
+        Assert-StringArray $payload.roleAssignments
+        $payload.isEnabled | Should -BeTrue
     }
 
     It 'binds the role ID and patches only supplied fields including false and empty actions' {
@@ -127,9 +144,11 @@
         $payload = $fixture.Body | ConvertFrom-Json
         $payload.id | Should -Be $roleId
         $payload.isEnabled | Should -BeFalse
-        $fixture.Body | Should -Match '"description":""'
-        $fixture.Body | Should -Match '"allowedResourceActions":\[\]'
-        $fixture.Body | Should -Not -Match 'displayName|roleAssignments'
+        $payload.description | Should -BeOfType ([string])
+        $payload.description | Should -BeExactly ''
+        Assert-StringArray $payload.rolePermissions[0].allowedResourceActions
+        $payload.PSObject.Properties.Name | Should -Not -Contain 'displayName'
+        $payload.PSObject.Properties.Name | Should -Not -Contain 'roleAssignments'
     }
 
     Context 'Role definition with isEnabled=<CurrentState>' -ForEach @(
@@ -193,11 +212,13 @@
 
     It 'creates an assignment with array defaults from a piped role' {
         $fixture.Role | New-XdrConfigurationUnifiedRBACRoleAssignment -DisplayName Readers -PrincipalIds principal
-        $fixture.Body | Should -Match '"id":""'
-        $fixture.Body | Should -Match '"principalIds":\["principal"\]'
-        $fixture.Body | Should -Match '"appScopeIds":\["All"\]'
+        $payload = $fixture.Body | ConvertFrom-Json
+        $payload.id | Should -BeOfType ([string])
+        $payload.id | Should -BeExactly ''
+        Assert-StringArray $payload.principalIds @('principal')
+        Assert-StringArray $payload.appScopeIds @('All')
         foreach ($key in 'scopes', 'assignees', 'dataCollections', 'allowedLabelIds', 'restrictedLabelIds') {
-            $fixture.Body | Should -Match ('"{0}":\[\]' -f $key)
+            Assert-StringArray $payload.$key
         }
     }
 
@@ -219,16 +240,17 @@
         $fixture.Assignment.allowedLabelIds = $null
         $fixture.Assignment.PSObject.Properties.Remove('restrictedLabelIds')
         $fixture.Assignment | Set-XdrConfigurationUnifiedRBACRoleAssignment -DisplayName Renamed
-        $fixture.Body | Should -Match '"allowedLabelIds":\[\]'
-        $fixture.Body | Should -Match '"restrictedLabelIds":\[\]'
+        $payload = $fixture.Body | ConvertFrom-Json
+        Assert-StringArray $payload.allowedLabelIds
+        Assert-StringArray $payload.restrictedLabelIds
         $fixture.Assignment | Set-XdrConfigurationUnifiedRBACRoleAssignment -RestrictedLabelIds label
-        $fixture.Body | Should -Match '"restrictedLabelIds":\["label"\]'
+        Assert-StringArray ($fixture.Body | ConvertFrom-Json).restrictedLabelIds @('label')
     }
 
     It 'refuses incomplete assignment reads unless missing arrays are supplied' {
         $fixture.Assignment.scopes = $null
         { $fixture.Assignment | Set-XdrConfigurationUnifiedRBACRoleAssignment -DisplayName test } | Should -Throw '*array*'
         $fixture.Assignment | Set-XdrConfigurationUnifiedRBACRoleAssignment -Scopes @()
-        $fixture.Body | Should -Match '"scopes":\[\]'
+        Assert-StringArray ($fixture.Body | ConvertFrom-Json).scopes
     }
 }

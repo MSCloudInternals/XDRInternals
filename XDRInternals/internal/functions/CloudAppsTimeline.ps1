@@ -439,7 +439,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
 
             $pageCount++
             $previousTimestamp = $null
-            $pageRows = [System.Collections.Generic.List[ValueTuple[long,string,byte[]]]]::new()
+            # Borrow rows until the next request replaces this sort field's document.
+            $pageRows = [System.Collections.Generic.List[ValueTuple[long,string,System.Text.Json.JsonElement]]]::new()
             $pageNewestMilliseconds = $null
             $pageOldestMilliseconds = $null
             foreach ($activity in $responseData) {
@@ -468,9 +469,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 if ($timestamp.UtcDateTime -eq $chunkFromDate -or $timestamp.UtcDateTime -eq $chunkToDate) {
                     $boundaryTimestampCount++
                 }
-                $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                $payload = $buffer.ToArray()
-                $pageRows.Add([ValueTuple[long,string,byte[]]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
+                $pageRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $activity))
             }
 
             $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
@@ -553,13 +552,11 @@ function Invoke-XdrCloudAppsTimelineChunk {
                                 }
                                 $secondaryPreviousMilliseconds = $created.ToUnixTimeMilliseconds()
 
-                                $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                                $payload = $buffer.ToArray()
                                 $payloadKey = Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer
                                 $activityId = & $registerDenseActivity $activity $payloadKey
                                 if ($denseSeenIds.Add($activityId)) {
                                     $null = $seenKeys.Add($payloadKey)
-                                    $writerContext.CryptoStream.Write($payload, 0, $payload.Length)
+                                    $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                                     $eventCount++
                                 }
                             }
@@ -659,7 +656,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
                     $secondaryPreviousMilliseconds = $null
                     $secondaryNewestMilliseconds = $null
                     $secondaryOldestMilliseconds = $null
-                    $secondaryRows = [System.Collections.Generic.List[ValueTuple[long,string,byte[]]]]::new()
+                    # Write accepted rows before the next created request replaces the document.
+                    $secondaryRows = [System.Collections.Generic.List[ValueTuple[long,string,System.Text.Json.JsonElement]]]::new()
                     foreach ($activity in $secondaryData) {
                         if ($activity.ValueKind -ne 'Object') {
                             $state.FailureClass = 'PartialResponse'
@@ -692,9 +690,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                         $secondaryPreviousMilliseconds = $createdMilliseconds
                         if ($null -eq $secondaryNewestMilliseconds) { $secondaryNewestMilliseconds = $createdMilliseconds }
                         $secondaryOldestMilliseconds = $createdMilliseconds
-                        $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                        $payload = $buffer.ToArray()
-                        $secondaryRows.Add([ValueTuple[long,string,byte[]]]::new($createdMilliseconds, (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
+                        $secondaryRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($createdMilliseconds, (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $activity))
                     }
 
                     $secondaryPageIsFull = $secondaryData.Count -eq [int]$sharedParameters.PageSize
@@ -712,7 +708,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                             continue
                         }
                         if ($seenKeys.Add([string]$row.Item2)) {
-                            $writerContext.CryptoStream.Write($row.Item3, 0, $row.Item3.Length)
+                            $null = Write-XdrTimelineJsonElementLine -Element $row.Item3 -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                             $eventCount++
                         }
                         else {
@@ -745,7 +741,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                     continue
                 }
                 if ($seenKeys.Add([string]$row.Item2)) {
-                    $writerContext.CryptoStream.Write($row.Item3, 0, $row.Item3.Length)
+                    $null = Write-XdrTimelineJsonElementLine -Element $row.Item3 -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                     $eventCount++
                 }
                 else {

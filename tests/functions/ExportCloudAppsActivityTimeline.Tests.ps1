@@ -754,7 +754,9 @@
         $result.EventCount | Should -Be 251
         $result.PageCount | Should -Be 3
         $result.RewindCount | Should -Be 2
-        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
+        $expected = (($firstPage + @($secondPage[-1]) | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress }) -join "`n") + "`n"
+        [IO.File]::ReadAllText($result.FilePath) | Should -BeExactly $expected
+        (Get-FileHash -LiteralPath $result.FilePath).Hash | Should -Be $result.FileSha256
         $result.RequestCount | Should -Be 4
     }
 
@@ -807,7 +809,9 @@
         $result.EventCount | Should -Be 251
         $result.PageCount | Should -Be 7
         $result.RewindCount | Should -Be 1
-        @(Get-Content -LiteralPath $result.FilePath) | Should -HaveCount 251
+        $expected = (($firstPage + $lastPage | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress }) -join "`n") + "`n"
+        [IO.File]::ReadAllText($result.FilePath) | Should -BeExactly $expected
+        (Get-FileHash -LiteralPath $result.FilePath).Hash | Should -Be $result.FileSha256
         $result.RequestCount | Should -Be 9
     }
 

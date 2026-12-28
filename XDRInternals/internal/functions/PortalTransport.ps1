@@ -431,8 +431,6 @@ function Get-XdrPortalPageCount {
         The page number used in diagnostics.
     .PARAMETER AllowMissing
         Treats an omitted total as zero when the response has an empty results field.
-    .PARAMETER ResultsProperty
-        Name of the results field required when accepting an omitted total.
     .EXAMPLE
         Get-XdrPortalPageCount -Response $response -CountProperty numOfResults -DisplayName 'vulnerabilities' -PageIndex 1
     #>
@@ -442,8 +440,7 @@ function Get-XdrPortalPageCount {
         [string]$CountProperty,
         [string]$DisplayName,
         [long]$PageIndex,
-        [switch]$AllowMissing,
-        [string]$ResultsProperty = 'results'
+        [switch]$AllowMissing
     )
 
     $baseResponse = $Response
@@ -478,9 +475,9 @@ function Get-XdrPortalPageCount {
     }
     if ($null -eq $count -and $AllowMissing) {
         $hasResults = if ($isDictionary) {
-            $baseResponse.get_Keys() -contains $ResultsProperty
+            $baseResponse.get_Keys() -contains 'results'
         } else {
-            $null -ne $Response.PSObject.Properties[$ResultsProperty]
+            $null -ne $Response.PSObject.Properties['results']
         }
         if ($hasResults) { return 0L }
         throw "Invalid inventory response for $DisplayName (page $PageIndex)."

@@ -146,8 +146,12 @@
         $normalizedClusterUri = Resolve-XdrKustainerEndpoint -ClusterUri $ClusterUri
         $effectiveMaxBatchSizeMB = if ($PSBoundParameters.ContainsKey('MaxBatchSizeMB')) { $MaxBatchSizeMB } else { 100.0 }
 
-        if ($isSourceMode -and $TableName -and (Get-XdrAzureDataExplorerTableProfile).ContainsKey($TableName)) {
-            throw 'Choose a raw fallback table name distinct from the typed XDR table names.'
+        if ($isSourceMode) {
+            $catalog = Get-XdrAzureDataExplorerTableProfile
+            if ($TableName -and $catalog.ContainsKey($TableName)) {
+                throw 'Choose a raw fallback table name distinct from the typed XDR table names.'
+            }
+            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source -Profiles $catalog
         }
         if ($TempPath) {
             $stagingRoot = Resolve-Path -LiteralPath $TempPath -ErrorAction Stop
@@ -254,10 +258,10 @@
         try {
         $targetTableName = $null
         $targetMappingName = $null
-        $targetProfile = $null
+        $resolvedProfile = $null
 
         if ($isSourceMode) {
-            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data
+            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data -Routing $tableRouting
             if (-not $resolvedProfile) {
                 if (-not $TableName) {
                     throw "No table profile matched this '$Source' event. Specify -TableName to supply a fallback destination."
@@ -269,7 +273,6 @@
             else {
                 $targetTableName = $resolvedProfile.TableName
                 $targetMappingName = "$($resolvedProfile.TableName)_EventMapping"
-                $targetProfile = Get-XdrKustainerTableProfile -ResolvedProfile $resolvedProfile
             }
         }
         else {
@@ -278,6 +281,7 @@
         }
 
         if (-not $tableStates.ContainsKey($targetTableName)) {
+            $targetProfile = if ($resolvedProfile) { Get-XdrKustainerTableProfile -ResolvedProfile $resolvedProfile }
             $tableStates[$targetTableName] = & $newTableState $targetTableName $targetMappingName $targetProfile
         }
 

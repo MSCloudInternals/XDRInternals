@@ -181,6 +181,9 @@
         if ($Source -eq 'IdentityTimeline' -and -not $TableName) {
             $TableName = 'XDRIdentityTimelineOtherEvents'
         }
+        if ($isSourceMode) {
+            $tableRouting = Get-XdrAzureDataExplorerTableRouting -Source $Source
+        }
 
         $timeout = if ($WaitForIngestion) { $WaitTimeoutMinutes } else { 0 }
         $requestContext = New-XdrAzureDataExplorerRequestContext -Connection $connection -TimeoutMinutes $timeout
@@ -383,7 +386,7 @@
         $targetProfile = $null
 
         if ($isSourceMode) {
-            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data
+            $resolvedProfile = Resolve-XdrAzureDataExplorerTableProfile -Source $Source -InputEvent $Data -Routing $tableRouting
 
             if (-not $resolvedProfile) {
                 if ($TableName) {

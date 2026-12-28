@@ -2332,6 +2332,30 @@
             }
         }
 
+        It 'builds one catalog per typed invocation across different sources' {
+            $catalogBuilder = InModuleScope XDRInternals { (Get-Command Get-XdrAzureDataExplorerTableProfile).ScriptBlock }
+            Mock Get-XdrAzureDataExplorerTableProfile -MockWith $catalogBuilder -ModuleName XDRInternals
+
+            $null = 1..3 | ForEach-Object { [pscustomobject]@{ date = '2026-04-28T12:00:00Z'; uid = "event-$_" } } |
+                Export-XdrAzureDataExplorer -Source CloudAppsTimeline -TempPath $TestDrive
+            Should -Invoke Get-XdrAzureDataExplorerTableProfile -ModuleName XDRInternals -Exactly -Times 1
+            Should -Invoke Initialize-XdrAzureDataExplorerTable -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                $TableName -eq 'XDRCloudAppsActivityTimeline' -and
+                ($TableProfile.ColumnMappings | Where-Object Column -eq Date).Properties.Path -ceq '$.date'
+            }
+
+            $null = 'ProcessCreated', 'UnmappedAction', 'ProcessCreated' |
+                ForEach-Object { [pscustomobject]@{ ActionType = $_ } } |
+                Export-XdrAzureDataExplorer -Source DeviceTimeline -SkipBootstrap -TempPath $TestDrive
+            Should -Invoke Get-XdrAzureDataExplorerTableProfile -ModuleName XDRInternals -Exactly -Times 2
+            Should -Invoke Initialize-XdrAzureDataExplorerTable -ModuleName XDRInternals -Exactly -Times 1
+            foreach ($table in 'XDRCloudAppsActivityTimeline', 'XDRDeviceTimelineProcessEvents', 'XDRDeviceTimelineOtherEvents') {
+                Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+                    $TableName -eq $table
+                }
+            }
+        }
+
         It 'preserves deep Cloud Apps event payloads in exported JSON records' {
             $records = @(
                 [pscustomobject]@{

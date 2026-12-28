@@ -153,7 +153,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
             }
         }
 
-        It 'recovers tied-timestamp cut-off events, identical duplicates, missing ReportIds, and differing payloads at the same ReportId' {
+        It 'recovers cross-page timestamp ties, identical duplicates, missing ReportIds, and differing payloads at the same ReportId' {
             $server = Open-TimelineLoopbackServer -Handler {
                 param($req)
                 $q = $req.Url.Query
@@ -168,19 +168,24 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                     return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                 }
 
-                if ($q -match 'ReportIdForScrolling=') {
+                if ($q -match 'ReportIdForScrolling=r2') {
                     $items = @(
                         @{ ActionTimeIsoString = '2026-12-20T12:10:00.0000000Z'; ActionType = 'NetworkConnection'; ReportId = 99 }
                     )
                     return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 10 -Compress) }
                 }
 
-                # Page 1 returns 2 of 5 tied events (1st Payload=A with page-merged neighbor 501 + NoReportId-1)
+                # The first two pages each return one of the five tied events.
+                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?generateIdentityEvents=true&includeIdentityEvents=true&supportMdiOnlyEvents=true&fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234567Z&doNotUseCache=false&forceUseCache=false&pageSize=2&includeSentinelEvents=true&IsScrollingForward=False&ReportIdForScrolling=r1&extraSentinelParam=ok'
+                if ($q -match 'ReportIdForScrolling=r1') {
+                    $items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; Payload = 'NoReportId-1' })
+                    $prev = $prev.Replace('1234567Z', '1234566Z').Replace('ReportIdForScrolling=r1', 'ReportIdForScrolling=r2')
+                    return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
+                }
+
                 $items = @(
                     @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'ProcessCreated'; ReportId = 100; Payload = 'A'; MergedItemsReportIds = @(501) }
-                    @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'FileCreated'; Payload = 'NoReportId-1' }
                 )
-                $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?generateIdentityEvents=true&includeIdentityEvents=true&supportMdiOnlyEvents=true&fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&doNotUseCache=false&forceUseCache=false&pageSize=2&includeSentinelEvents=true&IsScrollingForward=False&ReportIdForScrolling=r1&extraSentinelParam=ok'
                 return @{ StatusCode = 200; Body = (@{ Items = $items; Prev = $prev } | ConvertTo-Json -Depth 10 -Compress) }
             }
 
@@ -199,7 +204,7 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                 $summary = Export-XdrEndpointDeviceTimeline -DeviceId $script:validDeviceId -FromDate $from -ToDate $to -PageSize 2 -ChunkHours 4 -ThrottleLimit 1 -IncludeSentinelEvents -Path $outPath
 
                 $summary.TotalEvents | Should -Be 6
-                $summary.TotalPages | Should -Be 2
+                $summary.TotalPages | Should -Be 3
                 $summary.BoundaryProbes | Should -Be 1
                 $summary.RecoveredBoundaryEvents | Should -Be 3
                 $summary.TemporaryPartsRetained | Should -BeFalse
@@ -397,6 +402,21 @@ Describe 'Export-XdrEndpointDeviceTimeline' -Tag 'Functions', 'Endpoint', 'Timel
                         }
                         $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234566Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
                         return @{ StatusCode = 200; Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = 0 }); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
+                    }
+                }
+                @{
+                    Name    = 'terminal page taking a cross-page tie over 1000 events triggers BoundaryOverflow'
+                    Pattern = '*exceeded 1000 events at exact timestamp*completeness cannot be verified*'
+                    Handler = {
+                        param($req)
+                        if ($req.Url.Query -match 'ReportIdForScrolling=') {
+                            $items = @(1..1000 | ForEach-Object {
+                                @{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = $_ }
+                            })
+                            return @{ Body = (@{ Items = $items; Prev = $null } | ConvertTo-Json -Depth 5 -Compress) }
+                        }
+                        $prev = '/machines/0123456789abcdef0123456789abcdef01234567/events?fromDate=2026-12-20T12:00:00.000Z&toDate=2026-12-20T12:30:00.1234567Z&pageSize=2&includeSentinelEvents=false&IsScrollingForward=False&ReportIdForScrolling=r1'
+                        return @{ Body = (@{ Items = @(@{ ActionTimeIsoString = '2026-12-20T12:30:00.1234567Z'; ActionType = 'X'; ReportId = 0 }); Prev = $prev } | ConvertTo-Json -Depth 5 -Compress) }
                     }
                 }
                 @{

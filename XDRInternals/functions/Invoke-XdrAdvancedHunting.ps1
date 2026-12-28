@@ -8,6 +8,9 @@
         row as a separate object. An empty result emits no rows. Use -Raw to inspect
         the schema and execution metadata even when no rows match.
 
+        A malformed response stops the script with error ID XdrInvalidAdvancedHuntingResponse
+        and an InvalidDataException. Query and transport failures retain their own errors.
+
     .PARAMETER Query
         KQL to execute. Accepts query strings from the pipeline.
 

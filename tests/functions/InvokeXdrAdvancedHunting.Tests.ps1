@@ -1,4 +1,25 @@
 ﻿Describe 'Invoke-XdrAdvancedHunting' {
+    It 'stops an uncaught script at a malformed response under the default error preference' {
+        # Pester catches errors in this runspace. Run the caller with its own default preferences.
+        $caller = [powershell]::Create()
+        try {
+            $null = $caller.AddScript({
+                param($manifest)
+                $module = Import-Module $manifest -PassThru -ErrorAction Stop
+                & $module {
+                    $script:headers = @{}
+                    function script:Update-XdrConnectionSettings {}
+                    function script:Invoke-XdrPortalRequest { [pscustomobject]@{} }
+                }
+                Invoke-XdrAdvancedHunting 'print 1'
+                'continued'
+            }).AddArgument((Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1'))
+            { $caller.Invoke() } | Should -Throw '*Invalid Advanced Hunting response*'
+        } finally {
+            $caller.Dispose()
+        }
+    }
+
     InModuleScope XDRInternals {
         BeforeEach {
             $script:huntSavedSession = $script:session
@@ -134,7 +155,10 @@
             @{ Kind = 'null'; Reply = $null }
         ) {
             Mock Invoke-RestMethod { $Reply }
-            { Invoke-XdrAdvancedHunting 'print 1' } | Should -Throw '*Invalid Advanced Hunting response*'
+            $failure = { Invoke-XdrAdvancedHunting 'print 1' } | Should -Throw '*Invalid Advanced Hunting response*' -PassThru
+            $failure.FullyQualifiedErrorId | Should -BeExactly 'XdrInvalidAdvancedHuntingResponse'
+            $failure.CategoryInfo.Category | Should -Be 'InvalidData'
+            $failure.Exception | Should -BeOfType ([IO.InvalidDataException])
         }
 
         It 'rejects a pipeline-wrapped primitive row' {

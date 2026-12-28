@@ -8,8 +8,8 @@
                 $module = Import-Module $manifest -PassThru -ErrorAction Stop
                 & $module {
                     $script:headers = @{}
-                    function script:Update-XdrConnectionSettings {}
-                    function script:Invoke-XdrPortalRequest { [pscustomobject]@{} }
+                    Set-Item Function:script:Update-XdrConnectionSettings -Value {}
+                    Set-Item Function:script:Invoke-XdrPortalRequest -Value { [pscustomobject]@{} }
                 }
                 Invoke-XdrAdvancedHunting 'print 1'
                 'continued'

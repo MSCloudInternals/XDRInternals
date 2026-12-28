@@ -9,7 +9,8 @@
         the schema and execution metadata even when no rows match.
 
         A malformed response stops the script with error ID XdrInvalidAdvancedHuntingResponse
-        and an InvalidDataException. Query and transport failures retain their own errors.
+        and an InvalidDataException. TargetObject is null. Query and transport failures retain
+        their own errors.
 
     .PARAMETER Query
         KQL to execute. Accepts query strings from the pipeline.

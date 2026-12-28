@@ -75,7 +75,7 @@ async function main() {
         listener({ request: { url: summary + '&reportId=TopMalware', method: 'POST', headers: [] } });
         assert.equal(captured.at(-1).report, null, directory);
         body = null;
-        for (const suffix of ['?page=1', 'missing', 'missing']) {
+        for (const suffix of ['?pageIndex=1', 'missing', 'missing']) {
             const before = captured.length;
             listener({ request: { url: historyUri + suffix, method: 'GET', headers: [] } });
             assert.equal(captured.length, before + 1, directory);

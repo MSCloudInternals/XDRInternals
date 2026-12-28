@@ -259,56 +259,27 @@
         } | Should -Throw -ExpectedMessage '*archived API does not support that filter*'
     }
 
+    It 'decides whether to retry <FailureClass> with ReplayLoss=<ReplayLoss> independently of the diagnostic' -ForEach @(
+        @{ FailureClass = 'UnpageableBoundary'; ReplayLoss = $true; Diagnostic = 'Replay omitted activities.'; Expected = $true }
+        @{ FailureClass = 'UnpageableBoundary'; ReplayLoss = $false; Diagnostic = 'Chunk 0 lost previously observed activities during pagination replay.'; Expected = $false }
+        @{ FailureClass = 'OwnershipCollision'; ReplayLoss = $true; Diagnostic = 'Chunk 0 encountered a part ownership collision.'; Expected = $false }
+    ) {
+        $result = [pscustomobject]@{ FailureClass = $FailureClass; ReplayLoss = $ReplayLoss; Error = $Diagnostic }
+        $retry = InModuleScope XDRInternals -Parameters @{ Result = $result } {
+            Test-XdrCloudAppsTimelineReplayLoss -Result $Result
+        }
+        $retry | Should -Be $Expected
+    }
+
     It 'does not collapse distinct payloads that reuse an activity identifier' {
         InModuleScope XDRInternals {
             $first = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"first"}')
             $second = [Text.Json.JsonDocument]::Parse('{"_id":"shared","detail":"second"}')
             try {
-                $firstKey = Get-XdrCloudAppsActivityStableKey -Element $first.RootElement
-                $firstKey | Should -Not -Be (Get-XdrCloudAppsActivityStableKey -Element $second.RootElement)
+                $firstKey = Get-XdrTimelineCanonicalJsonHash -Element $first.RootElement
+                $firstKey | Should -Not -Be (Get-XdrTimelineCanonicalJsonHash -Element $second.RootElement)
             }
             finally { $first.Dispose(); $second.Dispose() }
-        }
-    }
-
-    It 'skips unreadable activity part files when partial data is allowed' {
-        $chunkPath = Join-Path $TestDrive 'chunk_bad.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1"' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $result = @(Read-XdrCloudAppsActivityPartFile -File (Get-Item -Path $ChunkPath) -AllowPartial -WarningAction SilentlyContinue)
-
-            $result | Should -BeNullOrEmpty
-        }
-    }
-
-    It 'reads activity part files that contain keys differing only by case' {
-        $chunkPath = Join-Path $TestDrive 'chunk_case_keys.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1","timestamp":1710000000000,"level":"low","Level":"High"}' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $activity = @(Read-XdrCloudAppsActivityPartFile -File (Get-Item -Path $ChunkPath))[0]
-
-            (Get-XdrCloudAppsObjectValue -InputObject $activity -Name 'level') | Should -Be 'low'
-            (Get-XdrCloudAppsObjectValue -InputObject $activity -Name 'Level') | Should -Be 'High'
-            (Get-XdrCloudAppsActivityEventTime -Activity $activity).Kind | Should -Be ([DateTimeKind]::Utc)
-        }
-    }
-
-    It 'throws unreadable activity part errors when partial data is not allowed' {
-        $chunkPath = Join-Path $TestDrive 'chunk_bad_strict.ndjson'
-        Set-Content -Path $chunkPath -Value '{"_id":"activity-1"' -Encoding UTF8
-
-        InModuleScope -ModuleName XDRInternals -Parameters @{ ChunkPath = $chunkPath } {
-            param($ChunkPath)
-
-            $file = Get-Item -LiteralPath $ChunkPath
-            { Read-XdrCloudAppsActivityPartFile -File $file } |
-                Should -Throw -ExpectedMessage '*Conversion from JSON failed*'
         }
     }
 
@@ -412,7 +383,7 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 if ($State.Calls -eq 1) { return @{ StatusCode = 429; Headers = @{ 'Retry-After' = '25' } } }
                 return @{ StatusCode = [int]$State.Mode }
             }
-            if ($State.Mode -in @('transient replay', 'persistent replay')) {
+            if ($State.Mode -in @('transient replay', 'persistent replay', 'unpageable density')) {
                 if ($Request.Path -like '*/count/') {
                     $State.Generation = [int]$State.Generation + 1
                     $State.Page = 0
@@ -420,10 +391,11 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 }
                 $bounds = (ConvertFrom-Json -InputObject $Request.Body).filters.date
                 $State.Page++
-                if ($State.Page -eq 1) {
+                if ($State.Page -eq 1 -or $State.Mode -eq 'unpageable density') {
+                    $step = if ($State.Mode -eq 'unpageable density') { 0 } else { 1 }
                     $State.Boundary = [long]$bounds.lte - 249L
                     $events = @(for ($i = 0; $i -lt 250; $i++) {
-                        @{ _id = "fixture-$i"; timestamp = [long]$bounds.lte - $i; created = 1 }
+                        @{ _id = "fixture-$i"; timestamp = [long]$bounds.lte - ($i * $step); created = 1 }
                     })
                     return @{ Body = (ConvertTo-Json -InputObject @{ data = $events; hasNext = $true } -Compress) }
                 }
@@ -520,6 +492,42 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         $deep | Should -Be 'retained'
     }
 
+    It 'holds a chunk until all rows pass <Failure> verification' -ForEach @(
+        @{ Failure = 'parse'; Message = '*Conversion from JSON failed*' }
+        @{ Failure = 'digest'; Message = '*failed SHA-256 integrity verification*' }
+        @{ Failure = 'count'; Message = '*event count mismatch*' }
+    ) {
+        Mock New-XdrCloudAppsActivityTimelineExportWorker {
+            return {
+                param($chunk, $sharedParameters, $statusMap)
+                $filePath = Join-Path $sharedParameters.PartsPath $chunk.FileName
+                $line = '{"chunk":' + $chunk.Index + "}`n"
+                [IO.File]::WriteAllText($filePath, $line)
+                $hash = (Get-FileHash -LiteralPath $filePath).Hash
+                $eventCount = 1
+                if ($chunk.Index -eq 0) {
+                    switch ($sharedParameters.Filters.fixtureFailure) {
+                        'parse' { [IO.File]::AppendAllText($filePath, "{broken}`n") }
+                        'digest' { [IO.File]::WriteAllText($filePath, $line.Replace('0', '9')) }
+                        'count' { $eventCount = 2 }
+                    }
+                }
+                [pscustomobject]@{ Success = $true; ChunkIndex = $chunk.Index; FilePath = $filePath; FileSha256 = $hash; EventCount = $eventCount }
+            }
+        } -ModuleName XDRInternals
+
+        $request = $activityWindow + @{ ChunkHours = 1; TempPath = $TestDrive; Filters = @{ fixtureFailure = $Failure } }
+        $emitted = [Collections.Generic.List[object]]::new()
+        {
+            Get-XdrCloudAppsActivityTimeline @request | ForEach-Object { $emitted.Add($_) }
+        } | Should -Throw -ExpectedMessage $Message
+        $emitted.Count | Should -Be 0
+
+        $events = @(Get-XdrCloudAppsActivityTimeline @request -AllowPartial -WarningAction SilentlyContinue)
+        $events | Should -HaveCount 1
+        $events[0]['chunk'] | Should -Be 1
+    }
+
     It 'preserves an existing NDJSON destination when PassThru parsing fails' {
         $script:cloudAppsServer.State.Mode = 'large integer'
         $destination = Join-Path $TestDrive 'pass-through-existing.ndjson'
@@ -594,6 +602,8 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         @{ Mode = 'persistent replay'; Command = 'Get'; ExpectedRequests = 3 }
         @{ Mode = 'transient replay'; Command = 'Export'; ExpectedRequests = 2 }
         @{ Mode = 'persistent replay'; Command = 'Export'; ExpectedRequests = 3 }
+        @{ Mode = 'unpageable density'; Command = 'Get'; ExpectedRequests = 1 }
+        @{ Mode = 'unpageable density'; Command = 'Export'; ExpectedRequests = 1 }
     ) {
         $script:cloudAppsServer.State.Mode = $Mode
         $window = @{ FromDate = $script:activityWindow.ToDate.AddMinutes(-20); ToDate = $script:activityWindow.ToDate }
@@ -607,8 +617,10 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
                 Export-XdrCloudAppsActivityTimeline @window -Path $destination -Force
             }
         }
-        if ($Mode -eq 'persistent replay') {
-            { & $retrieve } | Should -Throw '*lost previously observed activities during pagination replay*'
+        if ($Mode -ne 'transient replay') {
+            $message = if ($Mode -eq 'persistent replay') { '*lost previously observed activities during pagination replay*' }
+            else { '*one created timestamp millisecond filled a complete*' }
+            { & $retrieve } | Should -Throw -ExpectedMessage $message
             [IO.File]::ReadAllText($destination) | Should -BeExactly 'original'
         }
         else {

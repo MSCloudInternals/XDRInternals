@@ -1,33 +1,4 @@
-﻿function Read-XdrCloudAppsActivityPartFile {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [System.IO.FileInfo]$File,
-
-        [Parameter()]
-        [switch]$AllowPartial
-    )
-
-    $lineNumber = 0
-    try {
-        foreach ($line in [System.IO.File]::ReadLines($File.FullName)) {
-            $lineNumber++
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-
-            ConvertFrom-Json -InputObject $line -AsHashtable -Depth 100 -ErrorAction Stop
-        }
-    }
-    catch {
-        if ($AllowPartial) {
-            Write-Warning "Skipping unreadable Cloud Apps activity part '$($File.Name)' at line $lineNumber`: $($_.Exception.Message)"
-            return
-        }
-
-        throw
-    }
-}
-
-function Get-XdrCloudAppsObjectValue {
+﻿function Get-XdrCloudAppsObjectValue {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -63,58 +34,13 @@ function Get-XdrCloudAppsObjectValue {
     return $null
 }
 
-function Get-XdrCloudAppsActivityEventTime {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [object]$Activity
-    )
-
-    foreach ($name in @('timestamp', 'date')) {
-        $value = Get-XdrCloudAppsObjectValue -InputObject $Activity -Name $name
-        if ($null -eq $value) { continue }
-        if ($value -is [datetime] -or $value -is [datetimeoffset]) { $value = $value.ToString('o') }
-        $number = 0L
-        if ([long]::TryParse([string]$value, [ref]$number)) {
-            try {
-                if ([math]::Abs($number) -gt 9999999999L) {
-                    return [datetimeoffset]::FromUnixTimeMilliseconds($number).UtcDateTime
-                }
-                return [datetimeoffset]::FromUnixTimeSeconds($number).UtcDateTime
-            }
-            catch { continue }
-        }
-        $parsed = [datetimeoffset]::MinValue
-        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
-        if ([datetimeoffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
-            return $parsed.UtcDateTime
-        }
-    }
-
-    return $null
-}
-
-
-function Get-XdrCloudAppsActivityStableKey {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [Parameter(Mandatory)]
-        [System.Text.Json.JsonElement]$Element,
-
-        [System.IO.MemoryStream]$BufferStream
-    )
-
-    Get-XdrTimelineCanonicalJsonHash -Element $Element -BufferStream $BufferStream
-}
-
 function Test-XdrCloudAppsTimelineReplayLoss {
     [CmdletBinding()]
     [OutputType([bool])]
     param($Result)
 
     return $Result.FailureClass -eq 'UnpageableBoundary' -and
-        $Result.Error -like '*lost previously observed activities during pagination replay*'
+        $Result.ReplayLoss -eq $true
 }
 
 function Test-XdrCloudAppsTimelinePartialOwnership {
@@ -148,7 +74,6 @@ function Get-XdrCloudAppsTimelineWorkerFunctionName {
     'Close-XdrTimelinePrivatePartialFile'
     'Test-XdrTimelineRegularSidecar'
     'Test-XdrCloudAppsTimelinePartialOwnership'
-    'Get-XdrCloudAppsActivityStableKey'
     'Invoke-XdrCloudAppsTimelineChunk'
 }
 
@@ -194,6 +119,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
     $entryAtRisk = $null
     $finalized = $null
     $published = $false
+    $replayLoss = $false
     $errorText = $null
     $ownershipError = "Chunk $chunkIndex encountered a part ownership collision. Preserve the parts directory and choose another Path."
     $buffer = $null
@@ -439,7 +365,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
 
             $pageCount++
             $previousTimestamp = $null
-            $pageRows = [System.Collections.Generic.List[ValueTuple[long,string,byte[]]]]::new()
+            # Borrow rows until the next request replaces this sort field's document.
+            $pageRows = [System.Collections.Generic.List[ValueTuple[long,string,System.Text.Json.JsonElement]]]::new()
             $pageNewestMilliseconds = $null
             $pageOldestMilliseconds = $null
             foreach ($activity in $responseData) {
@@ -468,9 +395,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                 if ($timestamp.UtcDateTime -eq $chunkFromDate -or $timestamp.UtcDateTime -eq $chunkToDate) {
                     $boundaryTimestampCount++
                 }
-                $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                $payload = $buffer.ToArray()
-                $pageRows.Add([ValueTuple[long,string,byte[]]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
+                $pageRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($timestamp.ToUnixTimeMilliseconds(), (Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer), $activity))
             }
 
             $pageIsFull = $responseData.Count -eq [int]$sharedParameters.PageSize
@@ -553,13 +478,11 @@ function Invoke-XdrCloudAppsTimelineChunk {
                                 }
                                 $secondaryPreviousMilliseconds = $created.ToUnixTimeMilliseconds()
 
-                                $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                                $payload = $buffer.ToArray()
-                                $payloadKey = Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer
+                                $payloadKey = Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer
                                 $activityId = & $registerDenseActivity $activity $payloadKey
                                 if ($denseSeenIds.Add($activityId)) {
                                     $null = $seenKeys.Add($payloadKey)
-                                    $writerContext.CryptoStream.Write($payload, 0, $payload.Length)
+                                    $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                                     $eventCount++
                                 }
                             }
@@ -659,7 +582,8 @@ function Invoke-XdrCloudAppsTimelineChunk {
                     $secondaryPreviousMilliseconds = $null
                     $secondaryNewestMilliseconds = $null
                     $secondaryOldestMilliseconds = $null
-                    $secondaryRows = [System.Collections.Generic.List[ValueTuple[long,string,byte[]]]]::new()
+                    # Write accepted rows before the next created request replaces the document.
+                    $secondaryRows = [System.Collections.Generic.List[ValueTuple[long,string,System.Text.Json.JsonElement]]]::new()
                     foreach ($activity in $secondaryData) {
                         if ($activity.ValueKind -ne 'Object') {
                             $state.FailureClass = 'PartialResponse'
@@ -692,9 +616,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                         $secondaryPreviousMilliseconds = $createdMilliseconds
                         if ($null -eq $secondaryNewestMilliseconds) { $secondaryNewestMilliseconds = $createdMilliseconds }
                         $secondaryOldestMilliseconds = $createdMilliseconds
-                        $null = Write-XdrTimelineJsonElementLine -Element $activity -DestinationStream ([IO.Stream]::Null) -BufferStream $buffer
-                        $payload = $buffer.ToArray()
-                        $secondaryRows.Add([ValueTuple[long,string,byte[]]]::new($createdMilliseconds, (Get-XdrCloudAppsActivityStableKey -Element $activity -BufferStream $buffer), $payload))
+                        $secondaryRows.Add([ValueTuple[long,string,System.Text.Json.JsonElement]]::new($createdMilliseconds, (Get-XdrTimelineCanonicalJsonHash -Element $activity -BufferStream $buffer), $activity))
                     }
 
                     $secondaryPageIsFull = $secondaryData.Count -eq [int]$sharedParameters.PageSize
@@ -712,7 +634,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                             continue
                         }
                         if ($seenKeys.Add([string]$row.Item2)) {
-                            $writerContext.CryptoStream.Write($row.Item3, 0, $row.Item3.Length)
+                            $null = Write-XdrTimelineJsonElementLine -Element $row.Item3 -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                             $eventCount++
                         }
                         else {
@@ -745,7 +667,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
                     continue
                 }
                 if ($seenKeys.Add([string]$row.Item2)) {
-                    $writerContext.CryptoStream.Write($row.Item3, 0, $row.Item3.Length)
+                    $null = Write-XdrTimelineJsonElementLine -Element $row.Item3 -DestinationStream $writerContext.CryptoStream -BufferStream $buffer
                     $eventCount++
                 }
                 else {
@@ -772,6 +694,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
         }
         if (-not $withheldKeys.IsSubsetOf($seenKeys)) {
             $state.FailureClass = 'UnpageableBoundary'
+            $replayLoss = $true
             throw "Chunk $chunkIndex lost previously observed activities during pagination replay."
         }
         $countDelta = $eventCount - $expectedEventCount
@@ -859,6 +782,7 @@ function Invoke-XdrCloudAppsTimelineChunk {
         DuplicateRepresentationCount = $duplicateRepresentationCount
         ElapsedSeconds         = [math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
         Error                  = $errorText
+        ReplayLoss             = $replayLoss
         FailureClass           = if ($published) { $null } else { [string]$state.FailureClass }
     }
 }

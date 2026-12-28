@@ -1,4 +1,4 @@
-Describe 'Timeline merged NDJSON verification' {
+﻿Describe 'Timeline merged NDJSON verification' {
     Context '<PartCount> part(s)' -ForEach @(@{ PartCount = 1 }, @{ PartCount = 2 }) {
         It 'returns <Expected> for <Case>' -ForEach @(
             @{ Case = 'matching metadata'; Expected = $true }

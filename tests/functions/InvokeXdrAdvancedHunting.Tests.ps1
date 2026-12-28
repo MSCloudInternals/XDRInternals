@@ -1,4 +1,25 @@
 ﻿Describe 'Invoke-XdrAdvancedHunting' {
+    It 'stops an uncaught script at a malformed response under the default error preference' {
+        # Pester catches errors in this runspace. Run the caller with its own default preferences.
+        $caller = [powershell]::Create()
+        try {
+            $null = $caller.AddScript({
+                param($manifest)
+                $module = Import-Module $manifest -PassThru -ErrorAction Stop
+                & $module {
+                    $script:headers = @{}
+                    Set-Item Function:script:Update-XdrConnectionSettings -Value {}
+                    Set-Item Function:script:Invoke-XdrPortalRequest -Value { [pscustomobject]@{} }
+                }
+                Invoke-XdrAdvancedHunting 'print 1'
+                'continued'
+            }).AddArgument((Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1'))
+            { $caller.Invoke() } | Should -Throw '*Invalid Advanced Hunting response*'
+        } finally {
+            $caller.Dispose()
+        }
+    }
+
     InModuleScope XDRInternals {
         BeforeEach {
             $script:huntSavedSession = $script:session
@@ -110,13 +131,34 @@
             $raw.Results[0].Value | Should -Be 7
         }
 
+        It 'maps a <Kind> through the bridge using the real cmdlet' -ForEach @(
+            @{ Kind = 'malformed envelope'; Reply = 'bad'; Code = 'invalid_response' }
+            @{ Kind = 'missing Results'; Reply = [pscustomobject]@{}; Code = 'invalid_response' }
+            @{ Kind = 'malformed row'; Reply = [pscustomobject]@{ Results = @(1) }; Code = 'invalid_response' }
+            @{ Kind = 'query error'; Reply = [pscustomobject]@{ Error = 'bad query' }; Code = 'upstream_failed' }
+            @{ Kind = 'transport error with similar wording'; Reply = [InvalidOperationException]::new('Invalid Advanced Hunting response. Transport failed.'); Code = 'upstream_failed' }
+        ) {
+            . (Join-Path $PSScriptRoot '../../mcp/bridge/Connection.ps1')
+            . (Join-Path $PSScriptRoot '../../mcp/bridge/Operations.ps1')
+            Mock Invoke-XdrPortalRequest {
+                if ($Reply -is [Exception]) { throw $Reply }
+                $Reply
+            }
+
+            { Invoke-BoundedPortalHunt -Query 'print 1' -PageSize 1 } | Should -Throw -ExpectedMessage $Code
+            Should -Invoke Invoke-XdrPortalRequest -Times 1 -Exactly
+        }
+
         It 'rejects a <Kind> response' -ForEach @(
             @{ Kind = 'login page'; Reply = '<html>login</html>' }
             @{ Kind = 'plain string'; Reply = 'unexpected' }
             @{ Kind = 'null'; Reply = $null }
         ) {
             Mock Invoke-RestMethod { $Reply }
-            { Invoke-XdrAdvancedHunting 'print 1' } | Should -Throw '*Invalid Advanced Hunting response*'
+            $failure = { Invoke-XdrAdvancedHunting 'print 1' } | Should -Throw '*Invalid Advanced Hunting response*' -PassThru
+            $failure.FullyQualifiedErrorId | Should -BeExactly 'XdrInvalidAdvancedHuntingResponse'
+            $failure.CategoryInfo.Category | Should -Be 'InvalidData'
+            $failure.Exception | Should -BeOfType ([IO.InvalidDataException])
         }
 
         It 'rejects a pipeline-wrapped primitive row' {

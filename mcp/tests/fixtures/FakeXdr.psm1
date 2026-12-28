@@ -124,7 +124,12 @@ function Invoke-XdrAdvancedHunting {
         throw $failure
     }
     if ($env:XDR_MCP_TEST_HUNT_TOO_MANY) { return [pscustomobject]@{ Results = @(1, 2) } }
-    if ($env:XDR_MCP_TEST_HUNT_INVALID) { throw 'Invalid Advanced Hunting response. Expected a response object.' }
+    if ($env:XDR_MCP_TEST_HUNT_INVALID) {
+        throw [System.Management.Automation.ErrorRecord]::new(
+            [System.IO.InvalidDataException]::new('Malformed fixture result.'),
+            'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+        )
+    }
     if ($env:XDR_MCP_TEST_HUNT_BAD_RESULTS -eq '1') { return [pscustomobject]@{ Results = 'malformed' } }
     if ($env:XDR_MCP_TEST_HUNT_MISMATCH -eq '1') {
         return [pscustomobject]@{ Results = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; DeviceId = 'b' * 40; AlertId = 'alert-2' }) }

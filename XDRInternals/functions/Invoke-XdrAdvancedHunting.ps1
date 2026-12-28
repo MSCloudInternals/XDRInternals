@@ -8,6 +8,10 @@
         row as a separate object. An empty result emits no rows. Use -Raw to inspect
         the schema and execution metadata even when no rows match.
 
+        A malformed response stops the script with error ID XdrInvalidAdvancedHuntingResponse
+        and an InvalidDataException. TargetObject is null. Query and transport failures retain
+        their own errors.
+
     .PARAMETER Query
         KQL to execute. Accepts query strings from the pipeline.
 
@@ -94,7 +98,10 @@
             -WebSession $script:session -Headers $script:headers.Clone() -TimeoutSeconds $TimeoutSeconds -ErrorAction Stop
 
         if ($response.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
-            throw 'Invalid Advanced Hunting response. Expected a response object.'
+            throw [System.Management.Automation.ErrorRecord]::new(
+                [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected a response object.'),
+                'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+            )
         }
 
         $queryError = 'Advanced Hunting reported a query error. Check the KQL and query window.'
@@ -117,11 +124,17 @@
         }
         if ($response.Results -isnot [array] -or
             $response.Results.Count -gt $MaxRecordCount) {
-            throw 'Invalid Advanced Hunting response. Expected a Results array within the requested row limit.'
+            throw [System.Management.Automation.ErrorRecord]::new(
+                [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected a Results array within the requested row limit.'),
+                'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+            )
         }
         foreach ($row in $response.Results) {
             if ($row.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
-                throw 'Invalid Advanced Hunting response. Expected an object for each result row.'
+                throw [System.Management.Automation.ErrorRecord]::new(
+                    [System.IO.InvalidDataException]::new('Invalid Advanced Hunting response. Expected an object for each result row.'),
+                    'XdrInvalidAdvancedHuntingResponse', 'InvalidData', $null
+                )
             }
         }
         if ($Raw) { $response } else { $response.Results }

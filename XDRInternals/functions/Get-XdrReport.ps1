@@ -104,10 +104,17 @@
         [string]$OutFile
     )
 
+    begin {
+        $catalog = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+
     process {
-        $definition = Get-XdrReportCatalog | Where-Object {
-            [string]::Equals($_.Name, $Name, [StringComparison]::OrdinalIgnoreCase)
+        if ($catalog.Count -eq 0) {
+            foreach ($report in Get-XdrReportCatalog) {
+                $catalog.Add($report.Name, $report)
+            }
         }
+        $definition = $catalog[$Name]
         if (-not $definition) { throw "Unknown report '$Name'. Use Get-XdrReportDefinition to list supported reports." }
         if (-not $PSBoundParameters.ContainsKey('ToDate')) { $ToDate = $ToDate.Date.AddMinutes([math]::Floor($ToDate.TimeOfDay.TotalMinutes / 30) * 30) }
         if (-not $PSBoundParameters.ContainsKey('FromDate')) { $FromDate = $ToDate.AddDays(-30) }

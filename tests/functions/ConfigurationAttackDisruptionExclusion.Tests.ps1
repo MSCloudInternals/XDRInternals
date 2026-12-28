@@ -369,18 +369,17 @@ Describe 'Partial response headers over the native portal transport' -Tag 'Funct
 Describe 'Desktop portal settings JSON fallback' -Tag 'Functions' {
     InModuleScope XDRInternals {
         BeforeAll {
-            # Force only the runtime capability probe off, even on .NET 10.
-            $source = (Get-Command Get-XdrPortalSettingsObject).ScriptBlock.ToString()
-            $probe = "'System.Text.Json.JsonDocumentOptions' -as [type]"
-            $source.Contains($probe) | Should -BeTrue
-            $fallback = [scriptblock]::Create($source.Replace($probe, '$null'))
-
             function Read-FixtureSetting {
                 param([string]$JsonText)
                 $reply = @{ StatusCode = 200; Content = $JsonText }
                 Mock Invoke-XdrPortalRequest { $reply }
-                & $fallback -Uri 'https://example.invalid/settings' -Connection ([pscustomobject]@{}) -SettingName 'fixture'
+                Get-XdrPortalSettingsObject -Uri 'https://example.invalid/settings' -Connection ([pscustomobject]@{}) -SettingName 'fixture'
             }
+        }
+
+        BeforeEach {
+            # Simulate a host without DateKind so the real reader takes its Desktop path.
+            Mock Get-Command { @{ Parameters = @{} } } -ParameterFilter { $Name -eq 'ConvertFrom-Json' }
         }
 
         It 'preserves both Int64 limits exactly' {

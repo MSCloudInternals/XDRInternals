@@ -127,35 +127,30 @@
         [string]$RecommendationId
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
     process {
-        # Define configuration for each parameter set
+        $tvmPath = '/apiproxy/mtp/tvm/analytics/recommendations'
         $config = switch ($PSCmdlet.ParameterSetName) {
             'Tags' {
                 @{
-                    CacheKey = "XdrExposureManagementRecommendations_Tags"
-                    Simple   = $true
-                    Endpoint = "/va/tags"
-                    Extract  = 'tags'
+                    CacheKey    = 'XdrExposureManagementRecommendations_Tags'
+                    DisplayName = 'recommendation tags'
+                    Endpoint    = "$tvmPath/va/tags"
+                    Extract     = 'tags'
                 }
             }
             'ByOperatingSystems' {
                 @{
-                    CacheKey = "XdrExposureManagementRecommendations_OS_$RecommendationId"
-                    Simple   = $true
-                    Endpoint = "/recommendation/operatingSystems?recommendationId=$RecommendationId"
+                    CacheKey    = 'XdrExposureManagementRecommendations_OS'
+                    DisplayName = 'recommendation operating systems'
+                    Endpoint    = "$tvmPath/recommendation/operatingSystems?recommendationId=$RecommendationId"
                 }
             }
             'ByAssets' {
                 @{
-                    CacheKey      = "XdrExposureManagementRecommendations_Assets_$RecommendationId"
+                    CacheKey      = 'XdrExposureManagementRecommendations_Assets'
                     UseTvmHeaders = $true
                     DisplayName   = "assets for recommendation"
-                    PageSize      = 0
-                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/recommendation/assets?recommendationId=$RecommendationId&pageIndex=$p" }.GetNewClosure()
+                    PagePrefix    = "$tvmPath/recommendation/assets?recommendationId=$RecommendationId&pageIndex="
                 }
             }
             'ActiveVulnerabilities' {
@@ -164,8 +159,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations_ActiveVulnerabilities"
                     UseTvmHeaders = $true
                     DisplayName   = "ActiveVulnerabilities recommendations"
-                    PageSize      = 25
-                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25&$filter" }.GetNewClosure()
+                    PagePrefix    = "$tvmPath/va?pageIndex="
+                    PageSuffix    = "&pageSize=25&$filter"
                 }
             }
             'AllVulnerabilities' {
@@ -173,8 +168,8 @@
                     CacheKey      = "XdrExposureManagementRecommendations_AllVulnerabilities"
                     UseTvmHeaders = $true
                     DisplayName   = "AllVulnerabilities recommendations"
-                    PageSize      = 25
-                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=$p&pageSize=25" }
+                    PagePrefix    = "$tvmPath/va?pageIndex="
+                    PageSuffix    = "&pageSize=25"
                 }
             }
             'Misconfigurations' {
@@ -184,8 +179,8 @@
                     UseTvmHeaders = $false
                     DisplayName   = "Misconfigurations recommendations"
                     CountProperty = 'recordsCount'
-                    PageSize      = 25
-                    BuildUri      = { param($p) "/apiproxy/mtp/posture/oversight/recommendations?calculationId=undefined&sort.sortDirection=desc&sort.sortByField=domainScoreImpact&pagination.pageNumber=$p&pagination.numberOfPageRecords=25&$miscFilter&highlights=false" }.GetNewClosure()
+                    PagePrefix    = "/apiproxy/mtp/posture/oversight/recommendations?calculationId=undefined&sort.sortDirection=desc&sort.sortByField=domainScoreImpact&pagination.pageNumber="
+                    PageSuffix    = "&pagination.numberOfPageRecords=25&$miscFilter&highlights=false"
                 }
             }
             { $_ -in 'Default', 'CountOnly' } {
@@ -193,93 +188,132 @@
                     CacheKey      = "XdrExposureManagementRecommendations"
                     UseTvmHeaders = $true
                     DisplayName   = "recommendations"
-                    PageSize      = 0
-                    BuildUri      = { param($p) "/apiproxy/mtp/tvm/analytics/recommendations?pageIndex=$p" }
+                    PagePrefix    = "${tvmPath}?pageIndex="
                 }
             }
         }
 
-        # Check cache first (skip if -Top is specified as we may need subset)
-        $useCache = -not $Top -or $Top -eq 0
-        $currentCacheValue = Get-XdrCache -CacheKey $config.CacheKey -ErrorAction SilentlyContinue
-        if ($useCache -and -not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached data for $($config.CacheKey)"
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+        $options = @{
+            Connection = $connection
+            CacheKey = $config.CacheKey
+            TTLMinutes = 30
+            Force = $Force
+            EvictOnForce = $true
+            AllowLegacyRouting = $true
+            NonTerminatingError = $true
+            ErrorContext = "Failed to retrieve $($config.DisplayName)"
+        }
+        if ($RecommendationId) {
+            $firstPath = if ($config.Endpoint) { $config.Endpoint } else { $config.PagePrefix + '1' }
+            $options.Variant = Get-XdrRequestCacheFingerprint -Method Get -Uri "$($connection.BaseUrl)$firstPath"
+        }
 
-            if ($config.Simple) {
-                return $currentCacheValue.Value
+        $tvmHeaders = @{ 'api-version' = '1.0' }
+        if ($config.Endpoint) {
+            # Simple endpoints always return a complete selection, even for a preview.
+            if ($Top) {
+                $options.Force = $true
+                $options.EvictOnForce = $Force
             }
-
-            $countProp = if ($config.CountProperty) { $config.CountProperty } else { 'numOfResults' }
-            Write-Information "Total $($config.DisplayName): $($currentCacheValue.Value.$countProp)" -InformationAction Continue
-
-            if ($PSCmdlet.ParameterSetName -eq 'CountOnly') {
-                return $currentCacheValue.Value.$countProp
+            $options.Transform = {
+                param($raw)
+                if ($config.Extract) { $raw = $raw.($config.Extract) }
+                if ($null -eq $raw) { return ,@() }
+                return ,$raw
             }
-            return $currentCacheValue.Value.results
+            if ($Top) {
+                Invoke-XdrPortalRead @options -Path $config.Endpoint -Headers $tvmHeaders | Select-Object -First $Top
+            } else {
+                Invoke-XdrPortalRead @options -Path $config.Endpoint -Headers $tvmHeaders
+            }
+            return
         }
 
-        if ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey $config.CacheKey
-        } elseif (-not $useCache) {
-            Write-Verbose "Top parameter specified, fetching fresh data"
-        } else {
-            Write-Verbose "Cache is missing or expired for $($config.CacheKey)"
-        }
+        $countProp = if ($config.CountProperty) { $config.CountProperty } else { 'numOfResults' }
+        $displayName = $config.DisplayName
+        $pageHeaders = if ($config.UseTvmHeaders) { $tvmHeaders }
+        $state = @{}
+        if ($Top -and -not $Force) { $options.TTLMinutes = 0 }
 
-        # Prepare headers
-        $requestHeaders = if ($config.UseTvmHeaders -or $config.Simple) {
-            $h = $script:headers.Clone()
-            $h["api-version"] = "1.0"
-            $h
-        } else {
-            $script:headers
-        }
-
-        try {
-            # Handle simple (non-paginated) endpoints
-            if ($config.Simple) {
-                $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/tvm/analytics/recommendations" + $config.Endpoint
-                Write-Verbose "Retrieving from: $uri"
-                $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $requestHeaders
-
-                $valueToCache = if ($config.Extract) { $result.$($config.Extract) } else { $result }
-                # Handle null/empty results gracefully
-                if ($null -eq $valueToCache) { $valueToCache = @() }
-                Set-XdrCache -CacheKey $config.CacheKey -Value $valueToCache -TTLMinutes 30
-
-                # Apply -Top if specified
-                if ($Top -gt 0 -and $valueToCache.Count -gt $Top) {
-                    return $valueToCache | Select-Object -First $Top
+        # Bind every page individually so a denial or auth change reaches the read
+        # foundation with its original exception, even on a later page.
+        $inventory = Invoke-XdrPortalRead @options -SingleObject -Fetch {
+            param($conn)
+            $rows = [Collections.Generic.List[object]]::new()
+            # Respect the same page cap as other TVM inventories.
+            $pageLimit = $PSDefaultParameterValues['Invoke-XdrPaginatedPortalRequest:MaxPages']
+            [ValidateRange(1, [int]::MaxValue)][int]$maxPages = if ($null -eq $pageLimit) { 1000 } else { $pageLimit }
+            $activity = "Retrieving $displayName"
+            $target = 0L
+            try {
+                for ($page = 1; $page -le $maxPages; $page++) {
+                    $pagePath = $config.PagePrefix + $page + $config.PageSuffix
+                    $response = Invoke-XdrBoundPortalRead -Connection $conn -Uri "$($conn.BaseUrl)$pagePath" -Headers $pageHeaders
+                    $items = [object[]]$response.results
+                    $reported = Get-XdrPortalPageCount -Response $response -CountProperty $countProp -DisplayName $displayName `
+                        -PageIndex $page -AllowMissing:($items.Length -eq 0)
+                    if ($page -eq 1) {
+                        $total = $reported
+                        $target = if ($Top) { [math]::Min([long]$Top, $total) } else { $total }
+                        Write-Information "Total ${displayName}: $total$(if ($Top) { " (fetching $target)" })" -InformationAction Continue
+                        $state.Fetched = $true
+                    } elseif ($null -ne $response.$countProp -and $reported -ne $total) {
+                        throw "The total for $displayName changed from $total to $reported on page $page."
+                    }
+                    if ($items.Length -gt $total - $rows.Count) {
+                        throw "The response for $displayName exceeded the reported total on page $page."
+                    }
+                    foreach ($item in $items) {
+                        $record = $item.PSObject.BaseObject
+                        if ($record -isnot [System.Management.Automation.PSCustomObject] -and $record -isnot [Collections.IDictionary]) {
+                            throw "Invalid results for $displayName (page $page). Expected inventory records."
+                        }
+                        if ($rows.Count -lt $target) { $rows.Add($item) }
+                    }
+                    if ($target -gt 25) {
+                        Write-Progress -Activity $activity -Status "$($rows.Count) of $target" -PercentComplete (100 * $rows.Count / $target)
+                    }
+                    if ($rows.Count -ge $target -or $items.Length -eq 0) { break }
                 }
-                return $valueToCache
+            } catch {
+                Write-Progress -Activity $activity -Completed
+                throw
             }
-
-            # Handle paginated endpoints
-            $countProp = if ($config.CountProperty) { $config.CountProperty } else { 'numOfResults' }
-            $paginatedResult = Invoke-XdrPaginatedPortalRequest -WebSession $script:session -Headers $requestHeaders -DisplayName $config.DisplayName -BuildUri $config.BuildUri -CountProperty $countProp -MaxResults $Top -PageSize $config.PageSize -AlwaysShowTop
-
-            # Cache the full response only if we fetched everything
-            if ($useCache -and $paginatedResult.Complete) {
-                $cacheValue = [PSCustomObject]@{
-                    $countProp = $paginatedResult.TotalCount
-                    results    = $paginatedResult.Results
+            if ($target -gt 25) { Write-Progress -Activity $activity -Completed }
+            if ($rows.Count -lt $target) {
+                if ($items.Length -eq 0) {
+                    Write-Warning "The portal returned an empty page for $displayName (page $page) after receiving $($rows.Count) of $target requested rows."
+                } else {
+                    Write-Warning "The TVM API read reached the $maxPages-page limit and returned $($rows.Count) of $target requested $displayName."
                 }
-                Set-XdrCache -CacheKey $config.CacheKey -Value $cacheValue -TTLMinutes 30
             }
-
-            # Return based on parameters
-            if ($PSCmdlet.ParameterSetName -eq 'CountOnly') {
-                return $paginatedResult.TotalCount
+            $result = [pscustomobject]@{ $countProp = $total; results = $rows.ToArray() }
+            if ($Top -or $rows.Count -lt $total) {
+                # Release the fill without publishing a preview or incomplete inventory.
+                $state.Partial = $result
+                return $null
             }
-            return $paginatedResult.Results
-
-        } catch {
-            Write-Error "Failed to retrieve $($config.DisplayName): $_"
+            $result
         }
-    }
 
-    end {
+        if ($state.Partial) { $inventory = $state.Partial }
+        if ($null -eq $inventory) { return }
+        if (-not $state.Fetched) {
+            Write-Information "Total ${displayName}: $($inventory.$countProp)" -InformationAction Continue
+        }
+        if ($PSCmdlet.ParameterSetName -eq 'CountOnly') { return $inventory.$countProp }
+
+        # The shared count/list entry is an envelope. Pin it while streaming its rows.
+        $reader = $null
+        if (-not $state.Partial) {
+            $key = Get-XdrCacheKey -CacheKey $config.CacheKey -Variant $options.Variant -TenantId $connection.CacheTenantId -ExactTenant
+            $reader = Open-XdrCacheSlot -FullKey $key -Origin $connection.BaseUrl
+            if (-not $reader.Entry) {
+                Complete-XdrCacheSlot -Read $reader -Release
+                throw 'The cached read was superseded. Start a new invocation.'
+            }
+        }
+        Write-XdrPortalRecord -Connection $connection -Read $reader -Value $inventory.results
     }
 }
-

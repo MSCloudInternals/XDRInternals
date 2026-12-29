@@ -1272,15 +1272,12 @@ function Get-XdrPostureCatalog {
 
     $rows = [System.Collections.Generic.List[object]]::new()
     $ids = [System.Collections.Generic.HashSet[string]]::new()
-    $headers = $Connection.Headers.Clone()
     for ($page = 1; $page -le 1000; $page++) {
         $pageUri = $Uri
         if (-not $Highlights) {
             $pageUri += "&pagination.pageNumber=$page&pagination.numberOfPageRecords=100"
         }
-        Assert-XdrPortalConnection -Connection $Connection
-        $response = Invoke-XdrPortalRequest -Uri $pageUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $headers
-        Assert-XdrPortalConnection -Connection $Connection
+        $response = Invoke-XdrBoundPortalRead -Connection $Connection -Uri $pageUri
         $count = Get-XdrPortalPageCount -Response $response -CountProperty recordsCount -DisplayName 'Exposure Management' -PageIndex $page
         if ($page -eq 1) {
             $total = $count

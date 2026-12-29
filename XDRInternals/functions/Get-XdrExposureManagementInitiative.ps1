@@ -67,48 +67,37 @@
         [string[]]$Name
     )
 
-    begin {
-        $connection = Initialize-XdrCollectionReadConnection
+    $path = '/apiproxy/mtp/posture/oversight/initiatives'
+    if ($InitiativeId) {
+        $path += '/' + [uri]::EscapeDataString($InitiativeId)
+    } else {
+        $path += '?highlights=' + $Highlights.IsPresent.ToString().ToLowerInvariant()
+        if ($PSBoundParameters.ContainsKey('DaysAgo')) { $path += "&daysAgo=$DaysAgo" }
+        for ($i = 0; $i -lt $InitiativeTypes.Count; $i++) {
+            $path += "&initiativeTypes[$i]=" + [uri]::EscapeDataString($InitiativeTypes[$i])
+        }
+        if ($CalculationId) { $path += '&calculationId=' + [uri]::EscapeDataString($CalculationId) }
     }
 
-    process {
-        Assert-XdrPortalConnection -Connection $connection
-        $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/posture/oversight/initiatives"
-        if ($InitiativeId) {
-            $uri += '/' + [uri]::EscapeDataString($InitiativeId)
-        } else {
-            $uri += '?highlights=' + $Highlights.IsPresent.ToString().ToLowerInvariant()
-            if ($PSBoundParameters.ContainsKey('DaysAgo')) { $uri += "&daysAgo=$DaysAgo" }
-            for ($i = 0; $i -lt $InitiativeTypes.Count; $i++) {
-                $uri += "&initiativeTypes[$i]=" + [uri]::EscapeDataString($InitiativeTypes[$i])
-            }
-            if ($CalculationId) { $uri += '&calculationId=' + [uri]::EscapeDataString($CalculationId) }
-        }
-        $cache = @{
-            CacheKey = "XdrExposureManagementInitiative_$uri"
-            TenantId = $connection.TenantId
-            ExactTenant = $true
-        }
-        if (-not $Force) {
-            $entry = Get-XdrCache @cache -ErrorAction SilentlyContinue
-            if ($entry.NotValidAfter -gt (Get-Date)) {
-                Assert-XdrPortalConnection -Connection $connection
-                if ($Name) { return Select-XdrByNamePattern -Records $entry.Value -Name $Name }
-                return $entry.Value
-            }
-        }
-
-        if ($InitiativeId) {
-            $result = Invoke-XdrPortalRequest -Uri $uri -Method Get -ContentType 'application/json' -Headers $connection.Headers.Clone() -WebSession $connection.Session
+    $uri = "$(Get-XdrPortalBaseUrl)$path"
+    $read = @{
+        CacheKey = 'XdrExposureManagementInitiative'
+        Variant = Get-XdrRequestCacheFingerprint -Method Get -Uri $uri
+        TTLMinutes = 30
+        Force = $Force
+    }
+    if ($InitiativeId) {
+        Invoke-XdrPortalRead @read -Path $path -SingleObject -Transform {
+            param($result)
             if ($result.id -ne $InitiativeId -or $result.id -isnot [string]) {
                 throw 'Unexpected initiative detail response.'
             }
-        } else {
-            $result = @(Get-XdrPostureCatalog -Connection $connection -Uri $uri -Highlights:$Highlights)
+            $result
         }
-        Assert-XdrPortalConnection -Connection $connection
-        Set-XdrCache @cache -Value $result -TTLMinutes 30
-        if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name }
-        return $result
+    } else {
+        Invoke-XdrPortalRead @read -FilterName $Name -Fetch {
+            param($conn)
+            return ,@(Get-XdrPostureCatalog -Connection $conn -Uri $uri -Highlights:$Highlights)
+        }
     }
 }

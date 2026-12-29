@@ -1,22 +1,22 @@
 ﻿Describe 'Get-XdrConfigurationAttackDisruptionDeviceState' -Tag 'Functions', 'Endpoint' {
     BeforeEach {
-        $originalCache = & (Get-Module XDRInternals) {
-            $original = $script:XdrCacheStore
-            $script:XdrCacheStore = @{}
-            $original
-        }
-        $connection = [pscustomobject]@{
-            TenantId = 'tenant-a'
-            TenantHeader = 'tenant-a'
-            Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            Headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
-        }
-        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        Mock Get-XdrPortalConnectionSnapshot { $connection.PSObject.Copy() } -ModuleName XDRInternals
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.SettingsConnection.ps1')
+        $connection = Initialize-XdrSettingsFixture
+        $connection.Headers['X-XSRF-TOKEN'] = 'RequestFixtureMarker'
     }
 
-    AfterEach {
-        & (Get-Module XDRInternals) { $script:XdrCacheStore = $originalCache }
+    AfterEach { Restore-XdrSettingsFixture $connection }
+
+    It 'isolates nested edits on fresh and cached settings' {
+        Mock Invoke-XdrPortalRequest {
+            @{ StatusCode = 200; Content = '{"IsAutomatedIrContainDeviceEnabled":true,"Future":{"Tags":["original"]}}' }
+        } -ModuleName XDRInternals
+        foreach ($pass in 1, 2, 3) {
+            $settings = Get-XdrConfigurationAttackDisruptionDeviceState
+            $settings.Future.Tags[0] | Should -BeExactly 'original'
+            $settings.Future.Tags[0] = 'edited'
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'returns the native object for <Json> on an exact bodyless GET' -ForEach @(
@@ -36,9 +36,12 @@
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
             $Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/exclusionsApi/exclusions/device-containment' -and
-            $Method -ceq 'Get' -and -not $Body -and $RawResponse -and $SkipHttpErrorCheck -and
+            $Method -ceq 'Get' -and -not $Body -and -not $PSBoundParameters.ContainsKey('ContentType') -and $RawResponse -and $SkipHttpErrorCheck -and
             [object]::ReferenceEquals($WebSession, $connection.Session) -and
-            [object]::ReferenceEquals($Headers, $connection.Headers)
+            -not [object]::ReferenceEquals($Headers, $connection.Headers) -and
+            $Headers.Count -eq $connection.Headers.Count -and
+            $Headers['x-tid'] -eq 'tenant-a' -and $Headers['tenant-id'] -eq 'tenant-a' -and
+            $Headers['X-XSRF-TOKEN'] -ceq 'RequestFixtureMarker'
         }
     }
 
@@ -66,7 +69,7 @@
         } -ModuleName XDRInternals
 
         (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
-        $connection.TenantId = $connection.TenantHeader = 'tenant-b'
+        $connection.Headers['x-tid'] = $connection.Headers['tenant-id'] = 'tenant-b'
         $transport.Enabled = $false
         (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
 
@@ -75,7 +78,7 @@
         $transport.Status = 200
         (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeFalse
 
-        $connection.TenantId = $connection.TenantHeader = 'tenant-a'
+        $connection.Headers['x-tid'] = $connection.Headers['tenant-id'] = 'tenant-a'
         (Get-XdrConfigurationAttackDisruptionDeviceState).IsAutomatedIrContainDeviceEnabled | Should -BeTrue
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 4
     }
@@ -103,7 +106,7 @@
 
     It 'discards the response if the active tenant changes during the read' {
         Mock Invoke-XdrPortalRequest {
-            $connection.TenantId = 'tenant-b'
+            $connection.Headers['x-tid'] = 'tenant-b'
             @{
                 StatusCode = 200
                 Content = '{"IsAutomatedIrContainDeviceEnabled":true}'

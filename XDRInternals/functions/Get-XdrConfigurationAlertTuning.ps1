@@ -37,36 +37,8 @@
         [string[]]$Name
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrConfigurationAlertTuning" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR alert tuning configuration"
-            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property RuleTitle }
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrConfigurationAlertTuning"
-        } else {
-            Write-Verbose "XDR alert tuning configuration cache is missing or expired"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/suppressionRulesService/suppressionRules"
-        Write-Verbose "Retrieving XDR alert tuning configuration"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            Set-XdrCache -CacheKey "XdrConfigurationAlertTuning" -Value $result -TTLMinutes 30
-            if ($Name) { return Select-XdrByNamePattern -Records $result -Name $Name -Property RuleTitle }
-            return $result
-        } catch {
-            Write-Error "Failed to retrieve alert tuning configuration: $_"
-        }
-    }
-
-    end {
-
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/suppressionRulesService/suppressionRules' -AllowLegacyRouting `
+        -CacheKey XdrConfigurationAlertTuning -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -FilterName $Name -NameProperty RuleTitle -EvictKeys XdrSuppressionRule `
+        -ErrorContext 'Failed to retrieve alert tuning configuration' -NonTerminatingError
 }

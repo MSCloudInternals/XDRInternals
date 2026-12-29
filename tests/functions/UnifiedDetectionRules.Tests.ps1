@@ -1,9 +1,16 @@
 ﻿Describe 'Defender rule catalog reads' -Tag 'Functions' {
     InModuleScope XDRInternals {
         BeforeEach {
-            $savedCache = @{}
-            $cache = $ExecutionContext.SessionState.PSVariable.Get('script:XdrCacheStore')
-            if ($null -ne $cache) { $savedCache.Value = $cache.Value }
+            $variables = $ExecutionContext.SessionState.PSVariable
+            $saved = @{}
+            $stateNames = 'session', 'headers', 'XdrConnection', 'XdrCacheStore', 'XdrCacheRevocations', 'XdrRetainedBrowserProfilePath'
+            foreach ($name in $stateNames) {
+                $path = "script:$name"
+                $item = $variables.Get($path)
+                if ($null -ne $item) { $saved[$path] = $item.Value }
+                $variables.Set($path, $null)
+            }
+            $script:XdrCacheRevocations = @{}
             $script:XdrCacheStore = @{}
             Mock Update-XdrConnectionSettings {}
             Mock Invoke-WebRequest { throw 'Unexpected web request' }
@@ -11,10 +18,161 @@
         }
 
         AfterEach {
-            if ($savedCache.ContainsKey('Value')) { $script:XdrCacheStore = $savedCache.Value }
-            else { $ExecutionContext.SessionState.PSVariable.Remove('script:XdrCacheStore') }
+            foreach ($name in $stateNames) {
+                $path = "script:$name"
+                if ($saved.ContainsKey($path)) { $variables.Set($path, $saved[$path]) }
+                else { $variables.Remove($path) }
+            }
             Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Method -ne 'Get' }
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        Context '<Getter> tenant isolation' -ForEach @(
+            @{ Getter = 'Get-XdrAdvancedHuntingUnifiedDetectionRules'; CatalogKey = 'GetXdrAdvancedHuntingUnifiedDetectionRules'; Field = 'Name' }
+            @{ Getter = 'Get-XdrConfigurationAlertTuning'; CatalogKey = 'XdrConfigurationAlertTuning'; Field = 'RuleTitle' }
+            @{ Getter = 'Get-XdrSuppressionRule'; CatalogKey = 'XdrSuppressionRule'; Field = 'RuleTitle' }
+        ) {
+            BeforeEach {
+                $script:session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+                $script:headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
+                Mock Get-XdrPortalBaseUrl { 'https://security.microsoft.com' }
+                Set-XdrCache -CacheKey XdrTenantId -Value tenant-b -TTLMinutes 30
+                $rowA = [pscustomobject]@{ Id = 'a'; $Field = 'Alpha' }
+                Set-XdrCache -CacheKey $CatalogKey -TenantId tenant-a -ExactTenant -Value $rowA -TTLMinutes 30
+                $fixture = @{}
+                $fixture.Rows = @([pscustomobject]@{ Id = 'b'; $Field = 'Alpha' })
+            }
+
+            It 'rejects a conflicting selector before reading or refreshing either tenant' {
+                Set-XdrCache -CacheKey XdrTenantId -Value tenant-a -TTLMinutes 30
+                { & $Getter -Name Alpha } | Should -Throw '*tenant selector conflicts*'
+                { & $Getter -Force } | Should -Throw '*tenant selector conflicts*'
+                (Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-a -ExactTenant).Value.Id | Should -Be 'a'
+                Should -Invoke Update-XdrConnectionSettings -Exactly -Times 0
+                Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            }
+
+            It 'caches the unfiltered catalog for 30 minutes and evicts only the active tenant before Force' {
+                Mock Invoke-RestMethod {
+                    Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-b -ExactTenant | Should -BeNullOrEmpty
+                    (Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-a -ExactTenant).Value.Id | Should -Be 'a'
+                    ,$fixture.Rows
+                } -ParameterFilter {
+                    [object]::ReferenceEquals($WebSession, $script:session) -and
+                    $Headers['x-tid'] -eq 'tenant-b' -and $Headers['tenant-id'] -eq 'tenant-b'
+                }
+
+                @(& $Getter -Name 'missing*') | Should -HaveCount 0
+                (& $Getter -Name 'Al*').Id | Should -Be 'b'
+                $entry = Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-b -ExactTenant
+                ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -Be 30
+                ($entry.Value -is [array]) | Should -BeTrue
+                $entry.Value | Should -HaveCount 1
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1
+
+                $fixture.Rows = @(
+                    [pscustomobject]@{ Id = 'b1'; $Field = 'Alpha' }
+                    [pscustomobject]@{ Id = 'b2'; $Field = 'Beta' }
+                )
+                (& $Getter -Force -Name Alpha).Id | Should -Be 'b1'
+                ((& $Getter).Id -join ',') | Should -Be 'b1,b2'
+                (Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-a -ExactTenant).Value.Id | Should -Be 'a'
+                Should -Invoke Invoke-RestMethod -Exactly -Times 2
+            }
+
+            It 'reuses an empty catalog without emitting a placeholder' {
+                Mock Invoke-RestMethod { ,@() }
+                @(& $Getter) | Should -HaveCount 0
+                @(& $Getter -Name '*') | Should -HaveCount 0
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            }
+
+            It 'rejects a replaced session during renewal on a warm read' {
+                Set-XdrCache -CacheKey $CatalogKey -Value $fixture.Rows -TTLMinutes 30
+                Mock Update-XdrConnectionSettings {
+                    $script:session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+                }
+                { & $Getter -Name Alpha } | Should -Throw '*connection changed*'
+                Should -Invoke Invoke-RestMethod -Exactly -Times 0
+            }
+
+            It 'discards rows if the connection is replaced during retrieval' {
+                Mock Invoke-RestMethod {
+                    $script:session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+                    $script:headers = @{ 'x-tid' = 'tenant-c'; 'tenant-id' = 'tenant-c' }
+                    ,$fixture.Rows
+                }
+                $emitted = New-Object System.Collections.ArrayList
+                { & $Getter | ForEach-Object { [void]$emitted.Add($_) } } | Should -Throw '*connection changed*'
+                $emitted.Count | Should -Be 0
+                (Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-a -ExactTenant).Value.Id | Should -Be 'a'
+                Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-b -ExactTenant | Should -BeNullOrEmpty
+                Get-XdrCache -CacheKey $CatalogKey -TenantId tenant-c -ExactTenant | Should -BeNullOrEmpty
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            }
+
+            It 'preserves the authentication error when sccauth changes during a failed request' {
+                Mock Invoke-RestMethod {
+                    $WebSession.Cookies.Add((New-Object Net.Cookie -ArgumentList 'sccauth', 'changed', '/', $Uri.Host))
+                    throw 'transport failed'
+                }
+                { & $Getter -ErrorAction Continue -WarningAction SilentlyContinue } |
+                    Should -Throw 'XDR authentication changed during the read. Reconnect before continuing.'
+                $script:session | Should -BeNullOrEmpty
+            }
+        }
+
+        Context 'Suppression catalogs' {
+            It '<Getter> isolates edits to nested condition groups' -ForEach @(
+                @{ Getter = 'Get-XdrConfigurationAlertTuning' }
+                @{ Getter = 'Get-XdrSuppressionRule' }
+            ) {
+                Mock Invoke-RestMethod {
+                    [pscustomobject]@{
+                        RuleTitle = 'Alpha'
+                        ConditionGroups = @([pscustomobject]@{
+                            Conditions = @([pscustomobject]@{ Values = @('original') })
+                        })
+                    }
+                }
+                $first = & $Getter -Name 'Al*'
+                $first.ConditionGroups[0].Conditions[0].Values[0] = 'edited'
+                $second = & $Getter
+                $second.ConditionGroups[0].Conditions[0].Values[0] | Should -Be 'original'
+                $second.ConditionGroups[0].Conditions[0].Values[0] = 'edited again'
+                (& $Getter).ConditionGroups[0].Conditions[0].Values[0] | Should -Be 'original'
+                Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            }
+
+            It 'evicts both catalogs only for the denied tenant on a forced 403 from <Getter>' -ForEach @(
+                @{ Getter = 'Get-XdrConfigurationAlertTuning' }
+                @{ Getter = 'Get-XdrSuppressionRule' }
+            ) {
+                Set-XdrCache -CacheKey XdrTenantId -Value tenant-b -TTLMinutes 30
+                $keys = 'XdrConfigurationAlertTuning', 'XdrSuppressionRule'
+                foreach ($key in $keys) {
+                    Set-XdrCache -CacheKey $key -TenantId tenant-a -ExactTenant -Value 'other tenant' -TTLMinutes 30
+                }
+                Mock Invoke-RestMethod { [pscustomobject]@{ RuleTitle = 'Alpha' } }
+                (Get-XdrConfigurationAlertTuning).RuleTitle | Should -Be Alpha
+                (Get-XdrSuppressionRule).RuleTitle | Should -Be Alpha
+                Mock Invoke-RestMethod {
+                    $denied = New-Object InvalidOperationException 'denied'
+                    $denied.Data['XdrHttpStatusCode'] = 403
+                    throw $denied
+                }
+                if ($Getter -eq 'Get-XdrConfigurationAlertTuning') {
+                    $null = & $Getter -Force -ErrorAction SilentlyContinue -ErrorVariable failures
+                    $failures[-1].Exception.Message | Should -Be 'Failed to retrieve alert tuning configuration: denied'
+                } else {
+                    { & $Getter -Force } | Should -Throw 'Failed to retrieve XDR Suppression Rules: denied'
+                }
+                foreach ($key in $keys) {
+                    Get-XdrCache -CacheKey $key -TenantId tenant-b -ExactTenant | Should -BeNullOrEmpty
+                    (Get-XdrCache -CacheKey $key -TenantId tenant-a -ExactTenant).Value | Should -Be 'other tenant'
+                }
+                Should -Invoke Invoke-RestMethod -Exactly -Times 3
+            }
         }
 
         Context '<Origin>' -ForEach @(
@@ -106,7 +264,7 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
         ) {
             BeforeEach {
                 $variables = $ExecutionContext.SessionState.PSVariable
-                $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath'
+                $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath', 'XdrConnection', 'XdrCacheRevocations'
                 $saved = @{}
                 foreach ($name in $stateNames) {
                     $path = "script:$name"
@@ -115,6 +273,7 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
                     $variables.Set($path, $null)
                 }
                 $script:XdrCacheStore = @{}
+                $script:XdrCacheRevocations = @{}
 
                 $portal = 'https://security.microsoft.com'
                 $tenantIds = @{ A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }
@@ -215,6 +374,36 @@ Describe 'Defender rule catalogs across connections' -Tag 'Functions', 'Cache' {
                 $calls.Setup | Should -BeExactly 'ABA'
                 $calls.Refresh | Should -BeExactly 'B'
                 $calls.Data | Should -BeExactly 'ABB'
+            }
+
+            It 'stops before row two on <change> (warm=<warm>)' -ForEach @(
+                foreach ($warm in $false, $true) {
+                    @{ warm = $warm; change = 'connection change'; message = '*connection changed*' }
+                    @{ warm = $warm; change = 'forced replacement'; message = '*cached read was superseded*' }
+                }
+            ) {
+                Connect-RuleTenant A
+                if ($warm) { $null = & $Getter }
+                $seen = New-Object System.Collections.ArrayList
+                {
+                    & $Getter -Name "A*-$Field-1?" | ForEach-Object {
+                        [void]$seen.Add($_.Id)
+                        if ($seen.Count -eq 1) {
+                            if ($change -eq 'connection change') { Connect-RuleTenant B }
+                            else {
+                                $versions.A = 'A2'
+                                $null = & $Getter -Force
+                            }
+                        }
+                    }
+                } | Should -Throw $message
+                $seen -join ',' | Should -BeExactly '17'
+                if ($change -eq 'forced replacement') {
+                    Assert-RuleResult @(& $Getter) A2
+                    $calls.Data | Should -BeExactly 'AA'
+                } else {
+                    $calls.Data | Should -BeExactly 'A'
+                }
             }
 
             It 'honors early pipeline cancellation and keeps the full catalog available' {

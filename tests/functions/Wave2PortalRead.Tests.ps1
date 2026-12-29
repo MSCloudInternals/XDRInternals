@@ -339,6 +339,31 @@
             $copy[2] | Should -BeExactly two
         }
 
+        It 'preserves case-insensitive PowerShell hashtable lookups and isolates edits' {
+            $raw = @{ Name = 'original' }
+            $copy = Copy-XdrCachedValue $raw
+            $copy.name | Should -BeExactly original
+            $copy.name = 'edited'
+            $copy.Name | Should -BeExactly edited
+            $raw.Name | Should -BeExactly original
+        }
+
+        It 'keeps an ordinal hashtable case-sensitive and isolates nested values' {
+            $raw = [hashtable]::new([StringComparer]::Ordinal)
+            $raw.Add('Tag', @{ Name = 'original' })
+            $copy = Copy-XdrCachedValue $raw
+            $copy.ContainsKey('tag') | Should -BeFalse
+            $copy['Tag'].Name = 'edited'
+            $raw['Tag'].Name | Should -BeExactly original
+        }
+
+        It 'uses PowerShell lookup semantics when a sorted map has no equality comparer' {
+            $raw = [Collections.Generic.SortedDictionary[string,object]]::new()
+            $raw.Add('Name', 'original')
+            $copy = Copy-XdrCachedValue $raw
+            $copy.name | Should -BeExactly original
+        }
+
         It 'preserves case-insensitive ordered lookups and isolates edits' {
             $raw = [ordered]@{ Name = 'original' }
             $copy = Copy-XdrCachedValue $raw
@@ -346,6 +371,17 @@
             $copy.name = 'edited'
             $copy.Name | Should -BeExactly edited
             $raw.Name | Should -BeExactly original
+        }
+
+        It 'keeps ordered keys that differ only by case in their original order' {
+            $raw = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+            $raw.Add('Tag', 1)
+            $raw.Add('tag', 2)
+            $copy = Copy-XdrCachedValue $raw
+            $copy.Count | Should -Be 2
+            $copy['Tag'] | Should -Be 1
+            $copy['tag'] | Should -Be 2
+            @($copy.Keys) | Should -BeExactly @('Tag','tag')
         }
 
         It 'preserves distinct case-sensitive dictionary keys' {

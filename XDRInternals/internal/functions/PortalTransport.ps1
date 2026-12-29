@@ -1411,13 +1411,30 @@ function Copy-XdrCachedValue {
 
     if ($null -eq $Value -or $Value -is [ValueType] -or $Value -is [string]) { return $Value }
     if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value -is [hashtable]) {
+            # Clone retains the hashtable's private key comparer.
+            $copy = $Value.Clone()
+            foreach ($entry in $Value.GetEnumerator()) {
+                $copy[$entry.Key] = Copy-XdrCachedValue $entry.Value
+            }
+            return $copy
+        }
         if ($Value -is [System.Collections.Specialized.IOrderedDictionary]) {
-            $copy = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::OrdinalIgnoreCase)
+            # Keep PowerShell's ordered lookup behavior unless it would merge distinct keys.
+            $comparer = [StringComparer]::OrdinalIgnoreCase
+            $seen = [System.Collections.Generic.HashSet[string]]::new($comparer)
+            foreach ($key in $Value.psbase.Keys) {
+                if ($key -is [string] -and -not $seen.Add($key)) {
+                    $comparer = [StringComparer]::Ordinal
+                    break
+                }
+            }
+            $copy = [System.Collections.Specialized.OrderedDictionary]::new($comparer)
         } elseif ($Value.psbase.Comparer -is [System.Collections.IEqualityComparer]) {
             $copy = [hashtable]::new($Value.psbase.Comparer)
         } else {
             # Integer keys must select entries by key, not by ordinal position.
-            $copy = [hashtable]::new()
+            $copy = @{}
         }
         foreach ($entry in $Value.GetEnumerator()) {
             $copy.Add($entry.Key, (Copy-XdrCachedValue $entry.Value))

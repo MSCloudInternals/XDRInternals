@@ -314,8 +314,8 @@ function Add-XdrCloudAppsTypeName {
     .PARAMETER TypeName
         PSTypeName to insert at the front of the object's type name list.
 
-    .PARAMETER IncludeNull
-        Preserve a null discovery result.
+    .PARAMETER DiscoveryRow
+        Preserve nulls and the native types of scalar discovery results.
 
     .PARAMETER Stream
         Label rows when a query spans multiple streams.
@@ -335,16 +335,17 @@ function Add-XdrCloudAppsTypeName {
         [Parameter(Mandatory)]
         [string]$TypeName,
 
-        [switch]$IncludeNull,
+        [switch]$DiscoveryRow,
         $Stream
     )
 
     process {
         if ($null -eq $InputObject) {
-            if ($IncludeNull) { return $null }
+            if ($DiscoveryRow) { return $null }
             return
         }
-        if ($InputObject.PSObject.TypeNames[0] -ne $TypeName) {
+        $scalar = $InputObject -is [string] -or $InputObject -is [ValueType]
+        if (-not ($DiscoveryRow -and $scalar) -and $InputObject.PSObject.TypeNames[0] -ne $TypeName) {
             $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
         }
         if ($Stream) {

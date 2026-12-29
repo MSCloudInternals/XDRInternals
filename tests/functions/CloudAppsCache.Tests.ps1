@@ -38,6 +38,19 @@
         Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 
+    It 'keeps category labels as plain strings on fresh, cached and forced reads' {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ data = @('Storage', 'Productivity') }
+        } -ModuleName XDRInternals
+
+        foreach ($refresh in $false, $false, $true) {
+            $labels = @(Get-XdrCloudAppsDiscovery -Type Category -Force:$refresh)
+            $labels | Should -Be @('Storage', 'Productivity')
+            foreach ($label in $labels) { $label.PSObject.TypeNames[0] | Should -Be 'System.String' }
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
     It 'preserves array-valued row boundaries on fresh and cached reads' {
         Mock Invoke-RestMethod {
             '{"data":[[1,2],[3,4]]}' | ConvertFrom-Json

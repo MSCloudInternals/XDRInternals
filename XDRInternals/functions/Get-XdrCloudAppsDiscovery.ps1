@@ -341,7 +341,7 @@
             $key = Get-XdrRequestCacheFingerprint -Method Get -Uri "$($connection.BaseUrl)$path"
             Invoke-XdrPortalRead @readOptions -Path $path -CacheKey $key -TTLMinutes 15 `
                 -ErrorContext "Failed to retrieve Cloud Apps discovery $description" |
-                Add-XdrCloudAppsTypeName -TypeName "XdrCloudAppsDiscovery$Type" -IncludeNull
+                Add-XdrCloudAppsTypeName -TypeName "XdrCloudAppsDiscovery$Type" -DiscoveryRow
             return
         }
 
@@ -425,7 +425,7 @@
             Invoke-XdrPortalRead @readOptions -CacheKey $key -TTLMinutes $ttl -ErrorContext $errorContext -Fetch {
                 param($conn)
                 Invoke-XdrBoundPortalRead -Connection $conn @request
-            } | Add-XdrCloudAppsTypeName -TypeName $typeName -IncludeNull -Stream $context
+            } | Add-XdrCloudAppsTypeName -TypeName $typeName -DiscoveryRow -Stream $context
         }
     }
 

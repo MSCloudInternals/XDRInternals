@@ -1360,7 +1360,7 @@ function Invoke-XdrBoundPortalRead {
     param(
         [Parameter(Mandatory)]$Connection,
         [Parameter(Mandatory)][string]$Uri,
-        [ValidateSet('Get', 'Post')][string]$Method = 'Get',
+        [ValidateSet('Get', 'Post', 'Put', 'Delete')][string]$Method = 'Get',
         [System.Collections.IDictionary]$Headers,
         $Body,
         [switch]$RawResponse,

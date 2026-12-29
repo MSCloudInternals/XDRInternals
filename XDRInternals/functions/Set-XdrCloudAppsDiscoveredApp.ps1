@@ -37,7 +37,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
     }
 
     process {
@@ -48,16 +48,13 @@
 
         if ($PSCmdlet.ShouldProcess($AppId, 'Update Cloud Apps discovered app note')) {
             try {
-                $result = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/discovery_app/update_app_note/' -Method Post -Body $body -Raw
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/discovery_app/update_app_note/' -Method Post -Body $body -Raw
                 Write-Verbose "Successfully updated note for discovered app: $AppId"
-                return $result
             }
             catch {
+                if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
                 Write-Error "Failed to update note for discovered app '$AppId': $($_.Exception.Message)"
             }
         }
-    }
-
-    end {
     }
 }

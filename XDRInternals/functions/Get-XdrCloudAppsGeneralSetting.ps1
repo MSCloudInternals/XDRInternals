@@ -28,9 +28,10 @@
     )
 
     process {
-        foreach ($item in @(Get-XdrCloudAppsConfiguration -Type Settings -Force:$Force)) {
+        Get-XdrCloudAppsConfiguration -Type Settings -Force:$Force | ForEach-Object {
+            $item = $_
             if ($null -eq $item) {
-                continue
+                return
             }
 
             if ($item.PSObject.TypeNames -contains 'XdrCloudAppsConfigurationSettings') {

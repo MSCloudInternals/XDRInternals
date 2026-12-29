@@ -34,6 +34,12 @@
     .PARAMETER GridResponse
         Converts Cloud Apps grid responses with columns and rows into objects.
 
+    .PARAMETER Connection
+        Connection pinned by the calling command for the entire pipeline.
+
+    .PARAMETER Stream
+        Optional stream label for discovered app rows.
+
     .PARAMETER DataProperty
         Response property to unwrap before returning data.
 
@@ -73,114 +79,120 @@
         [switch]$GridResponse,
 
         [Parameter()]
-        [string]$DataProperty = 'data'
+        [string]$DataProperty = 'data',
+
+        [Parameter()]
+        $Connection,
+
+        [Parameter()]
+        $Stream
     )
 
+    if (-not $Connection) {
+        $Connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+    }
     if (-not $Path.StartsWith('http', [System.StringComparison]::OrdinalIgnoreCase)) {
-        if (-not $Path.StartsWith('/')) {
-            $Path = "/$Path"
-        }
-        $Path = "$(Get-XdrPortalBaseUrl)/apiproxy$Path"
+        $Path = "$($Connection.BaseUrl)/apiproxy/$($Path.TrimStart('/'))"
     }
 
-    $requestParams = @{
-        Uri         = $Path
-        Method      = $Method
-        ContentType = 'application/json'
-        WebSession  = $script:session
-        Headers     = $script:headers
-        ErrorAction = 'Stop'
-    }
-
+    $request = @{ Uri = $Path; Method = $Method }
     if ($PSBoundParameters.ContainsKey('Body')) {
-        $requestParams.Body = if ($Body -is [string]) {
-            $Body
-        }
-        else {
-            $Body | ConvertTo-Json -Depth 20 -Compress
-        }
+        $request.Body = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 20 -Compress }
     }
 
+    $readOptions = @{
+        Connection = $Connection
+        AllowLegacyRouting = $true
+        Force = $Force
+        TTLMinutes = $TTLMinutes
+    }
     if ($CacheKey) {
-        $fingerprint = Get-XdrRequestCacheFingerprint -Method $Method -Uri $Path -Body $requestParams.Body
-        $baseKey = "XdrCloudAppsRequest_${fingerprint}_${DataProperty}_${TypeName}_$($GridResponse.IsPresent)"
-        # Both projections must observe an explicit refresh.
-        if ($Force) {
-            Clear-XdrCache -CacheKey "${baseKey}_True" -ErrorAction SilentlyContinue
-            Clear-XdrCache -CacheKey "${baseKey}_False" -ErrorAction SilentlyContinue
-        }
-        $CacheKey = "${baseKey}_$($Raw.IsPresent)"
-        $cachedValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-        if (-not $Force -and $cachedValue -and $cachedValue.NotValidAfter -gt (Get-Date)) {
-            $cachedResult = $cachedValue.Value
-            if (-not $Raw -and $GridResponse) {
-                return ConvertFrom-XdrCloudAppsResponse -InputObject $cachedResult -TypeName $TypeName
-            }
-            if (-not $Raw -and $TypeName) {
-                return $cachedResult | Add-XdrCloudAppsTypeName -TypeName $TypeName
-            }
-            return $cachedResult
-        }
+        $fingerprint = Get-XdrRequestCacheFingerprint -Method $Method -Uri $Path -Body $request.Body
+        $readOptions.CacheKey = "XdrCloudAppsRequest_${fingerprint}_${DataProperty}_${TypeName}_$($GridResponse.IsPresent)"
+        $readOptions.Variant = $Raw.IsPresent.ToString()
+        $readOptions.EvictOnForce = $true
     }
 
-    try {
-        $response = Invoke-XdrPortalRequest @requestParams
-    }
-    catch {
-        $statusCode = $null
-        $reasonPhrase = $null
-        if ($_.Exception.Response) {
+    $readOptions.Fetch = {
+        param($conn)
+        # The slot handles the requested projection. Evict its sibling only after
+        # renewal has validated the connection. A denial revokes both variants.
+        if ($Force -and $readOptions.CacheKey) {
+            $otherKey = "$($readOptions.CacheKey)/$(-not $Raw)"
+            Clear-XdrCache -CacheKey $otherKey -TenantId $conn.CacheTenantId -ExactTenant
+        }
+        try {
+            Invoke-XdrBoundPortalRead -Connection $conn @request
+        } catch {
+            if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
             $statusCode = [int]$_.Exception.Response.StatusCode
             $reasonPhrase = $_.Exception.Response.ReasonPhrase
-        }
+            $detail = $_.ErrorDetails.Message
+            if ([string]::IsNullOrWhiteSpace($detail)) { $detail = $_.Exception.Message }
+            if ($detail -match '<html|<!doctype|var __ADALLOM_CONSTS|Page not found') {
+                $detail = 'The service returned an HTML portal error page.'
+            } elseif ($detail.Length -gt 500) {
+                $detail = $detail.Substring(0, 500) + '...'
+            }
 
-        $detail = $_.ErrorDetails.Message
-        if ([string]::IsNullOrWhiteSpace($detail)) {
-            $detail = $_.Exception.Message
-        }
-        elseif ($detail -match '<html|<!doctype|var __ADALLOM_CONSTS|Page not found') {
-            $detail = 'The service returned an HTML portal error page.'
-        }
-        elseif ($detail.Length -gt 500) {
-            $detail = $detail.Substring(0, 500) + '...'
-        }
-
-        $statusText = if ($statusCode) { "HTTP $statusCode $reasonPhrase" } else { 'request failure' }
-        throw "Cloud Apps request failed: $Method $Path returned $statusText. $detail"
-    }
-    if ($response -is [string] -and -not [string]::IsNullOrWhiteSpace($response)) {
-        try {
-            $response = $response | ConvertFrom-Json
-        }
-        catch {
-            return $response
+            $statusText = if ($statusCode) { "HTTP $statusCode $reasonPhrase" } else { 'request failure' }
+            $message = "Cloud Apps request failed: $($request.Method) $($request.Uri) returned $statusText. $detail"
+            # Keep the original HTTP exception available to the denial handler.
+            throw [InvalidOperationException]::new($message, $_.Exception)
         }
     }
-
-    $result = if (-not $Raw -and $DataProperty -and $response.PSObject.Properties[$DataProperty]) {
-        $response.$DataProperty
-    }
-    else {
-        $response
-    }
-
-    if ($CacheKey -and $null -ne $result) {
-        Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes $TTLMinutes
-    }
-
-    if ($Raw) {
-        return $result
-    }
-
-    if ($GridResponse) {
-        return ConvertFrom-XdrCloudAppsResponse -InputObject $result -TypeName $TypeName
-    }
-
-    if ($TypeName) {
-        return $result | Add-XdrCloudAppsTypeName -TypeName $TypeName
+    $fallback = @{}
+    $readOptions.Transform = {
+        param($response)
+        if ($response -is [string] -and -not [string]::IsNullOrWhiteSpace($response)) {
+            try { $response = $response | ConvertFrom-Json -ErrorAction Stop }
+            catch {
+                # A null transform releases the cache slot without publishing the text.
+                $fallback.Text = $response
+                return $null
+            }
+        }
+        if ($Raw) { return ,$response }
+        $result = Select-XdrCloudAppsData -Response $response -DataProperty $DataProperty
+        if ($GridResponse -and $null -ne $result) {
+            return ,@(ConvertFrom-XdrCloudAppsResponse -InputObject $result -TypeName $TypeName)
+        }
+        return ,$result
     }
 
-    return $result
+    # Emit fallback text only after the reader checks the connection. Tag only parsed records.
+    Invoke-XdrPortalRead @readOptions | ForEach-Object {
+        if ($null -ne $fallback.Text) {
+            $fallback.Text
+        } elseif ($TypeName -and -not $Raw) {
+            Add-XdrCloudAppsTypeName -InputObject $_ -TypeName $TypeName -Stream $Stream
+        } else {
+            ,$_
+        }
+    }
+}
+
+function Select-XdrCloudAppsData {
+    <#
+    .SYNOPSIS
+        Selects a Cloud Apps envelope property without enumerating arrays.
+    .DESCRIPTION
+        Discovery and policy endpoints can return an object with a null data
+        field alongside the actual response. Keep that object when requested.
+    .EXAMPLE
+        Select-XdrCloudAppsData -Response $response -KeepNullEnvelope
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param($Response, [string]$DataProperty = 'data', [switch]$KeepNullEnvelope)
+
+    if ($null -ne $Response -and $DataProperty -and ($Response.PSObject.Properties[$DataProperty] -or
+        ($Response -is [System.Collections.IDictionary] -and $Response.Contains($DataProperty)))) {
+        if (-not $KeepNullEnvelope -or $null -ne $Response.$DataProperty) {
+            return ,$Response.$DataProperty
+        }
+    }
+    return ,$Response
 }
 
 function ConvertFrom-XdrCloudAppsResponse {
@@ -311,33 +323,46 @@ function Add-XdrCloudAppsTypeName {
     .PARAMETER TypeName
         PSTypeName to insert at the front of the object's type name list.
 
+    .PARAMETER DiscoveryRow
+        Preserve nulls and the native types of scalar discovery results.
+
+    .PARAMETER Stream
+        Label rows when a query spans multiple streams.
+
     .EXAMPLE
         $items | Add-XdrCloudAppsTypeName -TypeName XdrCloudAppsActivity
 
         Tags activity objects for formatting.
     #>
     [CmdletBinding()]
+    [OutputType([System.Array])]
     param(
         [Parameter(ValueFromPipeline)]
         [AllowNull()]
         [object]$InputObject,
 
         [Parameter(Mandatory)]
-        [string]$TypeName
+        [string]$TypeName,
+
+        [switch]$DiscoveryRow,
+        $Stream
     )
 
     process {
-        foreach ($item in $InputObject) {
-            if ($null -eq $item) {
-                continue
-            }
-
-            if ($item.PSObject.TypeNames[0] -ne $TypeName) {
-                $item.PSObject.TypeNames.Insert(0, $TypeName)
-            }
-
-            $item
+        if ($null -eq $InputObject) {
+            if ($DiscoveryRow) { return $null }
+            return
         }
+        $scalar = $InputObject -is [string] -or $InputObject -is [ValueType]
+        if (-not ($DiscoveryRow -and $scalar) -and $InputObject.PSObject.TypeNames[0] -ne $TypeName) {
+            $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
+        }
+        if ($Stream) {
+            Add-Member -InputObject $InputObject -NotePropertyName SourceStreamId -NotePropertyValue $Stream._id -Force
+            Add-Member -InputObject $InputObject -NotePropertyName SourceStreamName -NotePropertyValue $Stream.displayName -Force
+        }
+        # A discovery row can itself be an array.
+        ,$InputObject
     }
 }
 
@@ -359,6 +384,9 @@ function Get-XdrCloudAppsDiscoveryStream {
 
     .PARAMETER Force
         Forces refresh of the streams cache.
+
+    .PARAMETER Connection
+        Connection pinned by the calling command.
 
     .EXAMPLE
         Get-XdrCloudAppsDiscoveryStream
@@ -385,46 +413,41 @@ function Get-XdrCloudAppsDiscoveryStream {
         [string]$StreamName,
 
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        $Connection
     )
 
-    $allStreams = Invoke-XdrCloudAppsRequest `
+    $available = [System.Collections.Generic.List[string]]::new()
+    $selection = @{ Found = $false }
+    Invoke-XdrCloudAppsRequest -Connection $Connection `
         -Path '/mcas/cas/api/discovery/streams/' `
         -TypeName 'XdrCloudAppsConfigurationDiscoveryStream' `
         -DataProperty 'streams' `
         -CacheKey 'XdrCloudAppsConfigurationDiscoveryStream' `
         -TTLMinutes 15 `
-        -Force:$Force
+        -Force:$Force | ForEach-Object {
+            if ($StreamId) {
+                $available.Add("$($_.displayName) ($($_._id))")
+                $match = $_._id -eq $StreamId
+            } else {
+                $available.Add($_.displayName)
+                $match = -not $StreamName -or $_.displayName -like $StreamName
+            }
+            if ($match) {
+                $selection.Found = $true
+                $_
+            }
+        }
 
-    if (-not $allStreams) {
+    if (-not $available.Count) {
         Write-Error "No discovery streams found. Ensure Cloud Discovery is configured in your tenant."
-        return @()
+    } elseif (-not $selection.Found -and $StreamId) {
+        Write-Error "Stream ID '$StreamId' not found. Available streams: $($available -join ', ')"
+    } elseif (-not $selection.Found) {
+        Write-Error "No streams found matching '$StreamName'. Available streams: $($available -join ', ')"
     }
-
-    # If explicit StreamId provided, validate and return it
-    if ($PSBoundParameters.ContainsKey('StreamId') -and $StreamId) {
-        $stream = $allStreams | Where-Object { $_._id -eq $StreamId }
-        if (-not $stream) {
-            $availableStreams = ($allStreams | ForEach-Object { "$($_.displayName) ($_._id)" }) -join ', '
-            Write-Error "Stream ID '$StreamId' not found. Available streams: $availableStreams"
-            return @()
-        }
-        return @($stream)
-    }
-
-    # If StreamName provided, filter by name pattern (supports wildcards)
-    if ($PSBoundParameters.ContainsKey('StreamName') -and $StreamName) {
-        $matchingStreams = $allStreams | Where-Object { $_.displayName -like $StreamName }
-        if (-not $matchingStreams) {
-            $availableNames = ($allStreams | ForEach-Object { $_.displayName }) -join ', '
-            Write-Error "No streams found matching '$StreamName'. Available streams: $availableNames"
-            return @()
-        }
-        return @($matchingStreams)
-    }
-
-    # Return all streams
-    return @($allStreams)
 }
 
 function Get-XdrCloudAppsActivityThreatScore {

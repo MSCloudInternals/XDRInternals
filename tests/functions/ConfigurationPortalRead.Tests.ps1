@@ -37,6 +37,30 @@
             $connectionHttp.Unexpected | Should -BeFalse
         }
 
+        It 'reports an invalid rule wildcard nonterminating on a fresh read but throws on a cache hit' {
+            $rows = @(Get-XdrConfigurationAssetRuleManagement -Name '[' -ErrorAction SilentlyContinue -ErrorVariable problems)
+            $rows.Count | Should -Be 0
+            $problems[-1].Exception.Message | Should -BeLike 'Failed to retrieve asset rule management configuration:*'
+            { Get-XdrConfigurationAssetRuleManagement -Name '[' -ErrorAction SilentlyContinue } | Should -Throw
+            @(Get-XdrConfigurationAssetRuleManagement -Name 'rule*').Count | Should -Be 2
+            $state.Calls | Should -Be 1
+        }
+
+        It 'preserves an empty service-account pipeline without caching a missing result' {
+            Mock Invoke-XdrPortalRequest {}
+            foreach ($pass in 1, 2) {
+                @(Get-XdrConfigurationServiceAccountClassification).Count | Should -Be 0
+            }
+            Should -Invoke Invoke-XdrPortalRequest -Times 2 -Exactly
+        }
+
+        It 'keeps a single explicit null distinct from an empty pipeline' {
+            Mock Invoke-XdrPortalRequest { return $null }
+            $rows = @(Get-XdrConfigurationServiceAccountClassification)
+            $rows.Count | Should -Be 1
+            ($null -eq $rows[0]) | Should -BeTrue
+        }
+
         Context '<command>' -ForEach @(
             @{ command = 'Get-XdrConfigurationAlertServiceSetting' }
             @{ command = 'Get-XdrConfigurationAssetRuleManagement' }

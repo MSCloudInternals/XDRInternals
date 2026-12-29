@@ -1632,6 +1632,8 @@ function Invoke-XdrPortalRead {
             }
             if ($Transform) { $value = & $Transform $value $Connection }
             Assert-XdrPortalConnection $Connection
+            # Parameter binding would turn an empty pipeline into one explicit null record.
+            if ($null -eq $value -and @($value).Count -eq 0) { return }
             if ($read -and $null -ne $value) {
                 Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
             }

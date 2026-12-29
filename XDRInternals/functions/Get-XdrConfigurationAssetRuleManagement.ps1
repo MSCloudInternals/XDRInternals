@@ -37,11 +37,19 @@
         [string[]]$Name
     )
 
-    Invoke-XdrPortalRead -Path '/apiproxy/mtp/ndr/rulesengine/rules' -AllowLegacyRouting `
-        -CacheKey XdrAssetRuleManagementConfiguration -TTLMinutes 30 -Force:$Force -EvictOnForce `
-        -FilterName $Name -NameProperty ruleName `
-        -ErrorContext 'Failed to retrieve asset rule management configuration' -NonTerminatingError -Transform {
-            param($response)
-            return ,$response.rules
-        }
+    # Historically only a fresh retrieval wrapped wildcard errors in the cmdlet's error context.
+    $readState = @{ Fresh = $false }
+    $context = 'Failed to retrieve asset rule management configuration'
+    try {
+        Invoke-XdrPortalRead -Path '/apiproxy/mtp/ndr/rulesengine/rules' -AllowLegacyRouting `
+            -CacheKey XdrAssetRuleManagementConfiguration -TTLMinutes 30 -Force:$Force -EvictOnForce `
+            -FilterName $Name -NameProperty ruleName -ErrorContext $context -NonTerminatingError -Transform {
+                param($response)
+                $readState.Fresh = $true
+                return ,$response.rules
+            }
+    } catch [System.Management.Automation.WildcardPatternException] {
+        if (-not $readState.Fresh) { throw }
+        Write-Error "${context}: $_"
+    }
 }

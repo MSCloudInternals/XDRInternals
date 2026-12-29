@@ -1411,14 +1411,13 @@ function Copy-XdrCachedValue {
 
     if ($null -eq $Value -or $Value -is [ValueType] -or $Value -is [string]) { return $Value }
     if ($Value -is [System.Collections.IDictionary]) {
-        if ($Value -is [hashtable]) {
-            # Clone retains the hashtable's private key comparer.
-            $copy = $Value.Clone()
-            $copy.Clear()
+        if ($Value -is [System.Collections.Specialized.IOrderedDictionary]) {
+            $copy = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::OrdinalIgnoreCase)
         } elseif ($Value.psbase.Comparer -is [System.Collections.IEqualityComparer]) {
             $copy = [hashtable]::new($Value.psbase.Comparer)
         } else {
-            $copy = [System.Collections.Specialized.OrderedDictionary]::new()
+            # Integer keys must select entries by key, not by ordinal position.
+            $copy = [hashtable]::new()
         }
         foreach ($entry in $Value.GetEnumerator()) {
             $copy.Add($entry.Key, (Copy-XdrCachedValue $entry.Value))
@@ -1492,6 +1491,9 @@ function Write-XdrPortalRecord {
     $fullKey = $Read.FullKey
     $slot = $Read.Slot
     $entry = $Read.Entry
+    # Global clears increment the old counters before installing a fresh map.
+    $revocations = $script:XdrCacheRevocations
+    $revocationVersion = [long]$Read.RevocationVersion
     $generation = $Connection.Generation
     $origin = $Connection.ConfiguredOrigin
     $selector = $Connection.CacheTenantSelector
@@ -1549,7 +1551,8 @@ function Write-XdrPortalRecord {
         }
         if ($slot) {
             $currentSlot = if ($script:XdrCacheStore) { $script:XdrCacheStore[$fullKey] } else { $null }
-            if ($slot.Revoked -or ($null -ne $currentSlot -and $null -ne $currentSlot.Entry -and -not [object]::ReferenceEquals($currentSlot.Entry, $entry))) {
+            if ($slot.Revoked -or [long]$revocations[$fullKey] -ne $revocationVersion -or
+                ($null -ne $currentSlot -and $null -ne $currentSlot.Entry -and -not [object]::ReferenceEquals($currentSlot.Entry, $entry))) {
                 throw 'The cached read was superseded. Start a new invocation.'
             }
         }

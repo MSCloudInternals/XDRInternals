@@ -1,4 +1,7 @@
-﻿function Get-XdrCacheKey {
+﻿# Revocations outlive benign evictions so a detached reader still sees a later denial.
+$script:XdrCacheRevocations = @{}
+
+function Get-XdrCacheKey {
     param([string]$CacheKey, [string]$TenantId, [switch]$ExactTenant, [string]$Variant)
 
     if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne 'XdrTenantId') {
@@ -66,19 +69,32 @@ function Clear-XdrCache {
         [switch]$IncludeVariants, [switch]$Revoke
     )
 
-    if ($null -eq $script:XdrCacheStore) { return }
     $key = Get-XdrCacheKey $CacheKey $TenantId -ExactTenant:$ExactTenant
-    $keys = if ($CacheKey -and -not $IncludeVariants) { $key } else { @($script:XdrCacheStore.psbase.Keys) }
-    foreach ($name in $keys) {
+    $revoking = $Revoke -or -not $CacheKey
+    $keys = @{}
+    if ($CacheKey) { $keys[$key] = $true }
+    if (-not $CacheKey -or $IncludeVariants) {
+        foreach ($name in $script:XdrCacheStore.psbase.Keys) { $keys[$name] = $true }
+        if ($revoking) {
+            foreach ($name in $script:XdrCacheRevocations.psbase.Keys) { $keys[$name] = $true }
+        }
+    }
+    foreach ($name in $keys.psbase.Keys) {
         if ($CacheKey) {
             if ($name -ne $key -and -not $name.StartsWith("$key/", [StringComparison]::OrdinalIgnoreCase)) { continue }
         } elseif ($TenantId -and -not $name.StartsWith("${TenantId}_", [StringComparison]::OrdinalIgnoreCase)) {
             continue
         }
-        $slot = $script:XdrCacheStore[$name]
-        if (($Revoke -or -not $CacheKey) -and $slot -is [hashtable]) { $slot.Revoked = $true }
-        $script:XdrCacheStore.Remove($name)
+        if ($revoking) {
+            $script:XdrCacheRevocations[$name] = [long]$script:XdrCacheRevocations[$name] + 1L
+        }
+        if ($null -ne $script:XdrCacheStore) {
+            $slot = $script:XdrCacheStore[$name]
+            if ($revoking -and $slot -is [hashtable]) { $slot.Revoked = $true }
+            $script:XdrCacheStore.Remove($name)
+        }
     }
+    if (-not $CacheKey -and -not $TenantId) { $script:XdrCacheRevocations = @{} }
 }
 
 function Open-XdrCacheSlot {
@@ -91,7 +107,9 @@ function Open-XdrCacheSlot {
         $slot = @{ Entry = $null; Revoked = $false; PendingFill = $null }
         $script:XdrCacheStore[$FullKey] = $slot
     }
-    $read = @{ FullKey = $FullKey; Origin = $Origin; Slot = $slot }
+    # Register even version zero so tenant and variant clears find detached keys.
+    if (-not $script:XdrCacheRevocations.ContainsKey($FullKey)) { $script:XdrCacheRevocations[$FullKey] = 0L }
+    $read = @{ FullKey = $FullKey; Origin = $Origin; Slot = $slot; RevocationVersion = [long]$script:XdrCacheRevocations[$FullKey] }
     if (-not $Force -and $slot.Entry.NotValidAfter -gt [datetime]::Now -and $slot.Entry.Origin -eq $Origin) {
         $read.Entry = $slot.Entry
     } else {
@@ -117,6 +135,7 @@ function Complete-XdrCacheSlot {
     } else {
         $slot.Entry = New-XdrCacheEntry -Value $Value -TTLMinutes $TTLMinutes -Origin $Read.Origin
         $Read.Entry = $slot.Entry
+        $Read.RevocationVersion = [long]$script:XdrCacheRevocations[$Read.FullKey]
     }
     $slot.PendingFill = $null
 }

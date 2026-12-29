@@ -2,11 +2,12 @@
     InModuleScope XDRInternals {
         BeforeEach {
             $variables = $ExecutionContext.SessionState.PSVariable
-            $saved = foreach ($name in 'session','headers','XdrBaseUrl','XdrConnection','XdrRetainedBrowserProfilePath','XdrCacheStore') {
+            $saved = foreach ($name in 'session','headers','XdrBaseUrl','XdrConnection','XdrRetainedBrowserProfilePath','XdrCacheStore','XdrCacheRevocations') {
                 $path = "script:$name"
                 @{ Path = $path; Exists = $null -ne $variables.Get($path); Value = $variables.GetValue($path) }
                 $variables.Set($path, $null)
             }
+            $script:XdrCacheRevocations = @{}
             Mock Invoke-WebRequest { throw 'unexpected HTTP' }
             Mock Invoke-RestMethod { throw 'unexpected HTTP' }
             Set-XdrConnectionSettings -SccAuth fixture -Xsrf fixture -TenantId tenant-a 6>$null
@@ -164,23 +165,72 @@
             $state.Seen | Should -Be 1
         }
 
-        It 'revokes the saved-function reader on a nested forced 403 (warm=<warm>)' -ForEach @(
-            @{ warm = $false }
-            @{ warm = $true }
+        It 'revokes the saved-function reader on a forced 403 after <prior> (warm=<warm>)' -ForEach @(
+            foreach ($warm in $false,$true) {
+                foreach ($prior in 'no change','remove','failed refresh') {
+                    @{ warm = $warm; prior = $prior }
+                }
+            }
         ) {
+            Mock Invoke-XdrPortalWriteRequest {}
             if ($warm) { $null = Get-XdrAdvancedHuntingFunction -WarningAction Ignore }
             {
                 Get-XdrAdvancedHuntingFunction -WarningAction Ignore | ForEach-Object {
                     $state.Seen++
                     if ($state.Seen -eq 1) {
+                        if ($prior -eq 'remove') {
+                            $_ | Remove-XdrAdvancedHuntingFunction -Confirm:$false -ErrorAction Stop
+                        } elseif ($prior -eq 'failed refresh') {
+                            $state.Fail = $true
+                            $null = Get-XdrAdvancedHuntingFunction -Force -WarningAction Ignore -ErrorAction SilentlyContinue
+                            $state.Fail = $false
+                        }
                         $state.Deny = $true
                         $null = Get-XdrAdvancedHuntingFunction -Force -WarningAction Ignore -ErrorAction SilentlyContinue
                     }
                 }
             } | Should -Throw '*cached read was superseded*'
             $state.Seen | Should -Be 1
-            $state.Reads | Should -Be 2
+            $state.Reads | Should -Be (2 + [int]($prior -eq 'failed refresh'))
             Get-XdrCache -CacheKey XdrAdvancedHuntingFunction | Should -BeNullOrEmpty
+        }
+
+        It 'stops a detached reader on <scope> revocation even without a replacement slot' -ForEach @(
+            @{ scope = 'key'; variant = '' }
+            @{ scope = 'variants'; variant = 'A' }
+            @{ scope = 'tenant'; variant = 'A' }
+            @{ scope = 'global'; variant = 'A' }
+        ) {
+            # Keep the selector unchanged so only cache invalidation can stop this read.
+            Clear-XdrCache -CacheKey XdrTenantId
+            {
+                Invoke-XdrPortalRead -CacheKey Example -Variant $variant -Fetch { 1,2 } | ForEach-Object {
+                    $state.Seen++
+                    if ($state.Seen -ne 1) { return }
+                    Clear-XdrCache -CacheKey Example -IncludeVariants
+                    switch ($scope) {
+                        'key' { Clear-XdrCache -CacheKey Example -Revoke }
+                        'variants' { Clear-XdrCache -CacheKey Example -Revoke -IncludeVariants }
+                        'tenant' { Clear-XdrCache -TenantId tenant-a }
+                        'global' { Clear-XdrCache }
+                    }
+                }
+            } | Should -Throw '*cached read was superseded*'
+            $state.Seen | Should -Be 1
+        }
+
+        It 'keeps a new variant reader alive across unrelated revocations' {
+            Clear-XdrCache -CacheKey Example/A -Revoke
+            Invoke-XdrPortalRead -CacheKey Example -Variant A -Fetch { 1,2 } | ForEach-Object {
+                $state.Seen++
+                if ($state.Seen -eq 1) {
+                    Clear-XdrCache -CacheKey Example -IncludeVariants
+                    Clear-XdrCache -CacheKey Example -Revoke
+                    Clear-XdrCache -CacheKey Example/B -Revoke
+                    Clear-XdrCache -TenantId tenant-b
+                }
+            }
+            $state.Seen | Should -Be 2
         }
 
         It 'continues a warm reader when a retaining refresh fails' {
@@ -278,6 +328,24 @@
             $copy[42].Name | Should -BeExactly original
             $copy[42].Name = 'edited'
             $raw[42].Name | Should -BeExactly original
+        }
+
+        It 'looks up sorted integer keys by value instead of position' {
+            $raw = [Collections.Generic.SortedDictionary[int,object]]::new()
+            $raw.Add(1, 'one')
+            $raw.Add(2, 'two')
+            $copy = Copy-XdrCachedValue $raw
+            $copy[1] | Should -BeExactly one
+            $copy[2] | Should -BeExactly two
+        }
+
+        It 'preserves case-insensitive ordered lookups and isolates edits' {
+            $raw = [ordered]@{ Name = 'original' }
+            $copy = Copy-XdrCachedValue $raw
+            $copy.name | Should -BeExactly original
+            $copy.name = 'edited'
+            $copy.Name | Should -BeExactly edited
+            $raw.Name | Should -BeExactly original
         }
 
         It 'preserves distinct case-sensitive dictionary keys' {

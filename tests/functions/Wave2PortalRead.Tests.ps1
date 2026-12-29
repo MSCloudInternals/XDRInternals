@@ -38,6 +38,47 @@
             }
         }
 
+        It 'returns null without caching a response missing AlertThresholds' {
+            Mock Invoke-XdrPortalRequest { [pscustomobject]@{ IsRecommendedTestModeEnabled = $false } }
+
+            $result = Get-XdrIdentityAlertThreshold -ErrorAction Stop
+
+            ($null -eq $result) | Should -BeTrue
+            Get-XdrCache -CacheKey XdrIdentityAlertThreshold | Should -BeNullOrEmpty
+        }
+
+        It 'skips title enrichment for a single null threshold' {
+            Mock Invoke-XdrPortalRequest { [pscustomobject]@{ AlertThresholds = @($null) } }
+            $result = Get-XdrIdentityAlertThreshold -ErrorAction Stop
+            ($null -eq $result) | Should -BeTrue
+        }
+
+        It 'preserves the provider error without an error context under <mode>' -ForEach @(
+            @{ mode = 'Continue'; count = 1 }
+            @{ mode = 'SilentlyContinue'; count = 0 }
+        ) {
+            $failure = [InvalidOperationException]::new('fixture provider failure')
+            $output = @(Invoke-XdrPortalRead -Fetch { throw $failure } -NonTerminatingError `
+                -ErrorAction $mode -ErrorVariable readErrors 2>&1)
+
+            $output | Should -HaveCount $count
+            $readErrors[-1] | Should -BeOfType ([Management.Automation.ErrorRecord])
+            [object]::ReferenceEquals($failure, $readErrors[-1].Exception) | Should -BeTrue
+            if ($mode -eq 'Continue') {
+                $output[0] | Should -BeOfType ([Management.Automation.ErrorRecord])
+                [object]::ReferenceEquals($failure, $output[0].Exception) | Should -BeTrue
+            }
+        }
+
+        It 'warns on both cold and warm saved-function lists' {
+            foreach ($pass in 1,2) {
+                $null = Get-XdrAdvancedHuntingFunction -WarningAction SilentlyContinue -WarningVariable notices
+                $notices | Should -HaveCount 1
+                $notices[0].Message | Should -BeLike 'Without specifying an ID,*'
+            }
+            $state.Reads | Should -Be 1
+        }
+
         It 'copies only the requested prefix on cold and warm reads' {
             $later = [pscustomobject]@{ Id = 2 }
             $getter = { $state.Seen++; 'later' }.GetNewClosure()

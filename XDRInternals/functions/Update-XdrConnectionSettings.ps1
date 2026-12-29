@@ -74,7 +74,10 @@
     if ([string]::IsNullOrWhiteSpace($token) -or $token -match '[\r\n]') {
         throw 'XDR portal session refresh returned an invalid XSRF cookie.'
     }
-    if ($null -eq $script:headers) { $script:headers = @{} }
+    if ($null -eq $script:headers) {
+        $script:headers = @{}
+        $script:XdrConnection.Headers = $script:headers
+    }
     $script:headers['X-XSRF-TOKEN'] = $token
     Set-XdrCache -CacheKey XsrfToken -Value $token -TTLMinutes 5 -TenantId $tenantId -ExactTenant
 }

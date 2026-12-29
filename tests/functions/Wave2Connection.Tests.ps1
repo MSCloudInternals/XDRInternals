@@ -70,6 +70,21 @@
             Should -Invoke Invoke-RestMethod -Times 0 -Exactly
         }
 
+        It 'publishes the renewed token through the same newly created header map' {
+            $script:headers = $null
+            $script:XdrConnection.Headers = $null
+            Clear-XdrCache -CacheKey XsrfToken
+            Mock Invoke-XdrPortalRequest {
+                $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'fresh%2Btoken', '/', 'security.microsoft.com'))
+                @{ StatusCode = 200 }
+            }
+
+            Update-XdrConnectionSettings
+
+            [object]::ReferenceEquals($script:XdrConnection.Headers, $script:headers) | Should -BeTrue
+            $script:XdrConnection.Headers['X-XSRF-TOKEN'] | Should -BeExactly 'fresh+token'
+        }
+
         It 'invalidates the connection on renewal auth drift even on a failed response' {
             Clear-XdrCache -CacheKey XsrfToken
             Mock Invoke-XdrPortalRequest {

@@ -62,10 +62,12 @@
             "SamrReconnaissanceSecurityAlert"                     = "User and Group membership reconnaissance (SAMR)"
         }
 
-        foreach ($alert in $result.AlertThresholds) {
-            $title = $alertNameMap[$alert.AlertName]
-            if (-not $title) { $title = $alert.AlertName }
-            $alert | Add-Member -MemberType NoteProperty -Name AlertTitle -Value $title -Force
+        if ($result.AlertThresholds) {
+            foreach ($alert in $result.AlertThresholds) {
+                $title = $alertNameMap[$alert.AlertName]
+                if (-not $title) { $title = $alert.AlertName }
+                $alert | Add-Member -MemberType NoteProperty -Name AlertTitle -Value $title -Force
+            }
         }
         return ,$result.AlertThresholds
     }

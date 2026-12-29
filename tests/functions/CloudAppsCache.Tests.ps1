@@ -90,6 +90,37 @@
         $single[0].PSObject.Properties.Name | Should -Not -Contain SourceStreamId
     }
 
+    It 'caches a valid quoted JSON string after parsing it' {
+        Mock Invoke-RestMethod { '"available"' } -ModuleName XDRInternals
+        foreach ($pass in 1, 2) {
+            Get-XdrCloudAppsConfiguration -Raw | Should -BeExactly 'available'
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1
+    }
+
+    It 'returns unparsed text once without tagging or caching it (Raw=<raw>)' -ForEach @(
+        @{ raw = $false }
+        @{ raw = $true }
+    ) {
+        $state = @{ calls = 0 }
+        Mock Invoke-RestMethod {
+            $state.calls++
+            if ($state.calls -eq 1) { return '<html>unavailable</html>' }
+            return '{"data":[{"name":"recovered"}]}'
+        } -ModuleName XDRInternals
+
+        $first = @(Get-XdrCloudAppsConfiguration -Raw:$raw)
+        $first.Count | Should -Be 1
+        $first[0] | Should -BeExactly '<html>unavailable</html>'
+        $first[0].PSObject.TypeNames[0] | Should -Be 'System.String'
+        foreach ($pass in 1, 2) {
+            $result = Get-XdrCloudAppsConfiguration -Raw:$raw
+            if ($raw) { $result.data[0].name | Should -Be 'recovered' }
+            else { $result.name | Should -Be 'recovered' }
+        }
+        $state.calls | Should -Be 2
+    }
+
     It 'isolates fresh and cached raw and typed response shapes with raw first = <RawFirst>' -ForEach @(
         @{ RawFirst = $false }
         @{ RawFirst = $true }

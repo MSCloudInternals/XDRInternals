@@ -141,11 +141,16 @@
             throw [InvalidOperationException]::new($message, $_.Exception)
         }
     }
+    $fallback = @{}
     $readOptions.Transform = {
         param($response)
         if ($response -is [string] -and -not [string]::IsNullOrWhiteSpace($response)) {
             try { $response = $response | ConvertFrom-Json -ErrorAction Stop }
-            catch { return $response }
+            catch {
+                # A null transform releases the cache slot without publishing the text.
+                $fallback.Text = $response
+                return $null
+            }
         }
         if ($Raw) { return ,$response }
         $result = Select-XdrCloudAppsData -Response $response -DataProperty $DataProperty
@@ -155,11 +160,15 @@
         return ,$result
     }
 
-    # Tag caller-owned rows, including dictionaries whose Clone drops extended type names.
-    if ($TypeName -and -not $Raw) {
-        Invoke-XdrPortalRead @readOptions | Add-XdrCloudAppsTypeName -TypeName $TypeName -Stream $Stream
-    } else {
-        Invoke-XdrPortalRead @readOptions
+    # Emit fallback text only after the reader checks the connection. Tag only parsed records.
+    Invoke-XdrPortalRead @readOptions | ForEach-Object {
+        if ($null -ne $fallback.Text) {
+            $fallback.Text
+        } elseif ($TypeName -and -not $Raw) {
+            Add-XdrCloudAppsTypeName -InputObject $_ -TypeName $TypeName -Stream $Stream
+        } else {
+            ,$_
+        }
     }
 }
 

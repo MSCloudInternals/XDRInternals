@@ -30,72 +30,35 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/alertsApiService/workloads/disabled?includeDetails=true' -AllowLegacyRouting `
+        -CacheKey XdrAlertServiceSettings -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -ErrorContext 'Failed to retrieve alert service settings' -NonTerminatingError -Transform {
+            param($response)
+            $settings = foreach ($property in $response.PSObject.Properties) {
+                $workload = $property.Value
+                $service = switch ($property.Name) {
+                    'Aad' { 'EntraID' }
+                    'Mdc' { 'DefenderForCloud' }
+                    default { $property.Name }
+                }
 
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrAlertServiceSettings" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR alert service settings"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrAlertServiceSettings"
-        } else {
-            Write-Verbose "XDR alert service settings cache is missing or expired"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/alertsApiService/workloads/disabled?includeDetails=true"
-        Write-Verbose "Retrieving XDR alert service settings"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-        } catch {
-            Write-Error "Failed to retrieve alert service settings: $_"
-            return
-        }
-
-        # Process the result to translate names and normalize reasons
-        $processedResult = foreach ($property in $result.PSObject.Properties) {
-            $workloadName = $property.Name
-            $workloadData = $property.Value
-
-            # Translate workload names
-            $translatedName = switch ($workloadName) {
-                'Aad' { 'EntraID' }
-                'Mdc' { 'DefenderForCloud' }
-                default { $workloadName }
-            }
-
-            # Normalize reasons - if empty, set to MonitorAllAlerts for Mdc
-            $reasons = $workloadData.reasons
-            if ($workloadName -eq 'Mdc' -and ($null -eq $reasons -or $reasons.Count -eq 0)) {
-                $reasons = @('MonitorAllAlerts')
-            }
-
-            # Convert reasons array to AlertSetting string (use first reason or join multiple)
-            $alertSetting = if ($reasons -and $reasons.Count -gt 0) {
-                if ($reasons.Count -eq 1) {
+                $reasons = $workload.reasons
+                $alertSetting = if ($property.Name -eq 'Mdc' -and ($null -eq $reasons -or $reasons.Count -eq 0)) {
+                    'MonitorAllAlerts'
+                } elseif ($reasons -and $reasons.Count -eq 1) {
                     $reasons[0]
-                } else {
+                } elseif ($reasons -and $reasons.Count -gt 1) {
                     $reasons -join ', '
                 }
-            } else {
-                $null
-            }
 
-            # Create processed workload object with Service as a property
-            [PSCustomObject]@{
-                Service         = $translatedName
-                AlertSetting    = $alertSetting
-                Feedback        = $workloadData.feedback
-                DisabledTime    = $workloadData.disabledTime
-                DisablementType = $workloadData.disablementType
+                [PSCustomObject]@{
+                    Service         = $service
+                    AlertSetting    = $alertSetting
+                    Feedback        = $workload.feedback
+                    DisabledTime    = $workload.disabledTime
+                    DisablementType = $workload.disablementType
+                }
             }
+            return ,@($settings)
         }
-
-        $processedResult = @($processedResult)
-        Set-XdrCache -CacheKey "XdrAlertServiceSettings" -Value $processedResult -TTLMinutes 30
-        return $processedResult
-    }
 }

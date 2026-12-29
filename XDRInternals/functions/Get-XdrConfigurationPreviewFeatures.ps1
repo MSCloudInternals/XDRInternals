@@ -30,50 +30,26 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
+    Invoke-XdrPortalRead -CacheKey GetXdrConfigurationPreviewFeatures -TTLMinutes 30 -Force:$Force `
+        -EvictOnForce -AllowLegacyRouting -SingleObject -Fetch {
+        param($connection)
 
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "GetXdrConfigurationPreviewFeatures" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached Get-XdrConfigurationPreviewFeatures data"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "GetXdrConfigurationPreviewFeatures"
-        } else {
-            Write-Verbose "Get-XdrConfigurationPreviewFeatures cache is missing or expired"
+        # Publish the ordered summary only after all four reads use the same connection.
+        $paths = [ordered]@{
+            'XDR+MDI' = '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext'
+            MDE       = '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext'
+            MDA       = '/apiproxy/mcas/cas/api/v1/preview_features/get/'
+            MDC       = '/apiproxy/mdc/management/optin'
         }
-
-        Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Microsoft Defender XDR + Microsoft Defender for Identity"
-        $XdrAndMdi = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext"
-        $XdrAndMdiResult = Invoke-XdrPortalRequest -Uri $XdrAndMdi -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-        Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Microsoft Defender for Endpoint"
-        $Mde = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext"
-        $MdeResult = Invoke-XdrPortalRequest -Uri $Mde -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-        Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Defender for Cloud Apps"
-        $Mda = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/preview_features/get/"
-        $MdaResult = Invoke-XdrPortalRequest -Uri $Mda -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-        Write-Verbose "Retrieving Get-XdrConfigurationPreviewFeatures data for Defender for Cloud"
-        $Mdc = "$(Get-XdrPortalBaseUrl)/apiproxy/mdc/management/optin"
-        $MdcResult = Invoke-XdrPortalRequest -Uri $Mdc -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-        $result = [ordered]@{
-            "XDR+MDI" = if ($XdrAndMdiResult.IsOptIn -eq $true) { "Enabled" } elseif ($XdrAndMdiResult.IsOptIn -eq $false) { "Disabled" } else { "Unknown" }
-            "MDE"     = if ($MdeResult.IsOptIn -eq $true) { "Enabled" } elseif ($MdeResult.IsOptIn -eq $false) { "Disabled" } else { "Unknown" }
-            "MDA"     = if ($MdaResult.previewFeaturesEnabled -eq $true) { "Enabled" } elseif ($MdaResult.previewFeaturesEnabled -eq $false) { "Disabled" } else { "Unknown" }
-            "MDC"     = if ($MdcResult.isOptIn -eq $true) { "Enabled" } elseif ($MdcResult.isOptIn -eq $false) { "Disabled" } else { "Unknown" }
+        $result = [ordered]@{}
+        foreach ($service in $paths.Keys) {
+            Write-Verbose "Retrieving preview feature settings for $service"
+            $uri = $connection.BaseUrl + $paths[$service]
+            $response = Invoke-XdrBoundPortalRead -Connection $connection -Uri $uri
+            $property = if ($service -eq 'MDA') { 'previewFeaturesEnabled' } else { 'IsOptIn' }
+            $value = $response.$property
+            $result[$service] = if ($value -eq $true) { 'Enabled' } elseif ($value -eq $false) { 'Disabled' } else { 'Unknown' }
         }
-
-        Set-XdrCache -CacheKey "GetXdrConfigurationPreviewFeatures" -Value $result -TTLMinutes 30
         return $result
-    }
-
-    end {
-
     }
 }

@@ -51,6 +51,61 @@
             }
         }
 
+        It 'advances by the returned count and keeps a singleton final page after a failed refresh' {
+            $state = @{ Fail = $false }
+            Mock Invoke-XdrPortalRequest {
+                $query = $Body | ConvertFrom-Json
+                $script:requests.Add($query)
+                if ($query.skip -eq 7) {
+                    return @{ data = @(@{ _id = 1; name = 'Alpha' }, @{ _id = 2; name = 'Beta' }); hasNext = $true }
+                }
+                if ($state.Fail) { throw 'Page two unavailable' }
+                @{ data = @(@{ _id = 3; name = 'Gamma' }); hasNext = $false }
+            }
+            $params = @{ All = $true; Type = 'File'; Skip = 7; Limit = 10 }
+            (Get-XdrCloudAppsPolicy @params -Name 'G*').name | Should -Be Gamma
+            $state.Fail = $true
+            { Get-XdrCloudAppsPolicy @params -Force -ErrorAction Stop } | Should -Throw '*Page two unavailable*'
+            $warm = @(Get-XdrCloudAppsPolicy @params)
+            ($warm.name -join ',') | Should -Be 'Alpha,Beta,Gamma'
+            $warm[2].PSObject.TypeNames[0] | Should -Be XdrCloudAppsPolicyFile
+            ($script:requests.skip -join ',') | Should -Be '7,9,7,9'
+        }
+
+        It 'revokes both policy page variants on a denied refresh' {
+            $null = Get-XdrCloudAppsPolicy
+            $null = Get-XdrCloudAppsPolicy -All
+            Mock Invoke-XdrPortalRequest {
+                $denied = [InvalidOperationException]::new('denied')
+                $denied.Data['XdrHttpStatusCode'] = 403
+                throw $denied
+            }
+            { Get-XdrCloudAppsPolicy -All -Force -ErrorAction Stop } | Should -Throw '*denied*'
+            { Get-XdrCloudAppsPolicy -ErrorAction Stop } | Should -Throw '*denied*'
+            { Get-XdrCloudAppsPolicy -All -ErrorAction Stop } | Should -Throw '*denied*'
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 5
+        }
+
+        It 'keeps the raw <path> response cached for 15 minutes' -ForEach @(
+            @{ options = @{ Setting = $true }; path = 'settings' }
+            @{ options = @{ Type = 'File'; Action = $true }; path = 'policy/file/actions' }
+            @{ options = @{ Type = 'OAuth'; Action = $true }; path = 'policy/app_permissions/actions' }
+            @{ options = @{ Type = 'File'; PolicyLimit = $true }; path = 'policy/file/get_limit' }
+            @{ options = @{ Type = 'Template'; Metadata = $true }; path = 'policy_templates_inmemo/metadata' }
+            @{ options = @{ Type = 'OAuth'; Metadata = $true }; path = 'policies/oauth/metadata' }
+        ) {
+            Mock Invoke-XdrPortalRequest { [pscustomobject]@{ data = @('original') } }
+            $result = Get-XdrCloudAppsPolicy @options
+            $result.data[0] = 'edited'
+            (Get-XdrCloudAppsPolicy @options).data[0] | Should -Be original
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Get' -and $Uri -like "*/api/v1/$path/"
+            }
+            $key = @($script:XdrCacheStore.Keys -like '*XdrCloudApps*')[0]
+            $entry = $script:XdrCacheStore[$key].Entry
+            ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -Be 15
+        }
+
         It 'restricts All to list sets' {
             { Get-XdrCloudAppsPolicy File } | Should -Throw -ExceptionType ([System.Management.Automation.ParameterBindingException])
             (Get-Command Get-XdrCloudAppsPolicy).ParameterSets.Where({ $_.Parameters.Name -contains 'All' }).Name |
@@ -86,7 +141,7 @@
             Should -Invoke Set-XdrCache -Exactly -Times 0
         }
 
-        It 'uses the active tenant despite a stale selector (All=<allPages>, Force=<refresh>)' -ForEach @(
+        It 'rejects a stale selector before renewal or I/O (All=<allPages>, Force=<refresh>)' -ForEach @(
             @{ allPages = $false; refresh = $false }
             @{ allPages = $false; refresh = $true }
             @{ allPages = $true; refresh = $false }
@@ -99,24 +154,27 @@
             (Get-XdrCloudAppsPolicy -All:$allPages).name | Should -Be 'Policy tenant-a'
             $script:headers['x-tid'] = $script:headers['tenant-id'] = 'tenant-b'
             (Get-XdrCache -CacheKey XdrTenantId).Value | Should -Be 'tenant-a'
-            (Get-XdrCloudAppsPolicy -All:$allPages -Force:$refresh).name | Should -Be 'Policy tenant-b'
-            (Get-XdrCloudAppsPolicy -All:$allPages -Name '*').name | Should -Be 'Policy tenant-b'
+            { Get-XdrCloudAppsPolicy -All:$allPages -Force:$refresh } | Should -Throw '*selector conflicts*'
+            { Get-XdrCloudAppsPolicy -All:$allPages -Name '*' } | Should -Throw '*selector conflicts*'
+            Should -Invoke Update-XdrConnectionSettings -Exactly -Times 1
             $script:headers['x-tid'] = $script:headers['tenant-id'] = 'tenant-a'
             (Get-XdrCloudAppsPolicy -All:$allPages).name | Should -Be 'Policy tenant-a'
-            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 2
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
         }
 
         It 'checks the connection again on a cache hit (All=<allPages>)' -ForEach @(
             @{ allPages = $false }
             @{ allPages = $true }
         ) {
-            Mock Get-XdrCache { [pscustomobject]@{ Value = 'tenant-a' } } -ParameterFilter { $CacheKey -eq 'XdrTenantId' }
-            Mock Get-XdrCache {
+            $null = Get-XdrCloudAppsPolicy -All:$allPages
+            $openSlot = (Get-Command Open-XdrCacheSlot).ScriptBlock
+            Mock Open-XdrCacheSlot {
+                $hit = & $openSlot -FullKey $FullKey -Origin $Origin
                 $script:headers['x-tid'] = 'tenant-b'
-                [pscustomobject]@{ Value = @([pscustomobject]@{ name = 'Cached' }); NotValidAfter = (Get-Date).AddMinutes(1) }
-            } -ParameterFilter { $CacheKey -like '*XdrCloudAppsPolicy*' }
+                $hit
+            }
             { Get-XdrCloudAppsPolicy -All:$allPages -Name '*' -ErrorAction Stop } | Should -Throw '*connection changed*'
-            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
         }
 
         It 'accepts string and integer IDs in policy arrays' {

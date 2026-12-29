@@ -1,5 +1,6 @@
 ﻿Describe 'Cloud Apps grouped command surface' {
     BeforeEach {
+        InModuleScope XDRInternals { $script:XdrCacheStore = @{} }
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Invoke-XdrCloudAppsRequest { [pscustomobject]@{ ok = $true; path = $Path; body = $Body } } -ModuleName XDRInternals
         Mock Get-XdrCloudAppsDiscoveryStream {
@@ -199,19 +200,12 @@
     }
 
     It 'skips null entries when returning cached typed policy arrays' {
-        $cachedPolicy = [pscustomobject]@{ name = 'Shadow IT policy' }
-        Mock Get-XdrCache {
-            if ($CacheKey -eq 'XdrTenantId') { return [pscustomobject]@{ Value = 'tenant-a' } }
-            [pscustomobject]@{
-                NotValidAfter = (Get-Date).AddMinutes(5)
-                Value         = @(
-                    $null,
-                    $cachedPolicy
-                )
-            }
+        Mock Invoke-XdrPortalRequest {
+            [pscustomobject]@{ data = @($null, [pscustomobject]@{ name = 'Shadow IT policy' }) }
         } -ModuleName XDRInternals
-
+        $null = Get-XdrCloudAppsPolicy -Type ShadowIT -Force
         $result = @(Get-XdrCloudAppsPolicy -Type ShadowIT)
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
 
         $result | Should -HaveCount 1
         $result[0].name | Should -Be 'Shadow IT policy'
@@ -303,10 +297,12 @@
 
 Describe 'Invoke-XdrCloudAppsRequest' {
     BeforeEach {
-        $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-        $script:headers = @{}
-        Mock Get-XdrCache { $null } -ModuleName XDRInternals
-        Mock Set-XdrCache {} -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $script:XdrCacheStore = @{}
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
+        }
+        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
         Mock Invoke-RestMethod { [pscustomobject]@{ data = @([pscustomobject]@{ name = 'Item1' }) } } -ModuleName XDRInternals
     }
 
@@ -341,6 +337,55 @@ Describe 'Invoke-XdrCloudAppsRequest' {
             ($result[0].PSObject.TypeNames | Where-Object { $_ -eq 'XdrCloudAppsTest' }).Count | Should -Be 1
             $result[1].name | Should -Be 'Item2'
             ($result[1].PSObject.TypeNames | Where-Object { $_ -eq 'XdrCloudAppsTest' }).Count | Should -Be 1
+        }
+    }
+
+    It 'converts a selected grid without changing the raw envelope on warm reads' {
+        Mock Invoke-RestMethod {
+            '{"grid":{"properties":{"columns":["name",{"id":"detail"}],"rows":[["first",{"tag":"original"}],["second",{}]]}}}'
+        } -ModuleName XDRInternals
+        InModuleScope XDRInternals {
+            $options = @{ Path = '/mcas/test'; DataProperty = 'grid'; GridResponse = $true; TypeName = 'XdrCloudAppsTest'; CacheKey = 'grid' }
+            foreach ($pass in 1,2) {
+                $rows = @(Invoke-XdrCloudAppsRequest @options)
+                $rows.Count | Should -Be 2
+                $rows[0].PSObject.TypeNames[0] | Should -Be XdrCloudAppsTest
+                $rows[0].detail.tag | Should -Be original
+                $rows[0].detail.tag = 'modified'
+                $rows[1].name | Should -Be second
+                $envelope = Invoke-XdrCloudAppsRequest @options -Raw
+                $envelope.grid.properties.rows[0][1].tag | Should -Be original
+                $envelope.grid.properties.rows[0][1].tag = 'modified'
+            }
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'binds <verb> requests to the current connection without caching writes' -ForEach @(
+        @{ verb = 'Put' }
+        @{ verb = 'Delete' }
+    ) {
+        InModuleScope XDRInternals -Parameters @{ verb = $verb } {
+            param($verb)
+            foreach ($pass in 1,2) {
+                $null = Invoke-XdrCloudAppsRequest -Path '/mcas/test' -Method $verb -Body @{ value = 1 } -Raw
+            }
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $Method -eq $verb -and $Headers['x-tid'] -eq 'tenant-a' -and $Body -eq '{"value":1}'
+        }
+    }
+
+    It 'binds the uncached activity score request and retains its raw envelope' {
+        InModuleScope XDRInternals {
+            $date = [datetime]'2026-01-01'
+            $result = Get-XdrCloudAppsActivityThreatScore -RecordIds 'one','two' -StartDate $date -EndDate $date.AddDays(1)
+            $result.data[0].name | Should -Be Item1
+        }
+        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $query = $Body | ConvertFrom-Json
+            $Method -eq 'Post' -and $Uri -like '*/activities/get_activities_threat_scores/' -and
+            ($query.recordIds -join ',') -eq 'one,two' -and ($query.endDate - $query.startDate) -eq 86400000
         }
     }
 
@@ -500,6 +545,7 @@ Describe 'Cloud Apps bounded activity HTTP streaming' {
         Mock New-XdrCloudAppsActivityTimelineExportWorker {
             return {
                 param($chunk, $sharedParameters, $statusMap)
+                $null = $statusMap # This fixture only writes the chunk, without progress updates.
                 $filePath = Join-Path $sharedParameters.PartsPath $chunk.FileName
                 $line = '{"chunk":' + $chunk.Index + "}`n"
                 [IO.File]::WriteAllText($filePath, $line)

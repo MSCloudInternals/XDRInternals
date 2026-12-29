@@ -230,11 +230,11 @@
         [int]$Limit,
 
         [Parameter(ParameterSetName = 'Default')]
-        [ValidateRange(0, [int]::MaxValue)]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter(ParameterSetName = 'Default')]
-        [ValidateRange(0, [int]::MaxValue)]
+        [ValidateRange(0, 2147483647)]
         [int]$Offset = 0,
 
         [Parameter(ParameterSetName = 'Default')]
@@ -278,7 +278,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
         $usernamesToDeanonymize = [System.Collections.Generic.List[string]]::new()
 
         if ($PSCmdlet.ParameterSetName -eq 'Default') {
@@ -302,7 +302,8 @@
     process {
         # Handle ListStreams
         if ($PSCmdlet.ParameterSetName -eq 'ListStreams') {
-            return Get-XdrCloudAppsDiscoveryStream -Force:$Force
+            Get-XdrCloudAppsDiscoveryStream -Connection $connection -Force:$Force
+            return
         }
 
         if ($PSCmdlet.ParameterSetName -eq 'DeanonymizeUser') {
@@ -312,449 +313,119 @@
             return
         }
 
-        # Helper function to add stream context to results
-        function Add-StreamContext {
-            param ($Items, $StreamIdValue, $StreamNameValue, $AddContext)
-            if ($null -eq $Items) {
-                return $null
+        $readOptions = @{
+            Connection = $connection
+            AllowLegacyRouting = $true
+            Force = $Force
+            EvictOnForce = $true
+            NonTerminatingError = $true
+            Transform = { param($response) Select-XdrCloudAppsData -Response $response -KeepNullEnvelope }
+        }
+        $basePath = '/apiproxy/mcas/cas/api/v1/discovery'
+        switch ($Type) {
+            'Category' {
+                $path = "$basePath/categories/"
+                $description = 'categories'
             }
-            foreach ($item in $Items) {
-                if ($AddContext -and $null -ne $item) {
-                    $item = $item.PSObject.Copy()
-                    Add-Member -InputObject $item -NotePropertyName 'SourceStreamId' -NotePropertyValue $StreamIdValue -Force
-                    Add-Member -InputObject $item -NotePropertyName 'SourceStreamName' -NotePropertyValue $StreamNameValue -Force
-                }
-                ,$item
+            'Constant' {
+                $path = "$basePath/constants/"
+                $description = 'constants'
             }
+            'Location' {
+                $path = "$basePath/get_locations/?locationId=$([uri]::EscapeDataString($LocationId))&locationType=$LocationType&search=$([uri]::EscapeDataString($Search))"
+                $description = 'locations'
+            }
+            default { $path = $null }
+        }
+        if ($path) {
+            $key = Get-XdrRequestCacheFingerprint -Method Get -Uri "$($connection.BaseUrl)$path"
+            Invoke-XdrPortalRead @readOptions -Path $path -CacheKey $key -TTLMinutes 15 `
+                -ErrorContext "Failed to retrieve Cloud Apps discovery $description" |
+                Add-XdrCloudAppsTypeName -TypeName "XdrCloudAppsDiscovery$Type" -DiscoveryRow
+            return
         }
 
-        switch ($Type) {
-            "Category" {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/categories/"
-                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Using cached Cloud Apps discovery categories"
-                    return $currentCacheValue.Value
-                } elseif ($Force) {
-                    Write-Verbose "Force parameter specified, bypassing cache"
-                    Clear-XdrCache -CacheKey $CacheKey
-                } else {
-                    Write-Verbose "Cloud Apps discovery categories cache is missing or expired"
+        $streams = @(Get-XdrCloudAppsDiscoveryStream -Connection $connection -Force:$Force -StreamId $StreamId -StreamName $StreamName)
+        if (-not $streams.Count) {
+            Write-Warning "No streams to query. Use -ListStreams to see available streams."
+            return
+        }
+
+        foreach ($stream in $streams) {
+            $currentStreamId = $stream._id
+            $context = if ($streams.Count -gt 1) { $stream }
+            $request = @{ Method = 'Get' }
+            $ttl = 5
+            $typeName = "XdrCloudAppsDiscovery$Type"
+            switch ($Type) {
+                'CategoryStat' {
+                    $path = "$basePath/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $description = 'category statistics'
                 }
-
-                Write-Verbose "Retrieving Cloud Apps discovery categories"
-
-                try {
-                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                    $result = if ($null -ne $response.data) { $response.data } else { $response }
-                    if ($null -ne $result) {
-                        foreach ($item in $result) {
-                            $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryCategory')
-                        }
-                        Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
+                'Entity' {
+                    $endpoint = @{ IP = 'ips'; Machine = 'machines'; User = 'users'; Resource = 'resources' }[$EntityType]
+                    $path = "$basePath/$endpoint/"
+                    $description = "${EntityType}s"
+                    $typeName = "XdrCloudAppsDiscovery$EntityType"
+                    $resource = $EntityType -eq 'Resource'
+                    if (-not $PSBoundParameters.ContainsKey('Timeframe')) {
+                        $Timeframe = if ($resource) { 30 } else { 90 }
                     }
-                    return $result
-                } catch {
-                    Write-Error "Failed to retrieve Cloud Apps discovery categories: $_"
-                }
-            }
-
-            "CategoryStat" {
-                # Resolve streams to query
-                $resolveParams = @{ Force = $Force }
-                if ($PSBoundParameters.ContainsKey('StreamId')) { $resolveParams.StreamId = $StreamId }
-                if ($PSBoundParameters.ContainsKey('StreamName')) { $resolveParams.StreamName = $StreamName }
-
-                $streamsToQuery = Get-XdrCloudAppsDiscoveryStream @resolveParams
-                if (-not $streamsToQuery -or $streamsToQuery.Count -eq 0) {
-                    Write-Warning "No streams to query. Use -ListStreams to see available streams."
-                    return
-                }
-
-                $multipleStreams = $streamsToQuery.Count -gt 1
-
-                foreach ($stream in $streamsToQuery) {
-                    $currentStreamId = $stream._id
-                    $currentStreamName = $stream.displayName
-
-                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/category_stats/?streamId=$currentStreamId&timeframe=$Timeframe"
-                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                    $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                    if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                        Write-Verbose "Using cached Cloud Apps discovery category statistics for stream '$currentStreamName'"
-                        $cachedResult = $currentCacheValue.Value
-                        Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                        continue
-                    } elseif ($Force) {
-                        Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                        Clear-XdrCache -CacheKey $CacheKey
-                    } else {
-                        Write-Verbose "Cloud Apps discovery category statistics cache is missing or expired for stream '$currentStreamName'"
+                    if (-not $PSBoundParameters.ContainsKey('Limit')) {
+                        $Limit = if ($resource) { 20 } else { 100 }
                     }
-
-                    Write-Verbose "Retrieving Cloud Apps discovery category statistics for stream '$currentStreamName' ($currentStreamId)"
-
-                    try {
-                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                        if ($null -ne $result) {
-                            foreach ($item in $result) {
-                                $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryCategoryStat')
-                            }
-                            Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                        }
-                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                    } catch {
-                        Write-Error "Failed to retrieve Cloud Apps discovery category statistics for stream '$currentStreamName': $_"
-                    }
-                }
-            }
-
-            "Constant" {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/constants/"
-                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Using cached Cloud Apps discovery constants"
-                    return $currentCacheValue.Value
-                } elseif ($Force) {
-                    Write-Verbose "Force parameter specified, bypassing cache"
-                    Clear-XdrCache -CacheKey $CacheKey
-                } else {
-                    Write-Verbose "Cloud Apps discovery constants cache is missing or expired"
-                }
-
-                Write-Verbose "Retrieving Cloud Apps discovery constants"
-
-                try {
-                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                    $result = if ($null -ne $response.data) { $response.data } else { $response }
-                    if ($null -ne $result) {
-                        $result.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryConstant')
-                        Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                    }
-                    return $result
-                } catch {
-                    Write-Error "Failed to retrieve Cloud Apps discovery constants: $_"
-                }
-            }
-
-            "Entity" {
-                $entityEndpoints = @{
-                    "IP"       = "ips"
-                    "Machine"  = "machines"
-                    "User"     = "users"
-                    "Resource" = "resources"
-                }
-                $endpoint = $entityEndpoints[$EntityType]
-
-                # Set default Timeframe for Entity if needed
-                if (-not $PSBoundParameters.ContainsKey('Timeframe')) {
-                    $Timeframe = if ($EntityType -eq "Resource") { 30 } else { 90 }
-                }
-
-                # Set default Limit if not specified
-                if (-not $PSBoundParameters.ContainsKey('Limit')) {
-                    $Limit = if ($EntityType -eq "Resource") { 20 } else { 100 }
-                }
-
-                # Resolve streams to query
-                $resolveParams = @{ Force = $Force }
-                if ($PSBoundParameters.ContainsKey('StreamId')) { $resolveParams.StreamId = $StreamId }
-                if ($PSBoundParameters.ContainsKey('StreamName')) { $resolveParams.StreamName = $StreamName }
-
-                $streamsToQuery = Get-XdrCloudAppsDiscoveryStream @resolveParams
-                if (-not $streamsToQuery -or $streamsToQuery.Count -eq 0) {
-                    Write-Warning "No streams to query. Use -ListStreams to see available streams."
-                    return
-                }
-
-                $multipleStreams = $streamsToQuery.Count -gt 1
-
-                foreach ($stream in $streamsToQuery) {
-                    $currentStreamId = $stream._id
-                    $currentStreamName = $stream.displayName
-
-                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/$endpoint/"
-
-                    $bodyObj = [ordered]@{
+                    $query = [ordered]@{
                         filters           = $Filters
                         limit             = $Limit
-                        performAsyncTotal = if ($EntityType -eq "Resource") { $true } else { $false }
+                        performAsyncTotal = $resource
                         skip              = $Skip
                         sortDirection     = $SortDirection
                         sortField         = $SortField
                         streamId          = $currentStreamId
                         timeframe         = $Timeframe.ToString()
                     }
-
-                    if ($EntityType -ne "Resource") {
-                        if ($PSBoundParameters.ContainsKey('AppId')) {
-                            $bodyObj.appId = $AppId
-                        } else {
-                            $bodyObj.appId = $null
+                    if (-not $resource) {
+                        $query.appId = if ($PSBoundParameters.ContainsKey('AppId')) { $AppId } else { $null }
+                    }
+                    $request.Method = 'Post'
+                    $request.Body = $query | ConvertTo-Json -Compress -Depth 10
+                    if ($Filters.Count) { $ttl = 0 }
+                }
+                'Top' {
+                    $typeName = "XdrCloudAppsDiscoveryTop$TopType"
+                    switch ($TopType) {
+                        'App' {
+                            if (-not $PSBoundParameters.ContainsKey('Limit')) { $Limit = 15 }
+                            $path = "$basePath/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
+                            $description = 'top apps'
+                        }
+                        'Category' {
+                            if (-not $PSBoundParameters.ContainsKey('Limit')) { $Limit = 10 }
+                            $sanctioned = (-not $ExcludeSanctioned).ToString().ToLowerInvariant()
+                            $unsanctioned = (-not $ExcludeUnsanctioned).ToString().ToLowerInvariant()
+                            $other = (-not $ExcludeOther).ToString().ToLowerInvariant()
+                            $path = "$basePath/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
+                            $description = 'top categories'
+                        }
+                        'Entity' {
+                            $path = "$basePath/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
+                            $description = 'top entities'
                         }
                     }
-
-                    $Body = $bodyObj | ConvertTo-Json -Compress -Depth 10
-                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Post -Uri $Uri -Body $Body
-                    $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                    if (-not $Force -and ($null -eq $Filters -or $Filters.Count -eq 0)) {
-                        if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                            Write-Verbose "Using cached Cloud Apps discovery $EntityType entities for stream '$currentStreamName'"
-                            $cachedResult = $currentCacheValue.Value
-                            Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                            continue
-                        }
-                    }
-                    if ($Force) {
-                        Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                        Clear-XdrCache -CacheKey $CacheKey
-                    } else {
-                        Write-Verbose "Cloud Apps discovery $EntityType cache is missing or expired for stream '$currentStreamName'"
-                    }
-
-                    Write-Verbose "Retrieving Cloud Apps discovery ${EntityType}s for stream '$currentStreamName' ($currentStreamId)"
-
-                    try {
-                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $Body -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                        if ($null -ne $result) {
-                            foreach ($item in $result) {
-                                $item.PSObject.TypeNames.Insert(0, "XdrCloudAppsDiscovery$EntityType")
-                            }
-                            if ($null -eq $Filters -or $Filters.Count -eq 0) {
-                                Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                            }
-                        }
-                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                    } catch {
-                        Write-Error "Failed to retrieve Cloud Apps discovery ${EntityType}s for stream '$currentStreamName': $_"
-                    }
+                }
+                'UnsanctionedApp' {
+                    $path = "/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
+                    $description = 'unsanctioned apps'
                 }
             }
 
-            "Location" {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/get_locations/?locationId=$([uri]::EscapeDataString($LocationId))&locationType=$LocationType&search=$([uri]::EscapeDataString($Search))"
-                $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Using cached Cloud Apps discovery locations"
-                    return $currentCacheValue.Value
-                } elseif ($Force) {
-                    Write-Verbose "Force parameter specified, bypassing cache"
-                    Clear-XdrCache -CacheKey $CacheKey
-                } else {
-                    Write-Verbose "Cloud Apps discovery locations cache is missing or expired"
-                }
-
-                Write-Verbose "Retrieving Cloud Apps discovery locations"
-
-                try {
-                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                    $result = if ($null -ne $response.data) { $response.data } else { $response }
-                    if ($null -ne $result) {
-                        foreach ($item in $result) {
-                            $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryLocation')
-                        }
-                        Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                    }
-                    return $result
-                } catch {
-                    Write-Error "Failed to retrieve Cloud Apps discovery locations: $_"
-                }
-            }
-
-            "Top" {
-                # Resolve streams to query
-                $resolveParams = @{ Force = $Force }
-                if ($PSBoundParameters.ContainsKey('StreamId')) { $resolveParams.StreamId = $StreamId }
-                if ($PSBoundParameters.ContainsKey('StreamName')) { $resolveParams.StreamName = $StreamName }
-
-                $streamsToQuery = Get-XdrCloudAppsDiscoveryStream @resolveParams
-                if (-not $streamsToQuery -or $streamsToQuery.Count -eq 0) {
-                    Write-Warning "No streams to query. Use -ListStreams to see available streams."
-                    return
-                }
-
-                $multipleStreams = $streamsToQuery.Count -gt 1
-
-                switch ($TopType) {
-                    "App" {
-                        if (-not $PSBoundParameters.ContainsKey('Limit')) { $Limit = 15 }
-
-                        foreach ($stream in $streamsToQuery) {
-                            $currentStreamId = $stream._id
-                            $currentStreamName = $stream.displayName
-
-                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_apps/?streamId=$currentStreamId&timeframe=$Timeframe&category=$CategoryFilter&metric=$Metric&limit=$Limit&offset=$Offset"
-                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                            $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                            if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                                Write-Verbose "Using cached Cloud Apps discovery top apps for stream '$currentStreamName'"
-                                $cachedResult = $currentCacheValue.Value
-                                Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                continue
-                            } elseif ($Force) {
-                                Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                                Clear-XdrCache -CacheKey $CacheKey
-                            } else {
-                                Write-Verbose "Cloud Apps discovery top apps cache is missing or expired for stream '$currentStreamName'"
-                            }
-
-                            Write-Verbose "Retrieving Cloud Apps discovery top apps for stream '$currentStreamName' ($currentStreamId)"
-
-                            try {
-                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                                if ($null -ne $result) {
-                                    foreach ($item in $result) {
-                                        $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopApp')
-                                    }
-                                    Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                                }
-                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                            } catch {
-                                Write-Error "Failed to retrieve Cloud Apps discovery top apps for stream '$currentStreamName': $_"
-                            }
-                        }
-                    }
-
-                    "Category" {
-                        if (-not $PSBoundParameters.ContainsKey('Limit')) { $Limit = 10 }
-
-                        $sanctioned = if ($ExcludeSanctioned) { "false" } else { "true" }
-                        $unsanctioned = if ($ExcludeUnsanctioned) { "false" } else { "true" }
-                        $other = if ($ExcludeOther) { "false" } else { "true" }
-
-                        foreach ($stream in $streamsToQuery) {
-                            $currentStreamId = $stream._id
-                            $currentStreamName = $stream.displayName
-
-                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_categories/?streamId=$currentStreamId&timeframe=$Timeframe&metric=$Metric&limit=$Limit&offset=$Offset&sanctioned=$sanctioned&unsanctioned=$unsanctioned&other=$other"
-                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                            $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                            if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                                Write-Verbose "Using cached Cloud Apps discovery top categories for stream '$currentStreamName'"
-                                $cachedResult = $currentCacheValue.Value
-                                Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                continue
-                            } elseif ($Force) {
-                                Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                                Clear-XdrCache -CacheKey $CacheKey
-                            } else {
-                                Write-Verbose "Cloud Apps discovery top categories cache is missing or expired for stream '$currentStreamName'"
-                            }
-
-                            Write-Verbose "Retrieving Cloud Apps discovery top categories for stream '$currentStreamName' ($currentStreamId)"
-
-                            try {
-                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                                if ($null -ne $result) {
-                                    foreach ($item in $result) {
-                                        $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopCategory')
-                                    }
-                                    Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                                }
-                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                            } catch {
-                                Write-Error "Failed to retrieve Cloud Apps discovery top categories for stream '$currentStreamName': $_"
-                            }
-                        }
-                    }
-
-                    "Entity" {
-                        foreach ($stream in $streamsToQuery) {
-                            $currentStreamId = $stream._id
-                            $currentStreamName = $stream.displayName
-
-                            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/discovery/top_entities/?field=$TopEntityField&streamId=$currentStreamId&timeframe=$Timeframe"
-                            $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                            $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                            if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                                Write-Verbose "Using cached Cloud Apps discovery top entities ($TopEntityField) for stream '$currentStreamName'"
-                                $cachedResult = $currentCacheValue.Value
-                                Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                                continue
-                            } elseif ($Force) {
-                                Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                                Clear-XdrCache -CacheKey $CacheKey
-                            } else {
-                                Write-Verbose "Cloud Apps discovery top entities cache is missing or expired for stream '$currentStreamName'"
-                            }
-
-                            Write-Verbose "Retrieving Cloud Apps discovery top entities ($TopEntityField) for stream '$currentStreamName' ($currentStreamId)"
-
-                            try {
-                                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                                $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                                if ($null -ne $result) {
-                                    foreach ($item in $result) {
-                                        $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryTopEntity')
-                                    }
-                                    Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                                }
-                                Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                            } catch {
-                                Write-Error "Failed to retrieve Cloud Apps discovery top entities for stream '$currentStreamName': $_"
-                            }
-                        }
-                    }
-                }
-            }
-
-            "UnsanctionedApp" {
-                # Resolve streams to query
-                $resolveParams = @{ Force = $Force }
-                if ($PSBoundParameters.ContainsKey('StreamId')) { $resolveParams.StreamId = $StreamId }
-                if ($PSBoundParameters.ContainsKey('StreamName')) { $resolveParams.StreamName = $StreamName }
-
-                $streamsToQuery = Get-XdrCloudAppsDiscoveryStream @resolveParams
-                if (-not $streamsToQuery -or $streamsToQuery.Count -eq 0) {
-                    Write-Warning "No streams to query. Use -ListStreams to see available streams."
-                    return
-                }
-
-                $multipleStreams = $streamsToQuery.Count -gt 1
-
-                foreach ($stream in $streamsToQuery) {
-                    $currentStreamId = $stream._id
-                    $currentStreamName = $stream.displayName
-
-                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/discovery/get_unsanctioned_apps/?streamId=$currentStreamId&timeframe=$Timeframe"
-                    $CacheKey = Get-XdrRequestCacheFingerprint -Method Get -Uri $Uri
-                    $currentCacheValue = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                    if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                        Write-Verbose "Using cached Cloud Apps discovery unsanctioned apps for stream '$currentStreamName'"
-                        $cachedResult = $currentCacheValue.Value
-                        Add-StreamContext -Items $cachedResult -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                        continue
-                    } elseif ($Force) {
-                        Write-Verbose "Force parameter specified, bypassing cache for stream '$currentStreamName'"
-                        Clear-XdrCache -CacheKey $CacheKey
-                    } else {
-                        Write-Verbose "Cloud Apps discovery unsanctioned apps cache is missing or expired for stream '$currentStreamName'"
-                    }
-
-                    Write-Verbose "Retrieving Cloud Apps discovery unsanctioned apps for stream '$currentStreamName' ($currentStreamId)"
-
-                    try {
-                        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                        $result = if ($null -ne $response.data) { ,$response.data } else { ,$response }
-                        if ($null -ne $result) {
-                            foreach ($item in $result) {
-                                $item.PSObject.TypeNames.Insert(0, 'XdrCloudAppsDiscoveryUnsanctionedApp')
-                            }
-                            Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                        }
-                        Add-StreamContext -Items $result -StreamIdValue $currentStreamId -StreamNameValue $currentStreamName -AddContext $multipleStreams
-                    } catch {
-                        Write-Error "Failed to retrieve Cloud Apps discovery unsanctioned apps for stream '$currentStreamName': $_"
-                    }
-                }
-            }
+            $request.Uri = "$($connection.BaseUrl)$path"
+            $key = Get-XdrRequestCacheFingerprint @request
+            $errorContext = "Failed to retrieve Cloud Apps discovery $description for stream '$($stream.displayName)'"
+            Invoke-XdrPortalRead @readOptions -CacheKey $key -TTLMinutes $ttl -ErrorContext $errorContext -Fetch {
+                param($conn)
+                Invoke-XdrBoundPortalRead -Connection $conn @request
+            } | Add-XdrCloudAppsTypeName -TypeName $typeName -DiscoveryRow -Stream $context
         }
     }
 
@@ -774,7 +445,7 @@
                 entityType    = $userEntityType
             }
 
-            return Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/deanonymize_entity_names/' -Method Post -Body $body -TypeName 'XdrCloudAppsDiscoveryDeanonymizedUser' -Force:$Force
+            Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/deanonymize_entity_names/' -Method Post -Body $body -TypeName 'XdrCloudAppsDiscoveryDeanonymizedUser' -Force:$Force
         }
     }
 }

@@ -59,7 +59,7 @@
         [int]$Limit = 100,
 
         [Parameter()]
-        [ValidateRange(0, [int]::MaxValue)]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter()]
@@ -80,7 +80,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
     }
 
     process {
@@ -97,40 +97,40 @@
             'About' {
                 [PSCustomObject]@{
                     PSTypeName = 'XdrCloudAppsConfigurationAbout'
-                    Version    = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/version/' -Raw -Force:$Force
-                    ServerUrl  = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/about/server_url/' -Raw -Force:$Force
-                    Info       = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/about/info/' -Raw -Force:$Force
+                    Version    = Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/version/' -Raw -Force:$Force
+                    ServerUrl  = Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/about/server_url/' -Raw -Force:$Force
+                    Info       = Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/about/info/' -Raw -Force:$Force
                 }
             }
-            'Settings' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/settings/' -TypeName 'XdrCloudAppsConfigurationSettings' -CacheKey 'XdrCloudAppsConfigurationSettings' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
-            'MailSettings' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/mail_settings/get/' -TypeName 'XdrCloudAppsConfigurationMailSettings' -CacheKey 'XdrCloudAppsConfigurationMailSettings' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
+            'Settings' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/settings/' -TypeName 'XdrCloudAppsConfigurationSettings' -CacheKey 'XdrCloudAppsConfigurationSettings' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
+            'MailSettings' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/mail_settings/get/' -TypeName 'XdrCloudAppsConfigurationMailSettings' -CacheKey 'XdrCloudAppsConfigurationMailSettings' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
             'TenantConfig' {
                 [PSCustomObject]@{
                     PSTypeName                   = 'XdrCloudAppsConfigurationTenantConfig'
-                    EnableProxyTrafficLogs       = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/tenant_config/enableProxyTrafficLogs/' -Raw -Force:$Force
-                    ResolveDiscoveryUserWithAAD  = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/tenant_config/resolveDiscoveryUserWithAAD/' -Raw -Force:$Force
+                    EnableProxyTrafficLogs       = Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/tenant_config/enableProxyTrafficLogs/' -Raw -Force:$Force
+                    ResolveDiscoveryUserWithAAD  = Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/tenant_config/resolveDiscoveryUserWithAAD/' -Raw -Force:$Force
                 }
             }
-            'LCNC' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/lcnc_settings/' -TypeName 'XdrCloudAppsConfigurationLCNC' -CacheKey 'XdrCloudAppsConfigurationLCNC' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
-            'Notifications' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/user_config/get_notifications_center_settings/' -TypeName 'XdrCloudAppsConfigurationNotifications' -CacheKey 'XdrCloudAppsConfigurationNotifications' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
+            'LCNC' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/lcnc_settings/' -TypeName 'XdrCloudAppsConfigurationLCNC' -CacheKey 'XdrCloudAppsConfigurationLCNC' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
+            'Notifications' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/user_config/get_notifications_center_settings/' -TypeName 'XdrCloudAppsConfigurationNotifications' -CacheKey 'XdrCloudAppsConfigurationNotifications' -TTLMinutes 30 -Raw:$Raw -Force:$Force }
             'ApiToken' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/tokens/metadata/' -TypeName 'XdrCloudAppsConfigurationApiTokenMetadata' -CacheKey 'XdrCloudAppsConfigurationApiTokenMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/tokens/metadata/' -TypeName 'XdrCloudAppsConfigurationApiTokenMetadata' -CacheKey 'XdrCloudAppsConfigurationApiTokenMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/tokens/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationApiToken' -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/tokens/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationApiToken' -Raw:$Raw -Force:$Force
             }
-            'DiscoveryStream' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/discovery/streams/' -TypeName 'XdrCloudAppsConfigurationDiscoveryStream' -DataProperty 'streams' -CacheKey 'XdrCloudAppsConfigurationDiscoveryStream' -TTLMinutes 15 -Raw:$Raw -Force:$Force }
-            'DiscoveryDataSource' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/data_sources/' -TypeName 'XdrCloudAppsConfigurationDiscoveryDataSource' -Raw:$Raw -Force:$Force }
-            'Location' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/get_locations?locationId=&locationType=hq&search=' -TypeName 'XdrCloudAppsConfigurationLocation' -Raw:$Raw -Force:$Force }
-            'LogCollector' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/log_collectors/' -TypeName 'XdrCloudAppsConfigurationLogCollector' -Raw:$Raw -Force:$Force }
-            'ScopedProfile' { Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/scoped_profiles/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationScopedProfile' -Raw:$Raw -Force:$Force }
+            'DiscoveryStream' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/discovery/streams/' -TypeName 'XdrCloudAppsConfigurationDiscoveryStream' -DataProperty 'streams' -CacheKey 'XdrCloudAppsConfigurationDiscoveryStream' -TTLMinutes 15 -Raw:$Raw -Force:$Force }
+            'DiscoveryDataSource' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/data_sources/' -TypeName 'XdrCloudAppsConfigurationDiscoveryDataSource' -Raw:$Raw -Force:$Force }
+            'Location' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/get_locations?locationId=&locationType=hq&search=' -TypeName 'XdrCloudAppsConfigurationLocation' -Raw:$Raw -Force:$Force }
+            'LogCollector' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/log_collectors/' -TypeName 'XdrCloudAppsConfigurationLogCollector' -Raw:$Raw -Force:$Force }
+            'ScopedProfile' { Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/scoped_profiles/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationScopedProfile' -Raw:$Raw -Force:$Force }
             'Subnet' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/subnet/metadata/' -TypeName 'XdrCloudAppsConfigurationSubnetMetadata' -CacheKey 'XdrCloudAppsConfigurationSubnetMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/subnet/metadata/' -TypeName 'XdrCloudAppsConfigurationSubnetMetadata' -CacheKey 'XdrCloudAppsConfigurationSubnetMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/subnet/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationSubnet' -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/subnet/' -Method Post -Body $gridBody -TypeName 'XdrCloudAppsConfigurationSubnet' -Raw:$Raw -Force:$Force
             }
         }
     }

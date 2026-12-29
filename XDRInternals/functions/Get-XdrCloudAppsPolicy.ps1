@@ -201,7 +201,7 @@
 
         [Parameter(ParameterSetName = 'Default')]
         [Parameter(ParameterSetName = 'Typed')]
-        [ValidateRange(0, [int]::MaxValue)]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter(ParameterSetName = 'Default')]
@@ -232,7 +232,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
 
         # Define URL mappings for policy types
         $typeUrlMap = @{
@@ -247,188 +247,75 @@
     }
 
     process {
-        # Handle Setting request
+        $basePath = '/apiproxy/mcas/cas/api/v1'
+        $readOptions = @{
+            Connection = $connection
+            AllowLegacyRouting = $true
+            Force = $Force
+            NonTerminatingError = $true
+        }
         if ($Setting) {
-            $CacheKey = "XdrCloudAppsPolicySetting"
-
-            if (-not $Force) {
-                $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Returning cached policy settings"
-                    return $cache.Value
-                }
-            }
-
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/settings/"
-            Write-Verbose "Retrieving policy settings from $Uri"
-
-            try {
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                return $result
-            } catch {
-                Write-Error "Failed to retrieve policy settings: $_"
-            }
+            Invoke-XdrPortalRead @readOptions -Path "$basePath/settings/" -CacheKey XdrCloudAppsPolicySetting `
+                -TTLMinutes 15 -ErrorContext 'Failed to retrieve policy settings'
             return
         }
 
-        # Handle Action request for File or OAuth
         if ($Action) {
-            if ($Type -eq "File") {
-                $CacheKey = "XdrCloudAppsFilePolicyAction"
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/actions/"
-            } elseif ($Type -eq "OAuth") {
-                $CacheKey = "XdrCloudAppsOAuthPolicyAction"
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/app_permissions/actions/"
+            if ($Type -eq 'File') {
+                $segment = 'file'
+            } elseif ($Type -eq 'OAuth') {
+                $segment = 'app_permissions'
             } else {
                 Write-Error "-Action is only supported with -Type File or -Type OAuth"
                 return
             }
-
-            if (-not $Force) {
-                $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Returning cached $Type policy actions"
-                    return $cache.Value
-                }
-            }
-
-            Write-Verbose "Retrieving $Type policy actions from $Uri"
-
-            try {
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                return $result
-            } catch {
-                Write-Error "Failed to retrieve $Type policy actions: $_"
-            }
+            Invoke-XdrPortalRead @readOptions -Path "$basePath/policy/$segment/actions/" `
+                -CacheKey "XdrCloudApps${Type}PolicyAction" -TTLMinutes 15 -ErrorContext "Failed to retrieve $Type policy actions"
             return
         }
 
-        # Handle PolicyLimit request for File policies
         if ($PolicyLimit) {
-            if ($Type -ne "File") {
+            if ($Type -ne 'File') {
                 Write-Error "-PolicyLimit is only supported with -Type File"
                 return
             }
-
-            $CacheKey = "XdrCloudAppsFilePolicyLimit"
-
-            if (-not $Force) {
-                $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Returning cached file policy limits"
-                    return $cache.Value
-                }
-            }
-
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/get_limit/"
-            Write-Verbose "Retrieving file policy limits from $Uri"
-
-            try {
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                return $result
-            } catch {
-                Write-Error "Failed to retrieve file policy limits: $_"
-            }
+            Invoke-XdrPortalRead @readOptions -Path "$basePath/policy/file/get_limit/" `
+                -CacheKey XdrCloudAppsFilePolicyLimit -TTLMinutes 15 -ErrorContext 'Failed to retrieve file policy limits'
             return
         }
 
-        # Handle PolicyId request (with or without Type)
         if ($PSBoundParameters.ContainsKey('PolicyId')) {
-            if ($PSBoundParameters.ContainsKey('Type')) {
-                # Type is specified, use the correct endpoint directly
-                if ($Type -eq "File") {
-                    $CacheKey = "XdrCloudAppsFilePolicy_$PolicyId"
-                    $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"
-                    $typeName = "XdrCloudAppsPolicyFile"
-                } else {
-                    Write-Error "-PolicyId with -Type is currently only supported for File policies. For other types, omit -Type to use auto-discovery."
-                    return
-                }
-
-                if (-not $Force) {
-                    $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                    if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                        Write-Verbose "Returning cached $Type policy for PolicyId: $PolicyId"
-                        return $cache.Value | Add-XdrCloudAppsTypeName -TypeName $typeName
-                    }
-                }
-
-                Write-Verbose "Retrieving $Type policy from $Uri"
-
-                try {
-                    $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                    $result = if ($null -ne $response.data) { $response.data } else { $response }
-                    Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 5
-                    return $result | Add-XdrCloudAppsTypeName -TypeName $typeName
-                } catch {
-                    Write-Error "Failed to retrieve $Type policy '$PolicyId': $_"
-                }
-                return
-            } else {
-                # Auto-discovery mode: try File endpoint first, then others
-                $discoveryEndpoints = @(
-                    @{ Type = "File"; Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policy/file/$PolicyId/"; TypeName = "XdrCloudAppsPolicyFile" }
-                )
-
-                foreach ($endpoint in $discoveryEndpoints) {
-                    Write-Verbose "Attempting to discover policy $PolicyId as $($endpoint.Type) type"
-                    try {
-                        $response = Invoke-XdrPortalRequest -Uri $endpoint.Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
-                        $result = if ($null -ne $response.data) { $response.data } else { $response }
-                        if ($null -ne $result) {
-                            Write-Verbose "Found policy $PolicyId as $($endpoint.Type) type"
-                            return $result | Add-XdrCloudAppsTypeName -TypeName $endpoint.TypeName
-                        }
-                    } catch {
-                        Write-Verbose "Policy $PolicyId not found as $($endpoint.Type) type, trying next..."
-                        continue
-                    }
-                }
-
-                Write-Error "Policy '$PolicyId' not found. Specify -Type to narrow the search or verify the PolicyId is correct."
+            if ($Type -and $Type -ne 'File') {
+                Write-Error "-PolicyId with -Type is currently only supported for File policies. For other types, omit -Type to use auto-discovery."
                 return
             }
+
+            # File is the only discovery endpoint. Untyped lookups still bypass the cache.
+            $key = "XdrCloudAppsFilePolicy_$PolicyId"
+            if ($Type) {
+                $readOptions.CacheKey = $key
+                $readOptions.ErrorContext = "Failed to retrieve $Type policy '$PolicyId'"
+            } else {
+                $readOptions.EvictKeys = @($key)
+                $readOptions.ErrorContext = "Policy '$PolicyId' not found. Specify -Type to narrow the search or verify the PolicyId is correct."
+            }
+            Invoke-XdrPortalRead @readOptions -Path "$basePath/policy/file/$PolicyId/" -TTLMinutes 5 -Transform {
+                param($response)
+                if (-not $Type -and $null -eq $response) { throw 'Empty policy response.' }
+                Select-XdrCloudAppsData -Response $response -KeepNullEnvelope
+            } | Add-XdrCloudAppsTypeName -TypeName XdrCloudAppsPolicyFile
+            return
         }
 
-        # Handle Metadata request for typed policies
         if ($Metadata) {
             if ($Type -eq "File") {
                 throw 'File policy metadata is not exposed by the live Cloud Apps API. Use Get-XdrCloudAppsPolicy -Type File for file policy data, or -Type File -Action / -PolicyLimit for supported file policy metadata surfaces.'
             }
 
-            $CacheKey = "XdrCloudAppsPolicy${Type}Metadata"
-
-            if (-not $Force) {
-                $cache = Get-XdrCache -CacheKey $CacheKey -ErrorAction SilentlyContinue
-                if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                    Write-Verbose "Returning cached $Type policy metadata"
-                    return $cache.Value
-                }
-            }
-
-            $urlSegment = $typeUrlMap[$Type]
-
-            # Different URL patterns for different types
-            if ($Type -eq "Template") {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/${urlSegment}/metadata/"
-            } elseif ($Type -eq "OAuth") {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/oauth/metadata/"
-            } else {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/metadata/"
-            }
-
-            Write-Verbose "Retrieving $Type policy metadata from $Uri"
-
-            try {
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                Set-XdrCache -CacheKey $CacheKey -Value $result -TTLMinutes 15
-                return $result
-            } catch {
-                Write-Error "Failed to retrieve $Type policy metadata: $_"
-            }
+            $segment = $typeUrlMap[$Type]
+            $path = if ($Type -eq 'Template') { "$basePath/$segment/metadata/" } else { "$basePath/policies/$segment/metadata/" }
+            Invoke-XdrPortalRead @readOptions -Path $path -CacheKey "XdrCloudAppsPolicy${Type}Metadata" `
+                -TTLMinutes 15 -ErrorContext "Failed to retrieve $Type policy metadata"
             return
         }
 
@@ -437,53 +324,19 @@
             $effectiveFilters[$filterKey] = $Filters[$filterKey]
         }
 
-        # Default: List policies (with or without Type filter)
-        if ($PSBoundParameters.ContainsKey('Type')) {
-            $urlSegment = $typeUrlMap[$Type]
-            $typeName = "XdrCloudAppsPolicy$Type"
-
-            if ($Type -eq "Template") {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/${urlSegment}/"
-            } elseif ($Type -eq "OAuth") {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/oauth/"
-            } elseif ($Type -eq "File") {
-                # File policies use the general policies endpoint with type filter
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/"
-                # Add file type filter (uses 'type' filter with string value 'FILE')
-                if (-not $effectiveFilters.ContainsKey('type')) {
-                    $effectiveFilters['type'] = @{ 'eq' = @('FILE') }
-                }
-            } else {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/${urlSegment}/"
+        $typeName = "XdrCloudAppsPolicy$Type"
+        $uri = "$($connection.BaseUrl)$basePath/policies/"
+        if ($Type -eq 'Template') {
+            $uri = "$($connection.BaseUrl)$basePath/$($typeUrlMap[$Type])/"
+        } elseif ($Type -eq 'File') {
+            if (-not $effectiveFilters.ContainsKey('type')) {
+                $effectiveFilters.type = @{ eq = @('FILE') }
             }
-        } else {
-            $typeName = "XdrCloudAppsPolicy"
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/policies/"
+        } elseif ($Type) {
+            $uri += "$($typeUrlMap[$Type])/"
         }
 
-        # Create cache key based on parameters
-        $filterHash = if ($effectiveFilters.Count -gt 0) { ($effectiveFilters | ConvertTo-Json -Depth 10 -Compress) } else { "none" }
-        $CacheKey = "${typeName}_${Limit}_${Skip}_${SortField}_${SortDirection}_${filterHash}"
-        if ($All) {
-            $CacheKey = "All_$CacheKey"
-        }
-
-        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
-        $cacheScope = @{ TenantId = $connection.CacheTenantId; ExactTenant = $true }
-
-        if (-not $Force) {
-            $cache = Get-XdrCache -CacheKey $CacheKey @cacheScope -ErrorAction SilentlyContinue
-            if ($cache -and $cache.NotValidAfter -gt (Get-Date)) {
-                Write-Verbose "Returning cached policies"
-                Assert-XdrPortalConnection -Connection $connection
-                if ($Name) {
-                    return Select-XdrByNamePattern -Records $cache.Value -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName
-                }
-                return $cache.Value | Add-XdrCloudAppsTypeName -TypeName $typeName
-            }
-        }
-
-        $body = @{
+        $body = [ordered]@{
             filters           = $effectiveFilters
             limit             = $Limit
             performAsyncTotal = $true
@@ -492,7 +345,12 @@
             sortField         = $SortField
         }
 
-        try {
+        # Cache the complete unfiltered result of this request, never a partial page sequence.
+        $ttl = if ($Type -eq 'Template') { 15 } else { 5 }
+        $fingerprint = Get-XdrRequestCacheFingerprint -Method Post -Uri $uri -Body ($body | ConvertTo-Json -Depth 10)
+        $variant = if ($All) { "All_$fingerprint" } else { $fingerprint }
+        Invoke-XdrPortalRead @readOptions -CacheKey $typeName -Variant $variant -TTLMinutes $ttl -FilterName $Name -Fetch {
+            param($conn)
             if ($All) {
                 $records = [System.Collections.Generic.List[object]]::new()
                 $seen = [System.Collections.Generic.HashSet[string]]::new()
@@ -502,16 +360,11 @@
             do {
                 $jsonBody = $body | ConvertTo-Json -Depth 10
                 Write-Verbose "Retrieving policies from $Uri at offset $($body.skip)"
-                Assert-XdrPortalConnection -Connection $connection
-                $response = Invoke-XdrPortalRequest -Uri $Uri -Method Post -Body $jsonBody -ContentType "application/json" -WebSession $connection.Session -Headers $connection.Headers -ErrorAction Stop
-
+                $response = Invoke-XdrBoundPortalRead -Connection $conn -Uri $uri -Method Post -Body $jsonBody
                 if (-not $All) {
-                    $result = $response
-                    if ($null -ne $response.data) { $result = $response.data }
-                    break
+                    return Select-XdrCloudAppsData -Response $response -KeepNullEnvelope
                 }
 
-                Assert-XdrPortalConnection -Connection $connection
                 if ($response.data -isnot [array] -or $response.hasNext -isnot [bool]) {
                     throw 'Expected a policy data array and a Boolean hasNext flag.'
                 }
@@ -541,21 +394,7 @@
                 }
             } while ($response.hasNext)
 
-            if ($All) { $result = $records.ToArray() }
-
-            # Templates cache longer than policies
-            $ttl = if ($Type -eq "Template") { 15 } else { 5 }
-            Assert-XdrPortalConnection -Connection $connection
-            Set-XdrCache -CacheKey $CacheKey @cacheScope -Value $result -TTLMinutes $ttl
-            Assert-XdrPortalConnection -Connection $connection
-
-            if ($Name) {
-                return Select-XdrByNamePattern -Records $result -Name $Name -Property name | Add-XdrCloudAppsTypeName -TypeName $typeName
-            }
-            return $result | Add-XdrCloudAppsTypeName -TypeName $typeName
-        } catch {
-            $policyType = if ($Type) { "$Type " } else { "" }
-            Write-Error -Exception $_.Exception -Message "Failed to retrieve ${policyType}policies: $_"
-        }
+            return ,$records.ToArray()
+        } | Add-XdrCloudAppsTypeName -TypeName $typeName
     }
 }

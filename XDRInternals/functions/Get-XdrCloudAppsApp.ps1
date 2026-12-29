@@ -92,7 +92,7 @@
         [int]$Limit = 100,
 
         [Parameter()]
-        [ValidateRange(0, [int]::MaxValue)]
+        [ValidateRange(0, 2147483647)]
         [int]$Skip = 0,
 
         [Parameter()]
@@ -113,7 +113,7 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
     }
 
     process {
@@ -128,48 +128,48 @@
 
         switch ($Type) {
             'Service' {
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/services/' -TypeName 'XdrCloudAppsService' -CacheKey 'XdrCloudAppsService' -TTLMinutes 30 -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/services/' -TypeName 'XdrCloudAppsService' -CacheKey 'XdrCloudAppsService' -TTLMinutes 30 -Raw:$Raw -Force:$Force
             }
             'Tag' {
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/tags/' -TypeName 'XdrCloudAppsTag' -CacheKey 'XdrCloudAppsTag' -TTLMinutes 30 -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/tags/' -TypeName 'XdrCloudAppsTag' -CacheKey 'XdrCloudAppsTag' -TTLMinutes 30 -Raw:$Raw -Force:$Force
             }
             'OAuth' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/app_permissions/metadata/' -TypeName 'XdrCloudAppsOAuthAppMetadata' -CacheKey 'XdrCloudAppsOAuthAppMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/app_permissions/metadata/' -TypeName 'XdrCloudAppsOAuthAppMetadata' -CacheKey 'XdrCloudAppsOAuthAppMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
                 if ($CountOnly) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/app_permissions/count/' -Method Post -Body @{ filters = $Filters } -Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/app_permissions/count/' -Method Post -Body @{ filters = $Filters } -Raw -Force:$Force
                     return
                 }
                 $body.sortField = if ($PSBoundParameters.ContainsKey('SortField')) { $SortField } else { 'userCount' }
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/app_permissions/' -Method Post -Body $body -TypeName 'XdrCloudAppsOAuthApp' -CacheKey "XdrCloudAppsOAuthApp-$Limit-$Skip-$($body.sortField)-$SortDirection-$(($Filters | ConvertTo-Json -Compress))" -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/app_permissions/' -Method Post -Body $body -TypeName 'XdrCloudAppsOAuthApp' -CacheKey 'XdrCloudAppsOAuthApp' -Raw:$Raw -Force:$Force
             }
             'Catalog' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/app_catalog/metadata/' -TypeName 'XdrCloudAppsAppCatalogMetadata' -CacheKey 'XdrCloudAppsAppCatalogMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/app_catalog/metadata/' -TypeName 'XdrCloudAppsAppCatalogMetadata' -CacheKey 'XdrCloudAppsAppCatalogMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
                 if ($CountOnly) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/app_catalog/count/' -Method Post -Body $body -Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/app_catalog/count/' -Method Post -Body $body -Raw -Force:$Force
                     return
                 }
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/app_catalog/' -Method Post -Body $body -TypeName 'XdrCloudAppsAppCatalog' -CacheKey "XdrCloudAppsAppCatalog-$Limit-$Skip-$SortField-$SortDirection-$(($Filters | ConvertTo-Json -Compress))" -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/app_catalog/' -Method Post -Body $body -TypeName 'XdrCloudAppsAppCatalog' -CacheKey 'XdrCloudAppsAppCatalog' -Raw:$Raw -Force:$Force
             }
             'CatalogCategory' {
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/app_catalog/categories/' -Method Post -Body @{ filters = $Filters; sortDirection = $SortDirection; sortField = $SortField } -TypeName 'XdrCloudAppsAppCatalogCategory' -CacheKey "XdrCloudAppsAppCatalogCategory-$SortField-$SortDirection-$(($Filters | ConvertTo-Json -Compress))" -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/app_catalog/categories/' -Method Post -Body @{ filters = $Filters; sortDirection = $SortDirection; sortField = $SortField } -TypeName 'XdrCloudAppsAppCatalogCategory' -CacheKey 'XdrCloudAppsAppCatalogCategory' -Raw:$Raw -Force:$Force
             }
             'Discovered' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/discovered_apps/metadata/' -TypeName 'XdrCloudAppsDiscoveredAppMetadata' -CacheKey 'XdrCloudAppsDiscoveredAppMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/discovered_apps/metadata/' -TypeName 'XdrCloudAppsDiscoveredAppMetadata' -CacheKey 'XdrCloudAppsDiscoveredAppMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
                 if ($CountOnly) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/discovered_apps/count/' -Method Post -Body $body -Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/discovered_apps/count/' -Method Post -Body $body -Raw -Force:$Force
                     return
                 }
 
-                $resolveParams = @{ Force = $Force }
+                $resolveParams = @{ Force = $Force; Connection = $connection }
                 if ($StreamId) { $resolveParams.StreamId = $StreamId }
                 if ($StreamName) { $resolveParams.StreamName = $StreamName }
                 $streamsToQuery = Get-XdrCloudAppsDiscoveryStream @resolveParams
@@ -182,24 +182,14 @@
                     $queryBody = $body.Clone()
                     $queryBody.streamId = $stream._id
                     $queryBody.timeframe = [string]$Timeframe
-                    $result = Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/discovery/discovered_apps/' -Method Post -Body $queryBody -TypeName 'XdrCloudAppsDiscoveredApp' -Raw:$Raw -Force:$Force
-                    if (-not $Raw) {
-                        foreach ($item in @($result)) {
-                            if ($streamsToQuery.Count -gt 1) {
-                                $item | Add-Member -NotePropertyName SourceStreamId -NotePropertyValue $stream._id -Force
-                                $item | Add-Member -NotePropertyName SourceStreamName -NotePropertyValue $stream.displayName -Force
-                            }
-                            $item
-                        }
-                    }
-                    else {
-                        $result
-                    }
+                    $context = if (-not $Raw -and $streamsToQuery.Count -gt 1) { $stream }
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/discovery/discovered_apps/' `
+                        -Method Post -Body $queryBody -TypeName 'XdrCloudAppsDiscoveredApp' -Raw:$Raw -Force:$Force -Stream $context
                 }
             }
             'File' {
                 if ($Metadata) {
-                    Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/files/metadata/' -TypeName 'XdrCloudAppsFileMetadata' -CacheKey 'XdrCloudAppsFileMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
+                    Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/files/metadata/' -TypeName 'XdrCloudAppsFileMetadata' -CacheKey 'XdrCloudAppsFileMetadata' -TTLMinutes 15 -Raw:$Raw -Force:$Force
                     return
                 }
                 $fileBody = $body.Clone()
@@ -210,7 +200,7 @@
                     $fileBody.filters = $Filters.Clone()
                     $fileBody.filters.appId = @{ eq = @($AppId) }
                 }
-                Invoke-XdrCloudAppsRequest -Path '/mcas/cas/api/v1/files/' -Method Post -Body $fileBody -TypeName 'XdrCloudAppsFile' -Raw:$Raw -Force:$Force
+                Invoke-XdrCloudAppsRequest -Connection $connection -Path '/mcas/cas/api/v1/files/' -Method Post -Body $fileBody -TypeName 'XdrCloudAppsFile' -Raw:$Raw -Force:$Force
             }
         }
     }

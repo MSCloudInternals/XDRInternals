@@ -1406,12 +1406,23 @@ function Clear-XdrDeniedRead {
 }
 
 function Copy-XdrCachedValue {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseLiteralInitializerForHashtable', '', Justification = 'A literal would discard the source dictionary key comparer.')]
     param($Value, [switch]$FlatChildren)
 
     if ($null -eq $Value -or $Value -is [ValueType] -or $Value -is [string]) { return $Value }
     if ($Value -is [System.Collections.IDictionary]) {
-        $copy = [ordered]@{}
-        foreach ($key in $Value.psbase.Keys) { $copy[$key] = Copy-XdrCachedValue $Value[$key] }
+        if ($Value -is [hashtable]) {
+            # Clone retains the hashtable's private key comparer.
+            $copy = $Value.Clone()
+            $copy.Clear()
+        } elseif ($Value.psbase.Comparer -is [System.Collections.IEqualityComparer]) {
+            $copy = [hashtable]::new($Value.psbase.Comparer)
+        } else {
+            $copy = [System.Collections.Specialized.OrderedDictionary]::new()
+        }
+        foreach ($entry in $Value.GetEnumerator()) {
+            $copy.Add($entry.Key, (Copy-XdrCachedValue $entry.Value))
+        }
         return $copy
     }
     if ($Value -is [array] -and ($Value.Rank -gt 1 -or $Value.GetLowerBound(0) -ne 0)) {
@@ -1452,7 +1463,16 @@ function Copy-XdrCachedValue {
                     if ($record -is [array] -or $record -is [System.Collections.IDictionary]) {
                         $children[$j] = Copy-XdrCachedValue $record
                     } else {
-                        $children[$j] = $record.PSObject.Copy()
+                        $source = $record.PSObject
+                        $recordCopy = $source.Copy()
+                        foreach ($property in $source.Properties) {
+                            if (-not $property.IsSettable) { continue }
+                            $v = $property.Value
+                            if ($null -ne $v -and $v -isnot [string] -and $v -isnot [ValueType]) {
+                                $recordCopy.PSObject.Properties[$property.Name].Value = Copy-XdrCachedValue $v
+                            }
+                        }
+                        $children[$j] = $recordCopy
                     }
                 }
                 $member.Value = $children
@@ -1486,7 +1506,10 @@ function Write-XdrPortalRecord {
     $sessionHeaders = $session.Headers
     $headerCount = $headers.Count
     $sessionHeaderCount = $sessionHeaders.Count
-    $nonStandardRouting = $false
+    # A case-sensitive map can gain a routing alias without changing its count.
+    # Probe the canonical request keys in uppercase because Hashtable hides its comparer.
+    $nonStandardRouting = ($sessionHeaders -and $sessionHeaders.psbase.Comparer -ne [StringComparer]::OrdinalIgnoreCase) -or
+        ($headers -and ($headers -isnot [hashtable] -or -not $headers.ContainsKey('X-TID') -or -not $headers.ContainsKey('TENANT-ID')))
     foreach ($route in $Connection.Routing) {
         if ($route.Key -cnotin 'x-tid', 'tenant-id') { $nonStandardRouting = $true }
     }
@@ -1571,21 +1594,18 @@ function Invoke-XdrPortalRead {
         $value = $read.Entry.Value
     } else {
         try {
-            try {
-                if ($Fetch) {
-                    $value = & $Fetch $Connection
-                } else {
-                    $value = Invoke-XdrBoundPortalRead -Connection $Connection -Uri "$($Connection.BaseUrl)$Path" -Headers $Headers
-                }
-                if ($Transform) { $value = & $Transform $value $Connection }
-                Assert-XdrPortalConnection $Connection
-                if ($read -and $null -ne $value) {
-                    Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
-                }
-            } finally {
-                if ($read -and -not $read.Entry) { Complete-XdrCacheSlot -Read $read -Release }
+            if ($Fetch) {
+                $value = & $Fetch $Connection
+            } else {
+                $value = Invoke-XdrBoundPortalRead -Connection $Connection -Uri "$($Connection.BaseUrl)$Path" -Headers $Headers
+            }
+            if ($Transform) { $value = & $Transform $value $Connection }
+            Assert-XdrPortalConnection $Connection
+            if ($read -and $null -ne $value) {
+                Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
             }
         } catch {
+            # Revoke denied readers while even an evicted slot is still discoverable.
             Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
             if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
@@ -1597,6 +1617,8 @@ function Invoke-XdrPortalRead {
             }
             if ($ErrorContext) { throw "${ErrorContext}: $($_.Exception.Message)" }
             throw
+        } finally {
+            if ($read -and -not $read.Entry) { Complete-XdrCacheSlot -Read $read -Release }
         }
     }
     if ($FilterName) { $value = @(Select-XdrByNamePattern -Records $value -Name $FilterName -Property $NameProperty) }

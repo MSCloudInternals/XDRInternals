@@ -164,6 +164,25 @@
             $state.Seen | Should -Be 1
         }
 
+        It 'revokes the saved-function reader on a nested forced 403 (warm=<warm>)' -ForEach @(
+            @{ warm = $false }
+            @{ warm = $true }
+        ) {
+            if ($warm) { $null = Get-XdrAdvancedHuntingFunction -WarningAction Ignore }
+            {
+                Get-XdrAdvancedHuntingFunction -WarningAction Ignore | ForEach-Object {
+                    $state.Seen++
+                    if ($state.Seen -eq 1) {
+                        $state.Deny = $true
+                        $null = Get-XdrAdvancedHuntingFunction -Force -WarningAction Ignore -ErrorAction SilentlyContinue
+                    }
+                }
+            } | Should -Throw '*cached read was superseded*'
+            $state.Seen | Should -Be 1
+            $state.Reads | Should -Be 2
+            Get-XdrCache -CacheKey XdrAdvancedHuntingFunction | Should -BeNullOrEmpty
+        }
+
         It 'continues a warm reader when a retaining refresh fails' {
             $null = Get-XdrEndpointConfigurationAuthenticatedTelemetry
             $state.Fail = $true
@@ -207,6 +226,28 @@
             $state.Seen | Should -Be 1
         }
 
+        It 'blocks a same-count routing change on case-sensitive <source> headers' -ForEach @(
+            @{ source = 'session' }
+            @{ source = 'request' }
+        ) {
+            if ($source -eq 'session') {
+                $script:session.Headers = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+                $map = $script:session.Headers
+            } else {
+                $script:headers = [hashtable]::new($script:headers, [StringComparer]::Ordinal)
+                $map = $script:headers
+            }
+            $map['unrelated'] = 'fixture'
+            {
+                Get-XdrEndpointConfigurationAuthenticatedTelemetry | ForEach-Object {
+                    $state.Seen++
+                    $null = $map.Remove('unrelated')
+                    $map['X-Tid'] = 'other'
+                }
+            } | Should -Throw '*XDR connection changed*'
+            $state.Seen | Should -Be 1
+        }
+
         It 'does not republish an older fill after a nested request' {
             {
                 Invoke-XdrPortalRead -CacheKey Example -Fetch {
@@ -228,6 +269,32 @@
             } | Should -Throw '*wrapped*'
             Get-XdrCache -CacheKey Other | Should -BeNullOrEmpty
             Invoke-XdrPortalRead -CacheKey Example -Variant A -Fetch { 'new' } | Should -BeExactly new
+        }
+
+        It 'copies integer dictionary keys as keys and isolates their values' {
+            $raw = [Collections.Generic.Dictionary[int,object]]::new()
+            $raw.Add(42, @{ Name = 'original' })
+            $copy = Copy-XdrCachedValue $raw
+            $copy[42].Name | Should -BeExactly original
+            $copy[42].Name = 'edited'
+            $raw[42].Name | Should -BeExactly original
+        }
+
+        It 'preserves distinct case-sensitive dictionary keys' {
+            $raw = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+            $raw.Add('Tag', 1)
+            $raw.Add('tag', 2)
+            $copy = Copy-XdrCachedValue $raw
+            $copy.Count | Should -Be 2
+            $copy['Tag'] | Should -Be 1
+            $copy['tag'] | Should -Be 2
+        }
+
+        It 'isolates nested column metadata even with the flat children hint' {
+            $raw = [pscustomobject]@{ Columns = @([pscustomobject]@{ Name = 'C'; Metadata = @{ Tags = @('original') } }) }
+            $copy = Copy-XdrCachedValue $raw -FlatChildren
+            $copy.Columns[0].Metadata.Tags[0] = 'edited'
+            $raw.Columns[0].Metadata.Tags[0] | Should -BeExactly original
         }
 
         It 'deep copies nested dictionaries, arrays of arbitrary rank and read-only URI properties' {

@@ -83,6 +83,7 @@
         "Export-XdrToSentinel",
         "Get-XdrActionsCenterHistory",
         "Get-XdrActionsCenterPending",
+        "Get-XdrAdvancedHuntingDetectionRule",
         "Get-XdrAdvancedHuntingFunction",
         "Get-XdrAdvancedHuntingTableSchema",
         "Get-XdrAdvancedHuntingUnifiedDetectionRules",

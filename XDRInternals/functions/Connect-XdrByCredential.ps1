@@ -104,6 +104,7 @@
     )
 
     process {
+        $previousConnection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         # Resolve credentials from whichever input method was used.
         # Prompt only for values the caller did not supply.
         if ($PSCmdlet.ParameterSetName -eq 'Credential' -and $Credential) {
@@ -163,6 +164,6 @@
             throw "Credential authentication failed - no ESTS cookie was returned."
         }
 
-        Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Credential authentication'
+        Connect-XdrAuthArtifactSet -PreviousConnection $previousConnection -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Credential authentication'
     }
 }

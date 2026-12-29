@@ -788,7 +788,7 @@ filters:
     It 'handles <name> through the real custom collection getter and cache (<inputKind>)' -ForEach @(
         @{ name = 'a removed tags property'; edit = 'Remove' }
         @{ name = 'an explicit null tags property'; edit = 'Null' }
-        @{ name = 'an empty tags collection'; edit = 'Empty' }
+        @{ name = 'an empty tags collection'; edit = 'Empty'; populatedCache = $true }
         @{ name = 'an explicit scalar tag'; edit = 'Explicit'; expectedTags = '["Pilot"]' }
         @{ name = 'a genuinely empty persisted selection'; edit = 'Empty'; persistedEmpty = $true; expectedError = "*scope 'Tags' but no 'tags'*" }
         @{ name = 'a different persisted version'; edit = 'Empty'; refreshChanges = @{ version = 4 }; expectedError = '*while reloading its tags*' }
@@ -916,6 +916,8 @@ filters:
                 }
             }
             $row = $fixture.Clone()
+            # Exercise recovery from an incomplete cached rule independently of caller edits.
+            if ($readState.Count -eq 1 -and $missingCachedTags) { $row.tags = @() }
             if ($readState.Count -gt 1 -and $refreshChanges) {
                 foreach ($field in $refreshChanges.Keys) {
                     $row[$field] = $refreshChanges[$field]
@@ -968,6 +970,7 @@ filters:
             return $previousCache
         }
         try {
+            $missingCachedTags = $edit -eq 'Empty' -and -not $populatedCache
             $rules = @(Get-XdrEndpointConfigurationCustomCollectionRule -Force -ErrorAction Stop)
             $rule = $rules[0]
             switch ($edit) {
@@ -977,7 +980,12 @@ filters:
                 'Explicit' { $rule.tags = 'Pilot' }
             }
             $cachedRules = @(Get-XdrEndpointConfigurationCustomCollectionRule -ErrorAction Stop)
-            [object]::ReferenceEquals($rule, $cachedRules[0]) | Should -BeTrue
+            [object]::ReferenceEquals($rule, $cachedRules[0]) | Should -BeFalse
+            if ($missingCachedTags -or $persistedEmpty) {
+                $cachedRules[0].tags | Should -BeNullOrEmpty
+            } else {
+                $cachedRules[0].tags[0].name | Should -BeExactly 'Servers'
+            }
             $readState.Count | Should -Be 1
 
             $parameters = @{ BypassCache = [bool]$bypass; Confirm = $false; ErrorAction = 'Stop' }
@@ -1040,7 +1048,7 @@ filters:
             }
 
             if (-not $expectedReads) {
-                $expectedReads = if ($edit -eq 'Explicit') { 1 } else { 2 }
+                $expectedReads = if ($missingCachedTags -or $persistedEmpty) { 2 } else { 1 }
             }
             $readState.Count | Should -Be $expectedReads
             $originalSession.MaximumRedirection | Should -Be 4

@@ -61,55 +61,19 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+        $path = '/apiproxy/hunting/huntingService/savedFunctions'
     }
 
     process {
-        # If ID is specified, query the specific function directly
         if ($PSBoundParameters.ContainsKey('Id')) {
-            Write-Verbose "Retrieving specific function with ID: $Id"
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions/$Id"
-
-            try {
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-                return $result
-            } catch {
-                Write-Warning "No function found with ID: $Id"
-                return $null
-            }
-        }
-
-        # Otherwise, retrieve all functions with caching
-        Write-Warning "Without specifying an ID, all functions will be retrieved but the KQL query will not be included in the output."
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Advanced Hunting functions"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrAdvancedHuntingFunction"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/savedFunctions"
-        Write-Verbose "Retrieving XDR Advanced Hunting functions"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers -ErrorAction Stop
-        } catch {
-            Write-Error -ErrorRecord $_
+            Invoke-XdrPortalRead -Connection $connection -Path "$path/$Id" -AllowLegacyRouting `
+                -EvictKeys XdrAdvancedHuntingFunction -WarningOnError "No function found with ID: $Id"
             return
         }
-
-        if ($null -eq $result) {
-            $result = @()
-        }
-
-        Write-Verbose "Retrieved $($result.Count) Advanced Hunting function(s)"
-        Set-XdrCache -CacheKey "XdrAdvancedHuntingFunction" -Value $result -TTLMinutes 30
-
-        return $result
-    }
-
-    end {
-
+        Write-Warning "Without specifying an ID, all functions will be retrieved but the KQL query will not be included in the output."
+        Invoke-XdrPortalRead -Connection $connection -Path $path -AllowLegacyRouting -NonTerminatingError `
+            -CacheKey XdrAdvancedHuntingFunction -TTLMinutes 30 -Force:$Force -EvictOnForce `
+            -Transform { param($raw) if ($null -ne $raw) { return ,$raw }; return ,@() }
     }
 }

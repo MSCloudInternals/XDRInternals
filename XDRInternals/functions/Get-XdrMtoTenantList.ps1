@@ -45,34 +45,11 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrTenants" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Tenants"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrTenants"
-        } else {
-            Write-Verbose "XDR Tenants cache is missing or expired"
+    Invoke-XdrPortalRead -Path '/apiproxy/mtoapi/tenants/TenantPicker' -AllowLegacyRouting `
+        -CacheKey XdrTenants -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -ErrorContext 'Failed to retrieve XDR Tenants' -Headers @{ mtoproxyurl = 'MTO' } -Transform {
+            param($raw)
+            $rows = @($raw | Select-Object -ExpandProperty tenantInfoList -ErrorAction Stop)
+            return ,$rows
         }
-        Write-Verbose "Retrieving XDR Tenants"
-        try {
-            # Add mtoproxyurl header
-            $customHeaders = $script:headers.Clone()
-            $customHeaders['mtoproxyurl'] = "MTO"
-            Write-Verbose "Added mtoproxyurl header: MTO"
-            $XdrTenants = Invoke-XdrPortalRequest -Method Get -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtoapi/tenants/TenantPicker" -ContentType "application/json" -WebSession $script:session -Headers $customHeaders | Select-Object -ExpandProperty tenantInfoList
-            Set-XdrCache -CacheKey "XdrTenants" -Value $XdrTenants -TTLMinutes 30
-            return $XdrTenants
-        } catch {
-            throw "Failed to retrieve XDR Tenants: $($_.Exception.Message)"
-        }
-    }
-
-    end {
-    }
 }

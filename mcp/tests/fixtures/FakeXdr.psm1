@@ -78,8 +78,12 @@ function Update-XdrConnectionSettings {
     $script:checks++
     if ($script:checks -eq 2 -and $env:XDR_MCP_TEST_CHANGE -eq 'outage') { throw 'offline' }
 }
+function Get-XdrPortalConnectionSnapshot {
+    param([switch]$IncludeCacheScope, [switch]$ValidateRouting)
+    return @{ CacheTenantId = (Get-XdrCache -CacheKey XdrTenantId).Value }
+}
 function Get-XdrCache {
-    param($CacheKey, $TenantId)
+    param($CacheKey, $TenantId, [switch]$ExactTenant)
     if ($CacheKey -eq 'XdrTenantId') { return @{Value = '11111111-1111-1111-1111-111111111111'} }
     if ($script:checks -eq 2 -and $env:XDR_MCP_TEST_CHANGE -eq 'expired') { return @{NotValidAfter = (Get-Date).AddSeconds(-1)} }
     return @{NotValidAfter = (Get-Date).AddMinutes(5)}

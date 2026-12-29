@@ -1,10 +1,26 @@
 ﻿InModuleScope XDRInternals {
     Describe 'Defender request context preservation' {
-        BeforeEach { . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1') }
-
-        AfterEach {
+        BeforeEach {
+            . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
+            $prior = @{}
+            $prior.Connection = $script:XdrConnection
+            $prior.Session = $script:session
+            $prior.Headers = $script:headers
+            $prior.Cache = $script:XdrCacheStore
+            $prior.Profile = $script:XdrRetainedBrowserProfilePath
+            $script:XdrConnection = $null
             $script:session = $null
             $script:headers = $null
+            $script:XdrCacheStore = @{}
+            $script:XdrRetainedBrowserProfilePath = $null
+        }
+
+        AfterEach {
+            $script:XdrConnection = $prior.Connection
+            $script:session = $prior.Session
+            $script:headers = $prior.Headers
+            $script:XdrCacheStore = $prior.Cache
+            $script:XdrRetainedBrowserProfilePath = $prior.Profile
             $connectionHttp.Unexpected | Should -BeFalse
         }
 
@@ -53,7 +69,7 @@
             Set-XdrConnectionSettings -ResetWebSession
 
             $script:session.UserAgent | Should -Be 'XDRInternals-Custom-Browser/1.0'
-            $script:headers['X-XSRF-TOKEN'] | Should -Be 'xsrf-value'
+            $script:headers.ContainsKey("X-XSRF-TOKEN") | Should -BeFalse
             $script:headers['x-tid'] | Should -Be 'tenant-id'
             $script:headers['tenant-id'] | Should -Be 'tenant-id'
         }

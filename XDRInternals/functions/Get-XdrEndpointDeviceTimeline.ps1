@@ -221,8 +221,7 @@
     begin {
         Update-XdrConnectionSettings
 
-        # Module-level base URL for consistency
-        $script:XdrBaseUrl = "https://security.microsoft.com"
+        $portalBaseUrl = Get-XdrPortalBaseUrl
     }
 
     process {
@@ -362,7 +361,7 @@
 
         # Store session cookies as a serializable format for parallel execution
         $cookieContainer = $script:session.Cookies
-        $cookies = $cookieContainer.GetCookies([Uri]$script:XdrBaseUrl)
+        $cookies = $cookieContainer.GetCookies([Uri]$portalBaseUrl)
         $cookieData = @()
         foreach ($cookie in $cookies) {
             $cookieData += @{
@@ -594,7 +593,7 @@
                             }
                         }
                     }
-                } -ArgumentList $dateChunks, $ThrottleLimit, $deviceIdentifier, $baseQueryParams, $runTempPath, $cookieData, $headersData, $script:XdrBaseUrl
+                } -ArgumentList $dateChunks, $ThrottleLimit, $deviceIdentifier, $baseQueryParams, $runTempPath, $cookieData, $headersData, $portalBaseUrl
 
                 # Poll for progress by counting completed chunk files
                 $lastCompletedCount = 0
@@ -882,7 +881,7 @@
                     [void]$powershell.AddParameter('tempPath', $runTempPath)
                     [void]$powershell.AddParameter('cookieInfo', $cookieData)
                     [void]$powershell.AddParameter('headerInfo', $headersData)
-                    [void]$powershell.AddParameter('baseUrl', $script:XdrBaseUrl)
+                    [void]$powershell.AddParameter('baseUrl', $portalBaseUrl)
 
                     @{
                         PowerShell = $powershell

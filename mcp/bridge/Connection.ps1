@@ -22,8 +22,8 @@ function Assert-Operator {
     try {
         $fresh = & $module {
             Update-XdrConnectionSettings -ErrorAction Stop
-            $tenant = (Get-XdrCache -CacheKey XdrTenantId).Value
-            $expires = (Get-XdrCache -CacheKey XsrfToken -TenantId $tenant).NotValidAfter
+            $tenant = (Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting).CacheTenantId
+            $expires = (Get-XdrCache -CacheKey XsrfToken -TenantId $tenant -ExactTenant).NotValidAfter
             return $tenant -is [string] -and $tenant -eq $env:XDR_MCP_TENANT_ID -and $expires -gt (Get-Date)
         }
         if ($fresh -isnot [bool] -or -not $fresh) { throw 'expired' }

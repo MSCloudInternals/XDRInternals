@@ -118,22 +118,12 @@ function Get-XdrEstsAuthorityTenant {
     [OutputType([string])]
     [CmdletBinding()]
     param(
-        [string]$TenantId,
-
-        [string]$ResourceDisplayName = 'Microsoft Entra'
+        [string]$TenantId
     )
 
     $authorityTenant = $TenantId
     if ([string]::IsNullOrWhiteSpace($authorityTenant)) {
-        try {
-            $cachedTenantId = Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction SilentlyContinue
-            if ($cachedTenantId -and -not [string]::IsNullOrWhiteSpace($cachedTenantId.Value)) {
-                $authorityTenant = [string]$cachedTenantId.Value
-            }
-        }
-        catch {
-            Write-Verbose "Could not read the cached tenant ID while preparing token acquisition for ${ResourceDisplayName}: $($_.Exception.Message)"
-        }
+        $authorityTenant = (Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting).CacheTenantId
     }
 
     if ([string]::IsNullOrWhiteSpace($authorityTenant)) {
@@ -164,7 +154,7 @@ function Invoke-XdrEstsAuthTokenRequest {
         return $null
     }
 
-    $authorityTenant = Get-XdrEstsAuthorityTenant -TenantId $TenantId -ResourceDisplayName $ResourceDisplayName
+    $authorityTenant = Get-XdrEstsAuthorityTenant -TenantId $TenantId
 
     $clientId = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
     $redirectUri = 'msauth.com.msauth.unsignedapp://auth'
@@ -233,7 +223,7 @@ function Invoke-XdrEstsCliBridgeTokenRequest {
         return $null
     }
 
-    $authorityTenant = Get-XdrEstsAuthorityTenant -TenantId $TenantId -ResourceDisplayName $ResourceDisplayName
+    $authorityTenant = Get-XdrEstsAuthorityTenant -TenantId $TenantId
     $clientId = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
     $redirectUri = 'https://login.microsoftonline.com/common/oauth2/nativeclient'
     $redirectUriValue = [uri]$redirectUri

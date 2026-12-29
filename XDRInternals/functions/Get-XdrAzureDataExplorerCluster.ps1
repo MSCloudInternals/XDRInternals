@@ -140,15 +140,7 @@
         }
 
         if ([string]::IsNullOrWhiteSpace($effectiveTenantId)) {
-            try {
-                $cachedTenantId = Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction SilentlyContinue
-                if ($cachedTenantId -and -not [string]::IsNullOrWhiteSpace([string]$cachedTenantId.Value)) {
-                    $effectiveTenantId = [string]$cachedTenantId.Value
-                }
-            }
-            catch {
-                Write-Verbose "Could not read the cached tenant ID while preparing Azure Data Explorer discovery: $($_.Exception.Message)"
-            }
+            $effectiveTenantId = (Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting).CacheTenantId
         }
 
         try {

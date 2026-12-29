@@ -148,11 +148,13 @@ Describe 'Migrated Get cmdlets on a configured portal' {
         BeforeEach {
             $savedBaseUrl = Get-Item -LiteralPath Variable:script:XdrBaseUrl -ErrorAction SilentlyContinue
             $script:getTransportTestState = @{
+                CacheStore = $script:XdrCacheStore
                 Session = $script:session
                 Headers = $script:headers
                 HasBaseUrl = $null -ne $savedBaseUrl
                 BaseUrl = $savedBaseUrl.Value
             }
+            $script:XdrCacheStore = @{}
             $script:XdrBaseUrl = 'https://security.microsoft.us/'
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:session.Headers['X-Fixture'] = 'original'
@@ -167,6 +169,7 @@ Describe 'Migrated Get cmdlets on a configured portal' {
         }
 
         AfterEach {
+            $script:XdrCacheStore = $script:getTransportTestState.CacheStore
             $script:session = $script:getTransportTestState.Session
             $script:headers = $script:getTransportTestState.Headers
             if ($script:getTransportTestState.HasBaseUrl) { $script:XdrBaseUrl = $script:getTransportTestState.BaseUrl }
@@ -530,6 +533,7 @@ Describe 'Tenant context refresh on a configured portal' {
             @{ Outcome = 'a transport error'; Status = 0 }
         ) {
             $priorState = @{
+                CacheStore = $script:XdrCacheStore
                 Session = $script:session
                 Headers = $script:headers
                 BaseUrl = $script:XdrBaseUrl
@@ -537,6 +541,7 @@ Describe 'Tenant context refresh on a configured portal' {
             }
             try {
                 $script:XdrBaseUrl = 'https://security.microsoft.us/'
+                $script:XdrCacheStore = @{}
                 $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
                 $script:session.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN', 'public-fixture', '/', 'security.microsoft.com'))
                 $script:session.Headers['X-XSRF-TOKEN'] = 'public-fixture'
@@ -570,6 +575,7 @@ Describe 'Tenant context refresh on a configured portal' {
                 $script:session.Headers['X-Session-Fixture'] | Should -BeExactly 'preserved'
                 $script:session.Cookies.GetCookies([uri]'https://security.microsoft.com/')['XSRF-TOKEN'].Value | Should -BeExactly 'public-fixture'
             } finally {
+                $script:XdrCacheStore = $priorState.CacheStore
                 $script:session = $priorState.Session
                 $script:headers = $priorState.Headers
                 if ($priorState.HasBaseUrl) { $script:XdrBaseUrl = $priorState.BaseUrl }
@@ -681,7 +687,7 @@ Describe 'Azure Data Explorer ingestion status redirect policy' {
 Describe 'Exposure Management initiative paging through portal transport' {
     InModuleScope XDRInternals {
         It 'publishes complete catalogs before row one and retains the previous catalog on page two failure' {
-            $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath'
+            $stateNames = 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath', 'XdrConnection'
             $variables = $ExecutionContext.SessionState.PSVariable
             $saved = foreach ($name in $stateNames) {
                 $path = "script:$name"
@@ -705,7 +711,7 @@ Describe 'Exposure Management initiative paging through portal transport' {
                 $events = [Collections.Generic.List[string]]::new()
                 $observe = {
                     param($Stage)
-                    $entry = $script:XdrCacheStore[$storageKey]
+                    $entry = (Get-XdrCache -CacheKey $storageKey -ExactTenant)
                     $ids = if ($null -eq $entry) { 'absent' } else { $entry.Value.id -join ',' }
                     $events.Add("$Stage [$ids]")
                 }
@@ -753,10 +759,10 @@ Describe 'Exposure Management initiative paging through portal transport' {
                 $replacement = @('row b1 [b1,b2]', 'row b2 [b1,b2]')
                 & $read 'b' -Force
                 $events | Should -BeExactly ((& $pages 'a1,a2') + $replacement)
-                $prior = $script:XdrCacheStore[$storageKey]
+                $prior = (Get-XdrCache -CacheKey $storageKey -ExactTenant)
                 { & $read 'bad' -Force } | Should -Throw '*page 2 or inconsistent record count*'
                 $events | Should -BeExactly (& $pages 'b1,b2')
-                [object]::ReferenceEquals($prior, $script:XdrCacheStore[$storageKey]) | Should -BeTrue
+                [object]::ReferenceEquals($prior, (Get-XdrCache -CacheKey $storageKey -ExactTenant)) | Should -BeTrue
                 $script:XdrCacheStore.Count | Should -Be 3
                 & $read 'retained'
                 $events | Should -BeExactly $replacement

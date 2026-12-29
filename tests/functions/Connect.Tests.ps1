@@ -28,7 +28,7 @@
     }
 
     It 'keeps valid cached authentication on the fast path' {
-        Mock Get-XdrCache { [pscustomobject]@{ NotValidAfter = (Get-Date).AddMinutes(1) } } -ModuleName XDRInternals -ParameterFilter { $CacheKey -eq 'XsrfToken' }
+        Mock Get-XdrCache { [pscustomobject]@{ Value = 'old-token'; NotValidAfter = (Get-Date).AddMinutes(1) } } -ModuleName XDRInternals -ParameterFilter { $CacheKey -eq 'XsrfToken' }
         InModuleScope XDRInternals {
             Update-XdrConnectionSettings
             $script:headers['X-XSRF-TOKEN'] | Should -Be 'old-token'
@@ -54,7 +54,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
         Mock Write-Host {} -ModuleName XDRInternals
         Mock Resolve-XdrTenantIdFromUsername { 'resolved-tenant-id' } -ModuleName XDRInternals
         Mock Invoke-XdrTemporaryAccessPassAuthentication { 'ests-cookie-value' } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { 'connected' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { 'connected' } -ModuleName XDRInternals
     }
 
     It 'uses the TAP helper and connects with the returned ESTS cookie' {
@@ -67,7 +67,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
             $Username -eq 'user@contoso.com' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
@@ -95,7 +95,7 @@ Describe 'Connect-XdrByTemporaryAccessPass' {
             $Username -eq 'user@contoso.com' -and
             $TenantId -eq 'resolved-tenant-id'
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq 'resolved-tenant-id'
         }
@@ -106,7 +106,7 @@ Describe 'Connect-XdrByPhoneSignIn' {
     BeforeEach {
         Mock Read-Host { 'user@contoso.com' } -ModuleName XDRInternals
         Mock Invoke-XdrPhoneSignInAuthentication { 'ests-cookie-value' } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { 'connected' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { 'connected' } -ModuleName XDRInternals
     }
 
     It 'uses the phone sign-in helper and connects with the returned ESTS cookie' {
@@ -117,7 +117,7 @@ Describe 'Connect-XdrByPhoneSignIn' {
             $Username -eq 'user@contoso.com' -and
             $TimeoutSeconds -eq 120
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
@@ -136,8 +136,8 @@ Describe 'Connect-XdrByBrowser' {
     BeforeEach {
         Mock Read-Host { 'user@contoso.com' } -ModuleName XDRInternals
         Mock Invoke-XdrBrowserAuthentication { 'ests-cookie-value' } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { 'connected' } -ModuleName XDRInternals
-        Mock Set-XdrConnectionSettings { 'connected-via-sccauth' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { 'connected' } -ModuleName XDRInternals
+        Mock Initialize-XdrPortalConnection { 'connected-via-sccauth' } -ModuleName XDRInternals
     }
 
     It 'uses the browser helper and connects with the returned ESTS cookie' {
@@ -149,7 +149,7 @@ Describe 'Connect-XdrByBrowser' {
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2' -and
             $TimeoutSeconds -eq 120
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
@@ -206,11 +206,11 @@ Describe 'Connect-XdrByBrowser' {
         $result = Connect-XdrByBrowser -Username 'user@contoso.com' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
 
         $result | Should -Be 'connected'
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'falls back to Defender portal cookies when ESTS bootstrap is insufficient for SSO' {
@@ -221,16 +221,16 @@ Describe 'Connect-XdrByBrowser' {
                 EstsAuthCookieValue = 'ests-cookie-value'
             }
         } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { throw 'Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value.' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { throw 'Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value.' } -ModuleName XDRInternals
 
         $result = Connect-XdrByBrowser -Username 'user@contoso.com' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -Verbose
 
         $result | Should -Be 'connected-via-sccauth'
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $SccAuth -eq 'sccauth-cookie-value' -and
             $Xsrf -eq 'xsrf-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
@@ -249,12 +249,12 @@ Describe 'Connect-XdrByBrowser' {
         $result = Connect-XdrByBrowser -Username 'user@contoso.com' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
 
         $result | Should -Be 'connected-via-sccauth'
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $SccAuth -eq 'sccauth-cookie-value' -and
             $Xsrf -eq 'xsrf-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'throws when browser sign-in returns no cookie' {
@@ -276,8 +276,8 @@ Describe 'Connect-XdrBySSO' {
                 SelectedTenantId    = '8612f621-73ca-4c12-973c-0da732bc44c2'
             }
         } -ModuleName XDRInternals
-        Mock Set-XdrConnectionSettings { 'connected-via-sso' } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { 'connected-via-ests' } -ModuleName XDRInternals
+        Mock Initialize-XdrPortalConnection { 'connected-via-sso' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { 'connected-via-ests' } -ModuleName XDRInternals
     }
 
     It 'uses SSO helper and configures connection settings with portal cookies' {
@@ -287,12 +287,12 @@ Describe 'Connect-XdrBySSO' {
         Should -Invoke Invoke-XdrSsoAuthentication -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $TimeoutSeconds -eq 120
         }
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $SccAuth -eq 'sccauth-cookie-value' -and
             $Xsrf -eq 'xsrf-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'falls back to ESTS cookie bootstrap when portal cookies are unavailable' {
@@ -308,11 +308,11 @@ Describe 'Connect-XdrBySSO' {
         $result = Connect-XdrBySSO
 
         $result | Should -Be 'connected-via-ests'
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'passes the requested tenant ID to ESTS bootstrap when portal cookies are unavailable' {
@@ -328,11 +328,11 @@ Describe 'Connect-XdrBySSO' {
         $result = Connect-XdrBySSO -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
 
         $result | Should -Be 'connected-via-ests'
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $EstsAuthCookieValue -eq 'ests-cookie-value' -and
             $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
         }
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'forwards visible and browser options when provided' {
@@ -362,12 +362,12 @@ Describe 'Connect-XdrBySSO' {
         $result = Connect-XdrBySSO -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2'
 
         $result | Should -Be 'connected-via-sso'
-        Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
             $SccAuth -eq 'sccauth-cookie-value' -and
             $Xsrf -eq 'xsrf-cookie-value' -and
             -not $PSBoundParameters.ContainsKey('TenantId')
         }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 0 -Exactly
     }
 
     It 'rejects non-GUID TenantId values before starting SSO' {
@@ -390,8 +390,8 @@ Describe 'Connect-XdrBySSO' {
 InModuleScope XDRInternals {
     Describe 'Internal auth helper functions' {
         BeforeEach {
-            Mock Connect-XdrByEstsCookie { 'connected-via-ests' } -ModuleName XDRInternals
-            Mock Set-XdrConnectionSettings { 'connected-via-sccauth' } -ModuleName XDRInternals
+            Mock Connect-XdrEstsSession { 'connected-via-ests' } -ModuleName XDRInternals
+            Mock Initialize-XdrPortalConnection { 'connected-via-sccauth' } -ModuleName XDRInternals
         }
 
         It 'returns the module default user agent' {
@@ -802,51 +802,51 @@ InModuleScope XDRInternals {
             $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue 'ests-cookie-value' -SccAuthCookieValue 'sccauth-cookie-value' -XsrfToken 'xsrf-cookie-value' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0' -ConnectionPreference PreferEsts -FailureLabel 'Browser sign-in'
 
             $result | Should -Be 'connected-via-ests'
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $EstsAuthCookieValue -eq 'ests-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2' -and
                 $UserAgent -eq 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'
             }
-            Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 0 -Exactly
         }
 
         It 'prefers portal cookies when requested' {
             $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue 'ests-cookie-value' -SccAuthCookieValue 'sccauth-cookie-value' -XsrfToken 'xsrf-cookie-value' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -ConnectionPreference PreferPortal -FailureLabel 'SSO authentication'
 
             $result | Should -Be 'connected-via-sccauth'
-            Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $SccAuth -eq 'sccauth-cookie-value' -and
                 $Xsrf -eq 'xsrf-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
             }
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 0 -Exactly
         }
 
         It 'falls back to ESTS bootstrap when portal bootstrap fails' {
-            Mock Set-XdrConnectionSettings { throw 'portal-failed' } -ModuleName XDRInternals
+            Mock Initialize-XdrPortalConnection { throw 'portal-failed' } -ModuleName XDRInternals
 
             $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue 'ests-cookie-value' -SccAuthCookieValue 'sccauth-cookie-value' -XsrfToken 'xsrf-cookie-value' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -ConnectionPreference PreferPortal -FailureLabel 'SSO authentication' -Verbose
 
             $result | Should -Be 'connected-via-ests'
-            Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $SccAuth -eq 'sccauth-cookie-value' -and
                 $Xsrf -eq 'xsrf-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
             }
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $EstsAuthCookieValue -eq 'ests-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
             }
         }
 
         It 'falls back to portal cookies after insufficient ESTS SSO bootstrap when requested' {
-            Mock Connect-XdrByEstsCookie { throw 'Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value.' } -ModuleName XDRInternals
+            Mock Connect-XdrEstsSession { throw 'Session information is not sufficient for single-sign-on. Please use a incognito/private browsing session to obtain a new ESTSAUTH cookie value.' } -ModuleName XDRInternals
 
             $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue 'ests-cookie-value' -SccAuthCookieValue 'sccauth-cookie-value' -XsrfToken 'xsrf-cookie-value' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in' -Verbose
 
             $result | Should -Be 'connected-via-sccauth'
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly
-            Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly
+            Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $SccAuth -eq 'sccauth-cookie-value' -and
                 $Xsrf -eq 'xsrf-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'
@@ -854,13 +854,13 @@ InModuleScope XDRInternals {
         }
 
         It 'falls back to portal cookies after any ESTS bootstrap failure when fallback is enabled' {
-            Mock Connect-XdrByEstsCookie { throw 'ESTS bootstrap failed for another reason.' } -ModuleName XDRInternals
+            Mock Connect-XdrEstsSession { throw 'ESTS bootstrap failed for another reason.' } -ModuleName XDRInternals
 
             $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue 'ests-cookie-value' -SccAuthCookieValue 'sccauth-cookie-value' -XsrfToken 'xsrf-cookie-value' -TenantId '8612f621-73ca-4c12-973c-0da732bc44c2' -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in' -Verbose
 
             $result | Should -Be 'connected-via-sccauth'
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly
-            Should -Invoke Set-XdrConnectionSettings -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly
+            Should -Invoke Initialize-XdrPortalConnection -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
                 $SccAuth -eq 'sccauth-cookie-value' -and
                 $Xsrf -eq 'xsrf-cookie-value' -and
                 $TenantId -eq '8612f621-73ca-4c12-973c-0da732bc44c2'

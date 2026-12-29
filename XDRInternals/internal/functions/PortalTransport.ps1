@@ -1024,75 +1024,83 @@ function Get-XdrPortalBaseUrl {
 }
 
 function Get-XdrPortalConnectionSnapshot {
-    <#
-    .SYNOPSIS
-        Captures the active Defender portal connection for a pending write.
+    [CmdletBinding()]
+    param([switch]$IncludeCacheScope, [switch]$ValidateRouting)
 
-    .DESCRIPTION
-        Keeps the session and header references and copies the tenant selectors
-        so a caller can detect a replaced connection or an in-place tenant change.
-
-    .PARAMETER IncludeCacheScope
-        Captures the effective read cache tenant and the active cache selector.
-        A connection without a known tenant uses the unscoped cache key.
-
-    .EXAMPLE
-        $connection = Get-XdrPortalConnectionSnapshot
-    #>
-    param ([switch]$IncludeCacheScope)
-
-    # Keep the original request objects and the values of the mutable tenant headers.
-    $properties = [ordered]@{
-        Session      = $script:session
-        Headers      = $script:headers
-        TenantId     = if ($script:headers) { $script:headers['x-tid'] } else { $null }
-        TenantHeader = if ($script:headers) { $script:headers['tenant-id'] } else { $null }
+    $snapshot = [pscustomobject]@{
+        Generation = [long]$script:XdrConnection.Generation
+        Session = $script:session
+        Headers = $script:headers
+        BaseUrl = Get-XdrPortalBaseUrl
+        ConfiguredOrigin = $script:XdrBaseUrl
+        TenantId = $null
+        TenantHeader = $null
+        SessionTenantId = $null
+        SessionTenantHeader = $null
+        CacheTenantId = $null
+        CacheTenantSelector = $null
+        IncludeCacheScope = [bool]$IncludeCacheScope
+        RequireXsrf = $false
+        Xsrf = $null
+        Routing = @()
     }
-
     if ($IncludeCacheScope) {
-        $selector = try { (Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction Stop).Value } catch { $null }
-        $properties.CacheTenantId = if ($properties.TenantId) {
-            $properties.TenantId
-        } elseif ($properties.TenantHeader) {
-            $properties.TenantHeader
-        } else {
-            $selector
-        }
-        $properties.CacheTenantSelector = $selector
+        $snapshot.CacheTenantSelector = (Get-XdrCache -CacheKey XdrTenantId -Verbose:$false).Value
+        $snapshot.CacheTenantId = $snapshot.CacheTenantSelector
     }
-    return [pscustomobject]$properties
+    # Session dictionaries may be case sensitive. Pin the actual keys, including duplicates.
+    foreach ($source in 'Headers', 'Session') {
+        $map = if ($source -eq 'Headers') { $snapshot.Headers } else { $snapshot.Session.Headers }
+        if ($null -eq $map) { continue }
+        $prefix = if ($source -eq 'Session') { 'Session' } else { '' }
+        foreach ($key in $map.psbase.Keys) {
+            if ($key -notin 'x-tid', 'tenant-id') { continue }
+            $value = $map[$key]
+            $field = if ($key -eq 'x-tid') { "${prefix}TenantId" } else { "${prefix}TenantHeader" }
+            $snapshot.$field = $value
+            $snapshot.Routing += @{ Source = $source; Key = $key; Value = $value }
+            if ($ValidateRouting -and $snapshot.CacheTenantId -and $value -ne $snapshot.CacheTenantId) {
+                throw 'The cached XDR tenant selector conflicts with the active connection. Reconnect with matching tenant headers.'
+            }
+            if ($value) { $snapshot.CacheTenantId = $value }
+        }
+    }
+    if ($snapshot.TenantId) { $snapshot.CacheTenantId = $snapshot.TenantId }
+    if ($ValidateRouting -and $script:XdrConnection.Session -and
+        [object]::ReferenceEquals($snapshot.Session, $script:XdrConnection.Session) -and
+        ($snapshot.BaseUrl -ne $script:XdrConnection.BaseUrl -or $snapshot.CacheTenantId -ne $script:XdrConnection.TenantId)) {
+        throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+    }
+    $snapshot
 }
 
 function Assert-XdrPortalConnection {
-    <#
-    .SYNOPSIS
-        Verifies that a pending write still belongs to the active connection.
+    param($Connection)
 
-    .DESCRIPTION
-        Compares the original session, headers, and tenant selectors with the
-        current connection. Throws if the connection changed after preparation.
-
-    .PARAMETER Connection
-        The original snapshot from Get-XdrPortalConnectionSnapshot. If it includes a cache
-        selector, the selector must also still match.
-
-    .EXAMPLE
-        Assert-XdrPortalConnection -Connection $connection
-    #>
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [pscustomobject]$Connection
-    )
-
-    $includeCacheScope = $null -ne $Connection.PSObject.Properties['CacheTenantSelector']
-    $current = Get-XdrPortalConnectionSnapshot -IncludeCacheScope:$includeCacheScope
-    if (-not [object]::ReferenceEquals($Connection.Session, $current.Session) -or
+    $current = Get-XdrPortalConnectionSnapshot -IncludeCacheScope:([bool]$Connection.IncludeCacheScope)
+    if ($Connection.Generation -ne $current.Generation -or $Connection.BaseUrl -ne $current.BaseUrl -or
+        -not [object]::ReferenceEquals($Connection.Session, $current.Session) -or
         -not [object]::ReferenceEquals($Connection.Headers, $current.Headers) -or
         $Connection.TenantId -ne $current.TenantId -or $Connection.TenantHeader -ne $current.TenantHeader -or
-        ($includeCacheScope -and -not [string]::Equals($Connection.CacheTenantSelector, $current.CacheTenantSelector, [StringComparison]::OrdinalIgnoreCase))) {
+        $Connection.SessionTenantId -ne $current.SessionTenantId -or $Connection.SessionTenantHeader -ne $current.SessionTenantHeader -or
+        $Connection.CacheTenantSelector -ne $current.CacheTenantSelector -or $Connection.Routing.Count -ne $current.Routing.Count -or
+        ($Connection.RequireXsrf -and $Connection.Xsrf -cne $current.Headers['X-XSRF-TOKEN'])) {
         throw 'The XDR connection changed. Start a new invocation on the intended connection.'
     }
+    foreach ($route in $Connection.Routing) {
+        $map = if ($route.Source -eq 'Headers') { $current.Headers } else { $current.Session.Headers }
+        if ($map[$route.Key] -ne $route.Value) {
+            throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+        }
+    }
+}
+
+function Clear-XdrPortalConnection {
+    Clear-XdrCache -Verbose:$false
+    $script:XdrConnection = @{ Generation = [long]$script:XdrConnection.Generation + 1L }
+    $script:session = $null
+    $script:headers = $null
+    $script:XdrRetainedBrowserProfilePath = $null
 }
 
 function Initialize-XdrCollectionReadConnection {
@@ -1119,7 +1127,7 @@ function Initialize-XdrCollectionReadConnection {
 
     $cachedTenantId = (Get-XdrCache -CacheKey XdrTenantId -ErrorAction SilentlyContinue).Value
     if ($cachedTenantId -and -not [string]::Equals($tenantId, $cachedTenantId, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'The cached XDR tenant selector conflicts with the active connection. Reconnect to the intended tenant.'
+        throw 'The cached XDR tenant selector conflicts with the active connection. Reconnect with matching tenant headers.'
     }
 
     Assert-XdrPortalConnection -Connection $connection
@@ -1212,92 +1220,6 @@ function Get-XdrParsedErrorDetail {
     }
 }
 
-function Get-XdrEndpointFeatureConfiguration {
-    <#
-    .SYNOPSIS
-        Reads current Endpoint feature settings directly from Defender.
-
-    .DESCRIPTION
-        Reads Advanced Features or Live Response settings without updating the module cache.
-
-    .PARAMETER Area
-        The group of Endpoint settings to retrieve.
-
-    .EXAMPLE
-        Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
-    #>
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]
-        [ValidateSet('AdvancedFeatures', 'LiveResponse')]
-        [string]$Area
-    )
-
-    $uri = switch ($Area) {
-        'AdvancedFeatures' { '/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' }
-        'LiveResponse' { '/apiproxy/mtp/liveResponseApi/get_properties?useV2Api=true&useV3Api=true' }
-    }
-    Invoke-XdrPortalRequest -Uri "$(Get-XdrPortalBaseUrl)$uri" -Method Get -ContentType 'application/json' -WebSession $script:session -Headers $script:headers -ErrorAction Stop
-}
-
-function Get-XdrPostureCatalog {
-    <#
-    .SYNOPSIS
-        Reads the paged Exposure Management oversight results or one highlights selection.
-    .EXAMPLE
-        Get-XdrPostureCatalog -Connection $connection -Uri $uri
-    #>
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)]$Connection,
-        [Parameter(Mandatory)][string]$Uri,
-        [switch]$Highlights
-    )
-
-    $rows = [System.Collections.Generic.List[object]]::new()
-    $ids = [System.Collections.Generic.HashSet[string]]::new()
-    $headers = $Connection.Headers.Clone()
-    for ($page = 1; $page -le 1000; $page++) {
-        $pageUri = $Uri
-        if (-not $Highlights) {
-            $pageUri += "&pagination.pageNumber=$page&pagination.numberOfPageRecords=100"
-        }
-        Assert-XdrPortalConnection -Connection $Connection
-        $response = Invoke-XdrPortalRequest -Uri $pageUri -Method Get -ContentType 'application/json' -WebSession $Connection.Session -Headers $headers
-        Assert-XdrPortalConnection -Connection $Connection
-        $count = Get-XdrPortalPageCount -Response $response -CountProperty recordsCount -DisplayName 'Exposure Management' -PageIndex $page
-        if ($page -eq 1) {
-            $total = $count
-            if ($response.calculationId -and $Uri -notmatch '[?&]calculationId=') {
-                $Uri += '&calculationId=' + [uri]::EscapeDataString($response.calculationId)
-            }
-        }
-        # Windows PowerShell can unwrap a single result into a record.
-        $results = $response.results
-        if ($results -isnot [System.Collections.IList] -and
-            $results -isnot [System.Collections.IDictionary] -and
-            $results.PSObject.BaseObject -isnot [System.Management.Automation.PSCustomObject]) {
-            throw "Invalid Exposure Management results on page $page."
-        }
-        $pageRows = [object[]]$results
-        if ($count -ne $total -or $rows.Count + $pageRows.Length -gt $total) {
-            throw "Invalid Exposure Management page $page or inconsistent record count."
-        }
-        foreach ($row in $pageRows) {
-            $id = $row.id
-            if ($null -eq $id -and $Uri -match '/oversight/metrics\?') { $id = $row.metricId }
-            if ($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id) -or -not $ids.Add($id)) {
-                throw "Missing or repeated Exposure Management ID on page $page."
-            }
-            $rows.Add($row)
-        }
-        # Highlights may report the full catalog count alongside a small selection.
-        if ($Highlights -or $rows.Count -eq $total) { return $rows.ToArray() }
-        if ($pageRows.Length -eq 0) { break }
-    }
-    throw 'Incomplete Exposure Management catalog.'
-}
-
 function Select-XdrByNamePattern {
     <#
     .SYNOPSIS
@@ -1329,4 +1251,250 @@ function Select-XdrByNamePattern {
             }
         }
     }
+}
+
+function Invoke-XdrBoundPortalRead {
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Connection,
+        [Parameter(Mandatory)][string]$Uri,
+        [ValidateSet('Get', 'Post')][string]$Method = 'Get',
+        [System.Collections.IDictionary]$Headers,
+        $Body
+    )
+
+    Assert-XdrPortalConnection $Connection
+    if (([uri]$Uri).GetLeftPart([UriPartial]::Authority) -ne $Connection.BaseUrl) {
+        throw 'The request origin does not match the active XDR connection.'
+    }
+    $request = @{ Uri = $Uri; Method = $Method; WebSession = $Connection.Session; ContentType = 'application/json' }
+    if ($null -ne $Connection.Headers -or $null -ne $Headers) {
+        $request.Headers = @{}
+        foreach ($source in $Connection.Headers, $Headers) {
+            foreach ($key in $source.psbase.Keys) { $request.Headers[$key] = $source[$key] }
+        }
+    }
+    if ($PSBoundParameters.ContainsKey('Body')) { $request.Body = $Body }
+    $portalUri = [uri]$Connection.BaseUrl
+    if ($Connection.Session.Cookies) { $before = $Connection.Session.Cookies.GetCookies($portalUri)['sccauth'].Value }
+    try {
+        $response = Invoke-XdrPortalRequest @request -ErrorAction Stop
+    } finally {
+        if ($Connection.Session.Cookies -and $before -cne $Connection.Session.Cookies.GetCookies($portalUri)['sccauth'].Value) {
+            if ($Connection.Generation -eq [long]$script:XdrConnection.Generation -and
+                [object]::ReferenceEquals($Connection.Session, $script:session)) {
+                Clear-XdrPortalConnection
+            }
+            throw 'XDR authentication changed during the read. Reconnect before continuing.'
+        }
+    }
+    Assert-XdrPortalConnection $Connection
+    return ,$response
+}
+
+function Clear-XdrDeniedRead {
+    [CmdletBinding()]
+    param($Connection, $ErrorRecord, [string]$CacheKey, [string[]]$EvictKeys, [switch]$IncludeVariants)
+
+    # Never apply a late denial to a replacement connection.
+    if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -or
+        -not [object]::ReferenceEquals($Connection.Session, $script:session)) { return }
+    for ($exception = $ErrorRecord.Exception; $exception; $exception = $exception.InnerException) {
+        foreach ($status in $exception.Response.StatusCode, $exception.StatusCode, $exception.Data['XdrHttpStatusCode']) {
+            if ($status -eq 401) {
+                Clear-XdrPortalConnection
+                return
+            }
+            if ($status -eq 403) {
+                foreach ($key in @($CacheKey) + $EvictKeys) {
+                    if ($key) {
+                        Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant `
+                            -IncludeVariants:$IncludeVariants -Revoke -Verbose:$false
+                    }
+                }
+                return
+            }
+        }
+    }
+}
+
+function Copy-XdrCachedValue {
+    param($Value, [switch]$FlatChildren)
+
+    if ($null -eq $Value -or $Value -is [ValueType] -or $Value -is [string]) { return $Value }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($key in $Value.psbase.Keys) { $copy[$key] = Copy-XdrCachedValue $Value[$key] }
+        return $copy
+    }
+    if ($Value -is [array] -and ($Value.Rank -gt 1 -or $Value.GetLowerBound(0) -ne 0)) {
+        # Rectangular arrays enumerate in row-major order. Preserve rank and lower bounds.
+        $copy = $Value.Clone()
+        $indices = [int[]]::new($Value.Rank)
+        for ($d = 0; $d -lt $Value.Rank; $d++) { $indices[$d] = $Value.GetLowerBound($d) }
+        foreach ($item in $Value) {
+            $copy.SetValue((Copy-XdrCachedValue $item), $indices)
+            for ($d = $Value.Rank - 1; $d -ge 0; $d--) {
+                if (++$indices[$d] -le $Value.GetUpperBound($d)) { break }
+                $indices[$d] = $Value.GetLowerBound($d)
+            }
+        }
+        return ,$copy
+    }
+
+    # Copy each level in a single loop, recursing only for mutable children.
+    $array = $Value -is [array]
+    if ($array) { $items = $Value.Clone() } else { $items = ,$Value }
+    for ($i = 0; $i -lt $items.Length; $i++) {
+        $item = $items[$i]
+        if ($null -eq $item -or $item -is [ValueType] -or $item -is [string]) { continue }
+        if ($item -is [array] -or $item -is [System.Collections.IDictionary]) {
+            $items[$i] = Copy-XdrCachedValue $item
+            continue
+        }
+        $copy = $item.PSObject.Copy()
+        foreach ($member in $copy.PSObject.Properties) {
+            if (-not $member.IsSettable) { continue }
+            $child = $member.Value
+            if ($null -eq $child -or $child -is [ValueType] -or $child -is [string]) { continue }
+            if ($FlatChildren -and $child -is [object[]] -and $child.Rank -eq 1) {
+                $children = $child.Clone()
+                for ($j = 0; $j -lt $children.Length; $j++) {
+                    $record = $children[$j]
+                    if ($null -eq $record -or $record -is [ValueType] -or $record -is [string]) { continue }
+                    if ($record -is [array] -or $record -is [System.Collections.IDictionary]) {
+                        $children[$j] = Copy-XdrCachedValue $record
+                    } else {
+                        $children[$j] = $record.PSObject.Copy()
+                    }
+                }
+                $member.Value = $children
+            } else {
+                $member.Value = Copy-XdrCachedValue $child
+            }
+        }
+        $items[$i] = $copy
+    }
+    if ($array) { return ,$items }
+    return ,$items[0]
+}
+
+function Write-XdrPortalRecord {
+    param($Connection, $Read, $Value, [switch]$FlatChildren, [switch]$SingleObject)
+
+    $fullKey = $Read.FullKey
+    $slot = $Read.Slot
+    $entry = $Read.Entry
+    $generation = $Connection.Generation
+    $origin = $Connection.ConfiguredOrigin
+    $selector = $Connection.CacheTenantSelector
+    $tenant = $Connection.TenantId
+    $tenantHeader = $Connection.TenantHeader
+    $sessionTenant = $Connection.SessionTenantId
+    $sessionTenantHeader = $Connection.SessionTenantHeader
+    $requireXsrf = $Connection.RequireXsrf
+    $xsrf = $Connection.Xsrf
+    $headers = $Connection.Headers
+    $session = $Connection.Session
+    $sessionHeaders = $session.Headers
+    $headerCount = $headers.Count
+    $sessionHeaderCount = $sessionHeaders.Count
+    $nonStandardRouting = $false
+    foreach ($route in $Connection.Routing) {
+        if ($route.Key -cnotin 'x-tid', 'tenant-id') { $nonStandardRouting = $true }
+    }
+    $copies = Copy-XdrCachedValue $Value -FlatChildren:$FlatChildren
+    if ($SingleObject -or $null -eq $copies) { $copies = ,$copies }
+    foreach ($copy in $copies) {
+        # Avoid rebuilding a complete snapshot for each row on ordinary connections.
+        if ($generation -ne [long]$script:XdrConnection.Generation -or
+            $origin -ne $script:XdrBaseUrl -or
+            -not [object]::ReferenceEquals($headers, $script:headers) -or
+            -not [object]::ReferenceEquals($session, $script:session) -or
+            $selector -ne $script:XdrCacheStore.XdrTenantId.Value -or
+            ($requireXsrf -and $xsrf -cne $headers['X-XSRF-TOKEN'])) {
+            throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+        }
+        if ($nonStandardRouting -or $headers.Count -ne $headerCount -or
+            $sessionHeaders.Count -ne $sessionHeaderCount -or
+            -not [object]::ReferenceEquals($sessionHeaders, $script:session.Headers)) {
+            Assert-XdrPortalConnection $Connection
+        } elseif (($headers -and ($headers['x-tid'] -ne $tenant -or $headers['tenant-id'] -ne $tenantHeader)) -or
+            ($sessionHeaders -and ($sessionHeaders['x-tid'] -ne $sessionTenant -or $sessionHeaders['tenant-id'] -ne $sessionTenantHeader))) {
+            throw 'The XDR connection changed. Start a new invocation on the intended connection.'
+        }
+        if ($slot) {
+            $currentSlot = if ($script:XdrCacheStore) { $script:XdrCacheStore[$fullKey] } else { $null }
+            if ($slot.Revoked -or ($null -ne $currentSlot -and $null -ne $currentSlot.Entry -and -not [object]::ReferenceEquals($currentSlot.Entry, $entry))) {
+                throw 'The cached read was superseded. Start a new invocation.'
+            }
+        }
+        ,$copy
+    }
+}
+
+function Invoke-XdrPortalRead {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'Path')][string]$Path,
+        [Parameter(Mandatory, ParameterSetName = 'Fetch')][scriptblock]$Fetch,
+        [scriptblock]$Transform, [System.Collections.IDictionary]$Headers,
+        [string]$CacheKey, [string]$Variant, [int]$TTLMinutes = 30,
+        [switch]$Force, [switch]$EvictOnForce, [switch]$AllowLegacyRouting, [string[]]$EvictKeys,
+        [string[]]$FilterName, [string]$NameProperty = 'name',
+        [string]$ErrorContext, [switch]$NonTerminatingError, [string]$WarningOnError,
+        [switch]$FlatChildren, [switch]$SingleObject, $Connection
+    )
+
+    if (-not $Connection) { $Connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting }
+    Assert-XdrPortalConnection $Connection
+    Update-XdrConnectionSettings -ErrorAction Stop
+    Assert-XdrPortalConnection $Connection
+    if (-not $AllowLegacyRouting -and (-not $Connection.TenantId -or $Connection.TenantId -ne $Connection.TenantHeader)) {
+        throw 'An active Defender portal connection with matching tenant headers is required.'
+    }
+    if ($Connection.Headers) {
+        $Connection.Xsrf = $Connection.Headers['X-XSRF-TOKEN']
+        $Connection.RequireXsrf = [bool]$Connection.Xsrf
+    }
+    $read = $null
+    if ($CacheKey -and $TTLMinutes -gt 0) {
+        $key = Get-XdrCacheKey -CacheKey $CacheKey -TenantId $Connection.CacheTenantId -ExactTenant -Variant $Variant
+        $read = Open-XdrCacheSlot -FullKey $key -Origin $Connection.BaseUrl -Force:$Force -EvictOnForce:$EvictOnForce
+    }
+    if ($read.Entry) {
+        $value = $read.Entry.Value
+    } else {
+        try {
+            try {
+                if ($Fetch) {
+                    $value = & $Fetch $Connection
+                } else {
+                    $value = Invoke-XdrBoundPortalRead -Connection $Connection -Uri "$($Connection.BaseUrl)$Path" -Headers $Headers
+                }
+                if ($Transform) { $value = & $Transform $value $Connection }
+                Assert-XdrPortalConnection $Connection
+                if ($read -and $null -ne $value) {
+                    Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
+                }
+            } finally {
+                if ($read -and -not $read.Entry) { Complete-XdrCacheSlot -Read $read -Release }
+            }
+        } catch {
+            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
+            if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
+            if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
+            Assert-XdrPortalConnection $Connection
+            if ($WarningOnError) { Write-Warning $WarningOnError; return $null }
+            if ($NonTerminatingError) {
+                if ($ErrorContext) { Write-Error "${ErrorContext}: $_" } else { Write-Error -ErrorRecord $_ }
+                return
+            }
+            if ($ErrorContext) { throw "${ErrorContext}: $($_.Exception.Message)" }
+            throw
+        }
+    }
+    if ($FilterName) { $value = @(Select-XdrByNamePattern -Records $value -Name $FilterName -Property $NameProperty) }
+    Write-XdrPortalRecord -Connection $Connection -Read $read -Value $value -FlatChildren:$FlatChildren -SingleObject:$SingleObject
 }

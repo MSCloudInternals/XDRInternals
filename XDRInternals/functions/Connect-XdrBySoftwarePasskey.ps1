@@ -91,6 +91,7 @@
     )
 
     process {
+        $previousConnection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         Write-Host 'Authenticating with software passkey'
 
         $passkeyParams = @{
@@ -103,6 +104,6 @@
 
         $estsAuth = Invoke-XdrPasskeyAuthentication @passkeyParams
 
-        Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Software passkey authentication'
+        Connect-XdrAuthArtifactSet -PreviousConnection $previousConnection -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Software passkey authentication'
     }
 }

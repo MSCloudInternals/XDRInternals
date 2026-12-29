@@ -76,13 +76,13 @@
             @{Label = 'multiline configuration error'; Content = ('<script>$Config = {' + "`n" + '"sErrorCode":53003' + "`n" + '};</script>'); ExpectedError = '*unsuccessful authentication response*'}
             @{Label = 'malformed configuration'; Content = '<script>$Config = {"sErrorCode":53003'; ExpectedError = '*malformed authentication response*'}
         ) {
-            Mock Set-XdrConnectionSettings {}
+            Mock Initialize-XdrPortalConnection {}
             $script:XdrPortalHandoffResponses.Enqueue(@{})
             $script:XdrPortalHandoffResponses.Enqueue((Get-FixturePortalForm))
             $script:XdrPortalHandoffResponses.Enqueue(@{StatusCode = 200; Content = $Content})
 
             { Connect-XdrByEstsCookie -EstsAuthCookieValue 'fixture-cookie' } | Should -Throw $ExpectedError
-            Should -Invoke Set-XdrConnectionSettings -Times 0 -Exactly
+            Should -Invoke Initialize-XdrPortalConnection -Times 0 -Exactly
         }
 
         It 'checks the terminal response after the fifth redirect for <Label>' -ForEach @(
@@ -111,7 +111,7 @@
                 correlationId = 'fixture-correlation'
             }
             Mock Start-Sleep {}
-            Mock Connect-XdrByEstsCookie { 'fixture-connected' }
+            Mock Connect-XdrEstsSession { 'fixture-connected' }
             Mock Invoke-WebRequest {
                 if ($Uri -like '*/authorize?*') {
                     return @{Content = '{"urlPost":"https://login.microsoftonline.com/common/login"}'}
@@ -154,7 +154,7 @@
             }
             { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*repeated the application confirmation*'
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
         }
 
         It 'rejects another application before confirming' {
@@ -167,7 +167,7 @@
             $script:XdrCredentialFixturePage.pgid = 'ConvergedConsent'
             { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*requires consent or blocked sign-in*'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri -like '*/appverify' }
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
         }
 
         It 'rejects an OAuth error callback even when a cookie was set' {
@@ -177,7 +177,7 @@
             }
 
             { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*invalid completion callback*'
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
         }
 
         It 'rejects an explicit Entra error in a multiline HTTP 200 confirmation response' {
@@ -187,7 +187,7 @@
             }
 
             { Connect-XdrByCredential @script:credentialArgs } | Should -Throw '*unsuccessful authentication response*'
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
         }
 
         It 'accepts the expected native success callback without requesting it' {
@@ -207,7 +207,7 @@
             }
             { Connect-XdrByCredential @script:credentialArgs } |
                 Should -Throw '*pgid=DeviceRegistrationInterrupt*sErrTxt present*'
-            Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
         }
 
         It 'accepts <Label> directly after credential submission' -ForEach @(
@@ -223,7 +223,7 @@
                 return $script:XdrDirectCompletion
             }
             Connect-XdrByCredential @script:credentialArgs | Should -BeExactly 'fixture-connected'
-            Should -Invoke Connect-XdrByEstsCookie -Times 1 -Exactly
+            Should -Invoke Connect-XdrEstsSession -Times 1 -Exactly
         }
 
         It 'handles <Label> after password plus <Method>' -ForEach @(
@@ -260,7 +260,7 @@
 
             if ($ExpectedError) {
                 { Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' } | Should -Throw $ExpectedError
-                Should -Invoke Connect-XdrByEstsCookie -Times 0 -Exactly
+                Should -Invoke Connect-XdrEstsSession -Times 0 -Exactly
             } else {
                 $output = @(Connect-XdrByCredential @script:credentialArgs -MfaMethod $method -TotpSecret 'FIXTURE' -Verbose 4>&1)
                 $output[-1] | Should -BeExactly 'fixture-connected'
@@ -351,7 +351,7 @@
             Mock Invoke-XdrPhoneSignInGetCredentialType { @{Credentials = @{RemoteNgcParams = @{SessionIdentifier = 'fixture-remote'}}} }
             Mock Invoke-XdrPhoneSignInStartRemoteNgcChallenge { @{SessionIdentifier = 'fixture-remote'; FlowToken = 'fixture-flow'} }
             Mock Invoke-XdrPhoneSignInPollSession {}
-            Mock Set-XdrConnectionSettings {}
+            Mock Initialize-XdrPortalConnection {}
             Mock Invoke-WebRequest {
                 switch -Wildcard ("$Method $Uri") {
                     'Get https://security.microsoft.com/' {
@@ -394,7 +394,7 @@
             Should -Invoke Invoke-WebRequest -Times $Sessions -Exactly -ParameterFilter {
                 $Method -eq 'Post' -and $Uri -like 'https://security.microsoft.com/*' -and $Body.Count -eq 5 -and $MaximumRedirection -eq 0
             }
-            Should -Invoke Set-XdrConnectionSettings -Times $Sessions -Exactly
+            Should -Invoke Initialize-XdrPortalConnection -Times $Sessions -Exactly
         }
     }
 }

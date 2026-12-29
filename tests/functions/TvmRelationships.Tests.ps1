@@ -127,7 +127,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly
 
             InModuleScope XDRInternals -Parameters @{ key = "tenant-b_XdrVulnerabilityManagementAffectedDevice_$cve" } {
-                $script:XdrCacheStore[$key].NotValidAfter = (Get-Date).AddMinutes(-5)
+                (Get-XdrCache -CacheKey $key -ExactTenant).NotValidAfter = (Get-Date).AddMinutes(-5)
             }
             @(Get-XdrVulnerabilityManagementAffectedDevice -CveId $cve).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 3 -Exactly
@@ -314,7 +314,7 @@ Describe 'TVM relationships' -Tag 'Functions', 'VulnerabilityManagement' {
                 $sha256.Dispose()
             }
             InModuleScope XDRInternals -Parameters @{ key = "tenant-b_XdrVulnerabilityManagementDeviceExposure_${machineA}_${defaultKey}" } {
-                $script:XdrCacheStore[$key].NotValidAfter = (Get-Date).AddMinutes(-5)
+                (Get-XdrCache -CacheKey $key -ExactTenant).NotValidAfter = (Get-Date).AddMinutes(-5)
             }
             @(Get-XdrVulnerabilityManagementDeviceExposure -DeviceId $machineA).Count | Should -Be 0
             Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 3 -Exactly

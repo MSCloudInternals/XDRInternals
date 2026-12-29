@@ -7,7 +7,7 @@
         Mock Invoke-XdrRedirectCapturingWebRequest -ModuleName XDRInternals -MockWith $denyHttp
 
         $moduleVars = (Get-Module XDRInternals).SessionState.PSVariable
-        $fixture.Prior = foreach ($name in 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath') {
+        $fixture.Prior = foreach ($name in 'session', 'headers', 'XdrCacheStore', 'XdrBaseUrl', 'XdrRetainedBrowserProfilePath', 'XdrConnection') {
             $path = "script:$name"
             @{ Path = $path; Exists = $null -ne $moduleVars.Get($path); Value = $moduleVars.GetValue($path) }
             $moduleVars.Set($path, $null)
@@ -174,7 +174,7 @@ Describe 'TenantContext with portal discovery and refresh' -Tag 'Functions', 'Ca
             param([int]$Data, [int]$Refresh = 0, [int]$Setup = 1)
             Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Exactly -Times $Refresh
             Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times ($Setup + $Data)
-            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $Data -ParameterFilter { $Method -eq 'Get' }
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times $Data -ParameterFilter { $Method -eq 'Get' -and $Headers['x-tid'] }
         }
 
         function Invoke-ContextTokenExpiry {
@@ -185,9 +185,9 @@ Describe 'TenantContext with portal discovery and refresh' -Tag 'Functions', 'Ca
 
     BeforeEach {
         . $script:startCacheTest
-        # Discovery uses the same URL as data, but has no tenant headers or explicit method.
+        # Discovery uses the same URL as data, but has no tenant headers.
         Mock Invoke-RestMethod -ModuleName XDRInternals -ParameterFilter {
-            $null -eq $Method -and [string]$Uri -ceq $script:contextUri -and $ErrorAction -eq 'Stop' -and
+            $Method -eq 'Get' -and [string]$Uri -ceq $script:contextUri -and $ErrorAction -eq 'Stop' -and
                 $null -ne $WebSession -and $null -ne $Headers -and $Headers.Count -eq 1 -and
                 $Headers['X-XSRF-TOKEN'] -ceq 'xsrf' -and
                 $WebSession.Cookies.GetCookies('https://security.microsoft.com/')['sccauth'].Value -ceq 'fixture'

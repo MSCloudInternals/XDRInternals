@@ -1,9 +1,21 @@
 ﻿Describe 'Endpoint device timeline page failure propagation' {
     BeforeEach {
         Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
+        $variables = (Get-Module XDRInternals).SessionState.PSVariable
+        $prior = foreach ($path in 'script:session', 'script:headers', 'script:XdrBaseUrl') {
+            @{ Path = $path; Exists = $null -ne $variables.Get($path); Value = $variables.GetValue($path) }
+        }
         InModuleScope XDRInternals {
+            $script:XdrBaseUrl = 'http://127.0.0.1:1'
             $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:headers = @{}
+        }
+    }
+
+    AfterEach {
+        foreach ($item in $prior) {
+            if ($item.Exists) { $variables.Set($item.Path, $item.Value) }
+            else { $variables.Remove($item.Path) }
         }
     }
 
@@ -26,10 +38,10 @@
             '429'     { '$failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure' }
             'late429' { 'if ($Uri -like "*/fixture-next") { $failure = [Exception]::new("fixture rate limit"); $failure | Add-Member NoteProperty Response ([pscustomobject]@{StatusCode=429}); throw $failure }; $response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/fixture-next"}' }
             'repeat'  { '$response = [pscustomobject]@{Items=@([pscustomobject]@{ActionType="First"});Prev="/fixture-next"}' }
-            'empty'   { '$response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
+            'empty'   { 'if ($Uri -notlike "http://127.0.0.1:1/*") { throw "Unexpected worker origin" }; $response = [pscustomobject]@{ Items=@(); data=@(); count=0; errors=$null }' }
             'partial' { '$response = [pscustomobject]@{ Items=@(); PartialResponseReasons=@("fixture"); data=@(); count=2; errors=$null }' }
         }
-        $candidate = $definition.Replace($call, $replacement).Replace('https://security.microsoft.com', 'http://127.0.0.1:1')
+        $candidate = $definition.Replace($call, $replacement)
         $candidate = $candidate.Replace('Start-Sleep -Seconds $delay', 'Start-Sleep -Milliseconds 1')
         $candidate = $candidate.Replace('Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1500)', 'Start-Sleep -Milliseconds 1')
         $arguments = @{
@@ -84,6 +96,7 @@
                 (Get-Content -LiteralPath $arguments.ExportPath -Raw) | Should -Match '^existing destination'
             } elseif ($Scenario -in 'empty','recovered') { @(& $invoke) | Should -HaveCount 0 }
             else { $invoke | Should -Throw -ExpectedMessage '*timeline*' }
+            $variables.GetValue('script:XdrBaseUrl') | Should -Be 'http://127.0.0.1:1'
         } finally {
             InModuleScope XDRInternals -Parameters @{ Name = $Cmdlet; Source = $definition } {
                 param($Name,$Source)

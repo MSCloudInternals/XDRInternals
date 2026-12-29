@@ -38,6 +38,44 @@
             }
         }
 
+        It 'copies only the requested prefix on cold and warm reads' {
+            $later = [pscustomobject]@{ Id = 2 }
+            $getter = { $state.Seen++; 'later' }.GetNewClosure()
+            $later | Add-Member ScriptProperty Probe $getter { param($value) }
+            $state.Rows = @([pscustomobject]@{ Id = 1; Details = @{ Tags = @('original') } }, $later)
+            Mock Invoke-XdrPortalRequest { return ,$state.Rows }
+
+            foreach ($pass in 1,2) {
+                $first = Get-XdrAdvancedHuntingFunction -WarningAction Ignore | Select-Object -First 1
+                $first.Id | Should -Be 1
+                $first.Details.Tags[0] | Should -BeExactly original
+                $first.Id = 99
+                $first.Details.Tags[0] = 'edited'
+                $state.Seen | Should -Be 0
+            }
+            @(Get-XdrAdvancedHuntingFunction -WarningAction Ignore).Count | Should -Be 2
+            $state.Seen | Should -Be 1
+            Should -Invoke Invoke-XdrPortalRequest -Times 1 -Exactly
+        }
+
+        It 'adopts newly created headers when renewing a selector-only legacy session' {
+            $script:headers = $null
+            $script:XdrConnection = $null
+            Clear-XdrCache -CacheKey XsrfToken
+            Mock Invoke-XdrPortalRequest {
+                $WebSession.Cookies.Add([Net.Cookie]::new('XSRF-TOKEN','renewed','/','security.microsoft.com'))
+                @{ StatusCode = 200 }
+            } -ParameterFilter { $RawResponse -and $Uri -eq 'https://security.microsoft.com/?tid=tenant-a' }
+            Mock Invoke-XdrPortalRequest {
+                [pscustomobject]@{ Tables = @([pscustomobject]@{ Name = 'Example' }) }
+            } -ParameterFilter { $Uri -like '*/schema' -and $Headers['X-XSRF-TOKEN'] -eq 'renewed' }
+
+            (Get-XdrAdvancedHuntingTableSchema -ErrorAction Stop).Name | Should -BeExactly Example
+            (Get-XdrAdvancedHuntingTableSchema -ErrorAction Stop).Name | Should -BeExactly Example
+            (Get-XdrCache -CacheKey XdrAdvancedHuntingTableSchema -TenantId tenant-a).Value.Name | Should -BeExactly Example
+            Should -Invoke Invoke-XdrPortalRequest -Times 2 -Exactly
+        }
+
         It 'allows the full Get | Remove pipeline and refetches on the next read' {
             Mock Invoke-XdrPortalWriteRequest { $state.Seen++ }
             Get-XdrAdvancedHuntingFunction -WarningAction Ignore | Remove-XdrAdvancedHuntingFunction -Confirm:$false -ErrorAction Stop

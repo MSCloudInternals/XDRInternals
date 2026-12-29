@@ -243,7 +243,7 @@
             $rows = [Collections.Generic.List[object]]::new()
             # Respect the same page cap as other TVM inventories.
             $pageLimit = $PSDefaultParameterValues['Invoke-XdrPaginatedPortalRequest:MaxPages']
-            [ValidateRange(1, [int]::MaxValue)][int]$maxPages = if ($null -eq $pageLimit) { 1000 } else { $pageLimit }
+            [ValidateRange(1, 2147483647)][int]$maxPages = if ($null -eq $pageLimit) { 1000 } else { $pageLimit }
             $activity = "Retrieving $displayName"
             $target = 0L
             try {

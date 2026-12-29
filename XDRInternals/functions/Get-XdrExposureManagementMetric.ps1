@@ -55,21 +55,29 @@
     )
 
     begin {
-        $connection = Initialize-XdrCollectionReadConnection
+        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+
+        # Empty piped membership skips the catalog read, but still requires a valid connection.
+        if (-not $connection.Session -or [string]::IsNullOrWhiteSpace($connection.TenantId) -or
+            $connection.TenantId -ne $connection.TenantHeader) {
+            throw 'An active Defender portal connection with matching tenant headers is required.'
+        }
 
         # The portal can ignore initiativeId. Cache only the shared catalog.
-        $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/posture/oversight/metrics"
+        $uri = "$($connection.BaseUrl)/apiproxy/mtp/posture/oversight/metrics"
         $uri += '?highlights=' + $Highlights.IsPresent.ToString().ToLowerInvariant()
         $uri += '&fullData=' + $FullData.ToString().ToLowerInvariant()
-        $cache = @{
-            CacheKey = "XdrExposureManagementMetric_$uri"
-            TenantId = $connection.TenantId
-            ExactTenant = $true
-        }
-        $catalog = $null
-        if (-not $Force) {
-            $entry = Get-XdrCache @cache -ErrorAction SilentlyContinue
-            if ($entry.NotValidAfter -gt (Get-Date)) { $catalog = $entry.Value }
+        $read = @{
+            Connection = $connection
+            CacheKey = 'XdrExposureManagementMetric'
+            Variant = Get-XdrRequestCacheFingerprint -Method Get -Uri $uri
+            TTLMinutes = 30
+            Force = $Force
+            FilterName = $Name
+            Fetch = {
+                param($conn)
+                return ,@(Get-XdrPostureCatalog -Connection $conn -Uri $uri -Highlights:$Highlights)
+            }
         }
     }
 
@@ -87,18 +95,11 @@
             if ($metricIds.Count -eq 0) { return }
         }
 
-        if ($null -eq $catalog) {
-            $catalog = @(Get-XdrPostureCatalog -Connection $connection -Uri $uri -Highlights:$Highlights)
-            Assert-XdrPortalConnection -Connection $connection
-            Set-XdrCache @cache -Value $catalog -TTLMinutes 30
+        Invoke-XdrPortalRead @read | Where-Object {
+            -not $InitiativeId -or ($_.id -and $metricIds -contains $_.id) -or
+                ($_.metricId -and $metricIds -contains $_.metricId)
         }
-        $metrics = $catalog
-        if ($Name) { $metrics = @(Select-XdrByNamePattern -Records $catalog -Name $Name) }
-        foreach ($metric in $metrics) {
-            if (-not $InitiativeId -or ($metric.id -and $metricIds -contains $metric.id) -or
-                ($metric.metricId -and $metricIds -contains $metric.metricId)) {
-                $metric
-            }
-        }
+        # A forced pipeline refreshes each detail but only one shared catalog.
+        $read.Force = $false
     }
 }

@@ -707,7 +707,8 @@ Describe 'Exposure Management initiative paging through portal transport' {
                 $catalogUri = 'https://security.microsoft.com/apiproxy/mtp/posture/oversight/initiatives?highlights=false'
                 $firstPage = "$catalogUri&pagination.pageNumber=1&pagination.numberOfPageRecords=100"
                 $secondPage = "$catalogUri&calculationId=snap%2B1&pagination.pageNumber=2&pagination.numberOfPageRecords=100"
-                $storageKey = "tenant-a_XdrExposureManagementInitiative_$catalogUri"
+                $variant = Get-XdrRequestCacheFingerprint -Method Get -Uri $catalogUri
+                $storageKey = Get-XdrCacheKey -CacheKey XdrExposureManagementInitiative -TenantId tenant-a -Variant $variant
                 $events = [Collections.Generic.List[string]]::new()
                 $observe = {
                     param($Stage)

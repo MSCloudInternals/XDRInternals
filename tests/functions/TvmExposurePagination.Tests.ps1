@@ -131,7 +131,8 @@
 Describe 'Migrated TVM and Exposure requests' {
     BeforeEach {
         $script:previousTvmState = InModuleScope XDRInternals {
-            $state = @{ Headers = $script:headers; Cache = $script:XdrCacheStore }
+            $state = @{ Headers = $script:headers; Cache = $script:XdrCacheStore; Session = $script:session }
+            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
             $script:headers = @{ 'api-version' = 'original' }
             $script:XdrCacheStore = @{}
             $state
@@ -142,6 +143,7 @@ Describe 'Migrated TVM and Exposure requests' {
 
     AfterEach {
         InModuleScope XDRInternals -Parameters @{ State = $script:previousTvmState } {
+            $script:session = $State.Session
             $script:headers = $State.Headers
             $script:XdrCacheStore = $State.Cache
         }
@@ -190,6 +192,68 @@ Describe 'Migrated TVM and Exposure requests' {
         (Get-XdrExposureManagementRecommendations -Force).id | Should -BeExactly 'fresh'
         (Get-XdrExposureManagementRecommendations).id | Should -BeExactly 'fresh'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'refreshes the complete tag selection on Top and isolates nested edits' {
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            @{ tags = @(@{ id = 'a'; data = @{ labels = @('one') } }, @{ id = 'b' }) }
+        }
+        $first = @(Get-XdrExposureManagementRecommendations -Tags -Top 1)
+        $first.Count | Should -Be 1
+        $first[0].data.labels[0] = 'caller edit'
+        $tags = @(Get-XdrExposureManagementRecommendations -Tags)
+        $tags.id | Should -Be @('a', 'b')
+        $tags[0].data.labels[0] | Should -Be 'one'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
+            $Uri.PathAndQuery -eq '/apiproxy/mtp/tvm/analytics/recommendations/va/tags' -and $Headers['api-version'] -eq '1.0'
+        }
+    }
+
+    It 'partitions asset and operating system reads by recommendation ID' {
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            $row = [pscustomobject]@{ id = $Uri.PathAndQuery }
+            if ($Uri.AbsolutePath.EndsWith('/assets')) { return @{ numOfResults = 1; results = @($row) } }
+            $row
+        }
+        $path = '/apiproxy/mtp/tvm/analytics/recommendations/recommendation'
+        foreach ($id in 'Case', 'case', 'Case') {
+            (Get-XdrExposureManagementRecommendations -ByAssets -RecommendationId $id).id |
+                Should -BeExactly "$path/assets?recommendationId=$id&pageIndex=1"
+            (Get-XdrExposureManagementRecommendations -ByOperatingSystems -RecommendationId $id).id |
+                Should -BeExactly "$path/operatingSystems?recommendationId=$id"
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 4
+        InModuleScope XDRInternals {
+            $keys = @($script:XdrCacheStore.Keys -like 'XdrExposureManagementRecommendations_*')
+            $keys.Count | Should -Be 4
+            foreach ($key in $keys) { $key | Should -Match '_(OS|Assets)/[0-9A-F]{64}$' }
+        }
+    }
+
+    It 'keeps active and unfiltered vulnerability reads separate' {
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            @{ numOfResults = 1; results = @(@{ id = $Uri.PathAndQuery }) }
+        }
+        $path = '/apiproxy/mtp/tvm/analytics/recommendations/va?pageIndex=1&pageSize=25'
+        foreach ($pass in 1, 2) {
+            (Get-XdrExposureManagementRecommendations -ActiveVulnerabilities).id |
+                Should -BeExactly ($path + '&$filter=(status+eq+%27Active%27+or+status+eq+%27PartialException%27)')
+            (Get-XdrExposureManagementRecommendations -AllVulnerabilities).id | Should -BeExactly $path
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+    }
+
+    It 'shares the full count with list reads and evicts without caching a forced preview' {
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
+            @{ results = @(@{ id = 'one' }, @{ id = 'two' }); numOfResults = 2 }
+        }
+        Get-XdrExposureManagementRecommendations -CountOnly | Should -Be 2
+        (Get-XdrExposureManagementRecommendations).id | Should -Be @('one','two')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        Get-XdrExposureManagementRecommendations -Force -CountOnly -Top 1 | Should -Be 2
+        InModuleScope XDRInternals { Get-XdrCache -CacheKey XdrExposureManagementRecommendations | Should -BeNullOrEmpty }
+        (Get-XdrExposureManagementRecommendations).id | Should -Be @('one','two')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
     }
 
     It 'uses the exposure count field and retains endpoint-specific headers' {
@@ -306,7 +370,6 @@ Describe 'Migrated TVM and Exposure requests' {
         @{ Name = 'an empty error object'; Payload = '{"error":{},"results":[],"numOfResults":0}' }
         @{ Name = 'an empty error hashtable'; Payload = $null }
     ) {
-        Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
             if ($null -eq $Payload) { return @{ error = @{}; results = @(); numOfResults = 0 } }
             ConvertFrom-Json -InputObject $Payload
@@ -314,9 +377,13 @@ Describe 'Migrated TVM and Exposure requests' {
 
         Get-XdrExposureManagementRecommendations -CountOnly -ErrorAction Stop | Should -Be 0
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Value.numOfResults -eq 0 -and $Value.results.Count -eq 0
+        InModuleScope XDRInternals {
+            $entry = Get-XdrCache -CacheKey XdrExposureManagementRecommendations
+            $entry.Value.numOfResults | Should -Be 0
+            $entry.Value.results.Count | Should -Be 0
         }
+        Get-XdrExposureManagementRecommendations -CountOnly | Should -Be 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'rejects a <Name> total when rows are present without writing cache' -ForEach @(
@@ -367,13 +434,13 @@ Describe 'Migrated TVM and Exposure requests' {
             $rows.id | Should -Be @('?pageIndex=1', '?pageIndex=2', '?pageIndex=3')
             $warnings | Should -HaveCount 1
             $warnings[0].Message | Should -Match '3-page limit.*3 of 4'
+            Get-XdrCache -CacheKey XdrExposureManagementRecommendations | Should -BeNullOrEmpty
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
         Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
     }
 
     It 'caches a complete recommendations read on the last allowed request' {
-        Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
             [pscustomobject]@{ results = @(@{ id = ([uri]$Uri).Query }); numOfResults = 3 }
         }
@@ -385,8 +452,12 @@ Describe 'Migrated TVM and Exposure requests' {
             $warnings | Should -HaveCount 0
         }
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
-        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Value.numOfResults -eq 3 -and $Value.results.Count -eq 3
+        InModuleScope XDRInternals {
+            $entry = Get-XdrCache -CacheKey XdrExposureManagementRecommendations
+            $entry.Value.numOfResults | Should -Be 3
+            $entry.Value.results.Count | Should -Be 3
         }
+        Get-XdrExposureManagementRecommendations -CountOnly | Should -Be 3
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
     }
 }

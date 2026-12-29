@@ -57,6 +57,7 @@
     )
 
     process {
+        $previousConnection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         $resolvedUsername = $Username
         $resolvedTap = $TemporaryAccessPass
 
@@ -95,6 +96,6 @@
             throw 'Temporary Access Pass authentication failed - no ESTS cookie was returned.'
         }
 
-        Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuth -TenantId $resolvedTenantId -UserAgent $UserAgent -FailureLabel 'Temporary Access Pass authentication'
+        Connect-XdrAuthArtifactSet -PreviousConnection $previousConnection -EstsAuthCookieValue $estsAuth -TenantId $resolvedTenantId -UserAgent $UserAgent -FailureLabel 'Temporary Access Pass authentication'
     }
 }

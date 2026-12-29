@@ -73,6 +73,7 @@
     )
 
     process {
+        $previousConnection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         if ($PrivateSession -and $ProfilePath) {
             throw 'Do not combine -PrivateSession with -ProfilePath. Private session uses a temporary profile automatically.'
         }
@@ -114,8 +115,7 @@
         $retainedProfilePath = if ($browserAuth.RetainedProfilePath) {
             Convert-Path -LiteralPath $browserAuth.RetainedProfilePath -ErrorAction SilentlyContinue
         }
-        $result = Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuthCookieValue -SccAuthCookieValue $sccAuthCookieValue -XsrfToken $xsrfToken -TenantId $TenantId -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in' -ErrorAction Stop
-        $script:XdrRetainedBrowserProfilePath = $retainedProfilePath
+        $result = Connect-XdrAuthArtifactSet -PreviousConnection $previousConnection -RetainedBrowserProfilePath $retainedProfilePath -EstsAuthCookieValue $estsAuthCookieValue -SccAuthCookieValue $sccAuthCookieValue -XsrfToken $xsrfToken -TenantId $TenantId -ConnectionPreference PreferEsts -FallbackToPortalOnEstsBootstrapFailure -FailureLabel 'Browser sign-in' -ErrorAction Stop
         return $result
     }
 }

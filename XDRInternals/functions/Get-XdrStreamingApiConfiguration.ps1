@@ -29,38 +29,7 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrStreamingApiConfiguration" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Streaming API configuration"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrStreamingApiConfiguration"
-        } else {
-            Write-Verbose "XDR Streaming API configuration cache is missing or expired"
-        }
-
-        try {
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/wdatpApi/dataexportsettings"
-            Write-Verbose "Retrieving XDR Streaming API configuration"
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-            # Return only the value property
-            $streamingApiConfig = $result.value
-
-            Set-XdrCache -CacheKey "XdrStreamingApiConfiguration" -Value $streamingApiConfig -TTLMinutes 30
-            return $streamingApiConfig
-        } catch {
-            Write-Error "Failed to retrieve Streaming API configuration: $_"
-        }
-    }
-
-    end {
-
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/wdatpApi/dataexportsettings' -AllowLegacyRouting `
+        -CacheKey XdrStreamingApiConfiguration -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -ErrorContext 'Failed to retrieve Streaming API configuration' -NonTerminatingError -Transform { param($raw) return ,$raw.value }
 }

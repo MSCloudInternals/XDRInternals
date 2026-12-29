@@ -102,7 +102,7 @@ function Resolve-XdrCustomCollectionRuleTagPayload {
         if ($RefreshMissingTags -and $Scope -eq 'Tags' -and
             [string]::Equals($ExistingRule.scope, 'Tags', [StringComparison]::Ordinal) -and
             ($null -eq $Tags -or @($Tags).Count -eq 0)) {
-            # An object returned by Get can share its tags property with the cached rule.
+            # A cached rule can lack the persisted tags needed to prepare the write.
             try {
                 $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
                 # Keep recovery isolated from the public getter's mutable connection and cache.
@@ -120,7 +120,7 @@ function Resolve-XdrCustomCollectionRuleTagPayload {
             } catch {
                 throw "Rule '$RuleName' changed, could not be found, or could not be validated while reloading its tags. Retrieve the rule again before updating it. $($_.Exception.Message)"
             } finally {
-                Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $Connection.TenantId -ErrorAction SilentlyContinue
+                Clear-XdrCache -CacheKey 'XdrEndpointConfigurationCustomCollectionRule' -TenantId $Connection.TenantId -ExactTenant -ErrorAction SilentlyContinue
             }
         }
     }

@@ -46,6 +46,7 @@
     )
 
     process {
+        $previousConnection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
         $resolvedUsername = $Username
         if (-not $resolvedUsername) {
             $resolvedUsername = Read-Host 'Username'
@@ -60,6 +61,6 @@
             throw 'Phone sign-in failed - no ESTS cookie was returned.'
         }
 
-        Connect-XdrAuthArtifactSet -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Phone sign-in'
+        Connect-XdrAuthArtifactSet -PreviousConnection $previousConnection -EstsAuthCookieValue $estsAuth -TenantId $TenantId -UserAgent $UserAgent -FailureLabel 'Phone sign-in'
     }
 }

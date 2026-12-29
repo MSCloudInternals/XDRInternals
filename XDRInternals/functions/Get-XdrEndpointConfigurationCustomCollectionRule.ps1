@@ -98,75 +98,31 @@
         [string[]]$Name
     )
 
-    begin {
-        Update-XdrConnectionSettings
-        $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope
-        $cacheScope = @{ TenantId = $connection.CacheTenantId; ExactTenant = $true }
-        $requestHeaders = if ($null -ne $connection.Headers) { @{} + $connection.Headers }
-
-        # Check if ConvertTo-Yaml is available for YAML output
-        if ($Output -eq 'YAML' -and -not (Get-Command ConvertTo-Yaml -ErrorAction SilentlyContinue)) {
-            # Try to import powershell-yaml module
-            if (-not (Get-Module -Name powershell-yaml -ListAvailable)) {
-                throw "YAML output requires either PowerShell 7+ or the 'powershell-yaml' module. Install with: Install-Module -Name powershell-yaml"
-            }
-            Import-Module powershell-yaml -ErrorAction Stop
-        }
+    $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+    $read = @{
+        Connection = $connection
+        Path = '/apiproxy/mtp/mdeCustomCollection/rules'
+        CacheKey = 'XdrEndpointConfigurationCustomCollectionRule'
+        TTLMinutes = 30
+        Force = $Force
+        EvictOnForce = $true
+        FilterName = $Name
+        NameProperty = 'ruleName'
+        AllowLegacyRouting = $true
+        NonTerminatingError = $true
+        ErrorContext = 'Failed to retrieve custom collection rules'
+        Transform = { param($raw) if ($null -ne $raw) { return ,$raw }; return ,@() }
     }
-
-    process {
-        Assert-XdrPortalConnection -Connection $connection
-        try {
-            $currentCacheValue = Get-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -ErrorAction SilentlyContinue
-        } catch {
-            $currentCacheValue = $null
+    if ($Output -ne 'YAML') { return Invoke-XdrPortalRead @read }
+    if (-not (Get-Command ConvertTo-Yaml -ErrorAction SilentlyContinue)) {
+        if (-not (Get-Module -Name powershell-yaml -ListAvailable)) {
+            throw "YAML output requires either PowerShell 7+ or the 'powershell-yaml' module. Install with: Install-Module -Name powershell-yaml"
         }
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Endpoint custom collection rules"
-            $result = $currentCacheValue.Value
-        } else {
-            if ($Force) {
-                Write-Verbose "Force parameter specified, bypassing cache"
-                Assert-XdrPortalConnection -Connection $connection
-                Clear-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope
-            } else {
-                Write-Verbose "XDR Endpoint custom collection rules cache is missing or expired"
-            }
-
-            try {
-                $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/mdeCustomCollection/rules"
-                Write-Verbose "Retrieving XDR Endpoint custom collection rules"
-                Assert-XdrPortalConnection -Connection $connection
-                $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $connection.Session -Headers $requestHeaders
-            } catch {
-                Write-Error "Failed to retrieve custom collection rules: $_"
-                return
-            }
-
-            if ($null -eq $result) {
-                $result = @()
-            }
-
-            Write-Verbose "Retrieved $($result.Count) custom collection rule(s)"
-
-            Assert-XdrPortalConnection -Connection $connection
-            Set-XdrCache -CacheKey "XdrEndpointConfigurationCustomCollectionRule" @cacheScope -Value $result -TTLMinutes 30
-        }
-
-        if ($Name) {
-            $result = @(Select-XdrByNamePattern -Records $result -Name $Name -Property ruleName)
-        }
-        if ($Output -eq 'YAML') {
-            Write-Verbose "Converting custom collection rules to YAML format"
-            $yaml = ConvertTo-CustomCollectionYaml -Rules $result
-            Assert-XdrPortalConnection -Connection $connection
-            return $yaml
-        }
-        Assert-XdrPortalConnection -Connection $connection
-        return $result
+        Import-Module powershell-yaml -ErrorAction Stop
     }
-
-    end {
-
-    }
+    $rules = @(Invoke-XdrPortalRead @read -ErrorVariable readError)
+    if ($readError) { return }
+    $yaml = ConvertTo-CustomCollectionYaml -Rules $rules
+    Assert-XdrPortalConnection $connection
+    $yaml
 }

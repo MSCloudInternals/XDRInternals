@@ -28,33 +28,11 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrAdvancedHuntingTableSchema" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Advanced Hunting table schema"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrAdvancedHuntingTableSchema"
-        } else {
-            Write-Verbose "XDR Advanced Hunting table schema cache is missing or expired"
+    Invoke-XdrPortalRead -Path '/apiproxy/hunting/huntingService/schema' -AllowLegacyRouting `
+        -CacheKey XdrAdvancedHuntingTableSchema -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -ErrorContext 'Failed to retrieve Advanced Hunting table schema' -NonTerminatingError -FlatChildren -Transform {
+            param($raw)
+            $rows = @($raw | Select-Object -ExpandProperty Tables -ErrorAction Stop)
+            return ,$rows
         }
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/hunting/huntingService/schema"
-        Write-Verbose "Retrieving XDR Advanced Hunting table schema"
-        try {
-            $XdrAdvancedHuntingTableSchema = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers | Select-Object -ExpandProperty Tables
-            Set-XdrCache -CacheKey "XdrAdvancedHuntingTableSchema" -Value $XdrAdvancedHuntingTableSchema -TTLMinutes 30
-            return $XdrAdvancedHuntingTableSchema
-        } catch {
-            Write-Error "Failed to retrieve Advanced Hunting table schema: $_"
-        }
-    }
-
-    end {
-
-    }
 }

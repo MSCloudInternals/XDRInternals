@@ -1,261 +1,143 @@
-﻿function Get-XdrCache {
-    <#
-    .SYNOPSIS
-        Retrieves a cached value from the XDR cache store.
+﻿# Revocations outlive benign evictions so a detached reader still sees a later denial.
+$script:XdrCacheRevocations = @{}
 
-    .DESCRIPTION
-        Gets a cached value based on the provided cache key. Returns the cached object which includes the Value and NotValidAfter properties.
-        Supports multi-tenant caching by incorporating the tenant ID into the cache key.
+function Get-XdrCacheKey {
+    param([string]$CacheKey, [string]$TenantId, [switch]$ExactTenant, [string]$Variant)
 
-    .PARAMETER CacheKey
-        The unique key to identify the cached item.
+    if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne 'XdrTenantId') {
+        $TenantId = $script:XdrCacheStore.XdrTenantId.Value
+        if (-not $TenantId -and $CacheKey -ne 'XsrfToken' -and $script:headers) { $TenantId = $script:headers['x-tid'] }
+    }
+    if ($TenantId) { $CacheKey = "${TenantId}_$CacheKey" }
+    if ($Variant) { $CacheKey = "$CacheKey/$Variant" }
+    $CacheKey
+}
 
-    .PARAMETER TenantId
-        The Tenant ID to use for the cache key. If not provided, defaults to the currently cached tenant ID.
-        This enables multi-tenant caching support.
-
-    .PARAMETER ExactTenant
-        Uses the supplied tenant key exactly. An empty TenantId selects the unscoped key.
-    .EXAMPLE
-        Get-XdrCache -CacheKey "XdrEndpointDeviceModels"
-        Retrieves the cached device models for the current tenant if they exist.
-
-    .EXAMPLE
-        Get-XdrCache -CacheKey "XdrEndpointDeviceModels" -TenantId "12345678-1234-1234-1234-123456789012"
-        Retrieves the cached device models for a specific tenant.
-
-    .EXAMPLE
-        $cache = Get-XdrCache -CacheKey "XdrEndpointDeviceModels" -ErrorAction SilentlyContinue
-        if ($cache.NotValidAfter -gt (Get-Date)) { return $cache.Value }
-        Retrieves cached data and checks if it's still valid.
-    #>
+function Get-XdrCache {
     [CmdletBinding()]
-    param (
-        [Parameter(Mandatory = $true)]
-        [string]$CacheKey,
+    param([Parameter(Mandatory)][string]$CacheKey, [string]$TenantId, [switch]$ExactTenant)
 
-        [Parameter()]
-        [string]$TenantId,
+    if ($null -eq $script:XdrCacheStore) { return }
+    $key = Get-XdrCacheKey $CacheKey $TenantId -ExactTenant:$ExactTenant
+    $slot = $script:XdrCacheStore[$key]
+    # Selectors and renewal deadlines remain observable even after expiry.
+    if ($CacheKey -in 'XdrTenantId', 'XsrfToken') { return $slot }
+    if ($slot.Entry.NotValidAfter -gt [datetime]::Now -and $slot.Entry.Origin -eq (Get-XdrPortalBaseUrl)) {
+        return $slot.Entry
+    }
+}
 
-        [switch]$ExactTenant
-    )
-
-    process {
-        # Get current tenant ID if not provided and cache key is not XdrTenantId itself
-        if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne "XdrTenantId") {
-            $cachedTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-            if ($cachedTenantId) {
-                $TenantId = $cachedTenantId.Value
-                Write-Verbose "Using cached tenant ID: $TenantId"
-            }
-        }
-
-        # Build the full cache key with tenant ID prefix
-        $fullCacheKey = if ($TenantId) {
-            "${TenantId}_${CacheKey}"
-        } else {
-            $CacheKey
-        }
-
-        if (-not $script:XdrCacheStore) {
-            Write-Verbose "Cache store does not exist"
-            throw "Cache store is not initialized. Cache key '$fullCacheKey' not found."
-        }
-
-        if ($script:XdrCacheStore.ContainsKey($fullCacheKey)) {
-            Write-Verbose "Cache hit for key: $fullCacheKey"
-            return $script:XdrCacheStore[$fullCacheKey]
-        } else {
-            Write-Verbose "Cache miss for key: $fullCacheKey"
-        }
+function New-XdrCacheEntry {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute("PSUseShouldProcessForStateChangingFunctions", "", Justification = "Constructs a value only")]
+    [CmdletBinding()]
+    param($Value, [int]$TTLMinutes, [string]$Origin)
+    $now = [datetime]::Now
+    [pscustomobject]@{
+        Value = $Value
+        CachedAt = $now
+        NotValidAfter = $now.AddMinutes($TTLMinutes)
+        Origin = $Origin
     }
 }
 
 function Set-XdrCache {
-    <#
-    .SYNOPSIS
-        Sets a value in the XDR cache store with a time-to-live (TTL).
-
-    .DESCRIPTION
-        Stores a value in the cache with a specified cache key and TTL in minutes. The cached object includes the value and an expiration timestamp.
-        Supports multi-tenant caching by incorporating the tenant ID into the cache key.
-        Null values are skipped to avoid persisting empty cache entries that mask subsequent refresh attempts.
-
-    .PARAMETER CacheKey
-        The unique key to identify the cached item.
-
-    .PARAMETER Value
-        The value to store in the cache. If the value is $null, the cache write is skipped.
-
-    .PARAMETER TTLMinutes
-        The time-to-live in minutes for the cached item. After this time, the cache is considered expired.
-
-    .PARAMETER TenantId
-        The Tenant ID to use for the cache key. If not provided, defaults to the currently cached tenant ID.
-        This enables multi-tenant caching support.
-
-    .PARAMETER ExactTenant
-        Uses the supplied tenant key exactly. An empty TenantId selects the unscoped key.
-    .EXAMPLE
-        Set-XdrCache -CacheKey "XdrEndpointDeviceModels" -Value $deviceModels -TTLMinutes 15
-        Caches device models for the current tenant for 15 minutes.
-
-    .EXAMPLE
-        Set-XdrCache -CacheKey "TenantInfo" -Value $tenantData -TTLMinutes 60 -TenantId "12345678-1234-1234-1234-123456789012"
-        Caches tenant information for a specific tenant for 1 hour.
-    #>
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'No state is changed outside of the current session')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'In-memory cache only')]
     [CmdletBinding()]
-    param (
-        [Parameter(Mandatory = $true)]
-        [string]$CacheKey,
-
-        [AllowNull()]
-        [Parameter(Mandatory = $true)]
-        [object]$Value,
-
-        [Parameter(Mandatory = $true)]
-        [int]$TTLMinutes,
-
-        [Parameter()]
+    param(
+        [Parameter(Mandatory)][string]$CacheKey,
+        [Parameter(Mandatory)][AllowNull()]$Value,
+        [Parameter(Mandatory)][int]$TTLMinutes,
         [string]$TenantId,
-
         [switch]$ExactTenant
     )
 
-    process {
-        if ($null -eq $Value) {
-            Write-Verbose "Skipping cache write for key '$CacheKey' because the value is null"
-            return
-        }
-
-        # Get current tenant ID if not provided and cache key is not XdrTenantId itself
-        if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne "XdrTenantId") {
-            $cachedTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-            if ($cachedTenantId) {
-                $TenantId = $cachedTenantId.Value
-                Write-Verbose "Using cached tenant ID: $TenantId"
-            }
-        }
-
-        # Build the full cache key with tenant ID prefix
-        $fullCacheKey = if ($TenantId) {
-            "${TenantId}_${CacheKey}"
-        } else {
-            $CacheKey
-        }
-
-        # Initialize cache store if it doesn't exist
-        if (-not $script:XdrCacheStore) {
-            Write-Verbose "Initializing XDR cache store"
-            $script:XdrCacheStore = @{}
-        }
-
-        $cacheObject = [PSCustomObject]@{
-            Value         = $Value
-            CachedAt      = Get-Date
-            NotValidAfter = (Get-Date).AddMinutes($TTLMinutes)
-        }
-
-        $script:XdrCacheStore[$fullCacheKey] = $cacheObject
-        Write-Verbose "Cached key '$fullCacheKey' with TTL of $TTLMinutes minutes (valid until $($cacheObject.NotValidAfter))"
+    if ($null -eq $Value) { return }
+    if ($null -eq $script:XdrCacheStore) { $script:XdrCacheStore = @{} }
+    $key = Get-XdrCacheKey $CacheKey $TenantId -ExactTenant:$ExactTenant
+    $entry = New-XdrCacheEntry -Value $Value -TTLMinutes $TTLMinutes -Origin (Get-XdrPortalBaseUrl)
+    if ($CacheKey -in 'XdrTenantId', 'XsrfToken') {
+        $script:XdrCacheStore[$key] = $entry
+    } else {
+        $script:XdrCacheStore[$key] = @{ Entry = $entry; Revoked = $false; PendingFill = $null }
     }
 }
 
 function Clear-XdrCache {
-    <#
-    .SYNOPSIS
-        Clears cached values from the XDR cache store.
-
-    .DESCRIPTION
-        Removes cached items from the cache store. Can clear a specific cache key, all cache items for a tenant, or all cached items.
-        Supports multi-tenant caching by incorporating the tenant ID into the cache key.
-
-    .PARAMETER CacheKey
-        The unique key of the cached item to remove. If not specified along with TenantId, all cache items will be cleared.
-
-    .PARAMETER TenantId
-        The Tenant ID to use for the cache key. If not provided, defaults to the currently cached tenant ID.
-        If provided without CacheKey, clears all cache entries for that tenant.
-        This enables multi-tenant caching support.
-
-    .PARAMETER ExactTenant
-        For a named cache key, uses the supplied tenant exactly. An empty TenantId selects the unscoped key.
-    .EXAMPLE
-        Clear-XdrCache -CacheKey "XdrEndpointDeviceModels"
-        Clears only the cached device models for the current tenant.
-
-    .EXAMPLE
-        Clear-XdrCache -CacheKey "XdrEndpointDeviceModels" -TenantId "12345678-1234-1234-1234-123456789012"
-        Clears the cached device models for a specific tenant.
-
-    .EXAMPLE
-        Clear-XdrCache -TenantId "12345678-1234-1234-1234-123456789012"
-        Clears all cached items for a specific tenant.
-
-    .EXAMPLE
-        Clear-XdrCache
-        Clears all cached items from the cache store.
-    #>
     [CmdletBinding()]
-    param (
-        [Parameter()]
-        [string]$CacheKey,
-
-        [Parameter()]
-        [string]$TenantId,
-
-        [switch]$ExactTenant
+    param(
+        [string]$CacheKey, [string]$TenantId, [switch]$ExactTenant,
+        [switch]$IncludeVariants, [switch]$Revoke
     )
 
-    process {
-        if (-not $script:XdrCacheStore) {
-            Write-Verbose "Cache store does not exist, nothing to clear"
-            return
-        }
-
-        if ($CacheKey) {
-            # Get current tenant ID if not provided and cache key is not XdrTenantId itself
-            if (-not $ExactTenant -and -not $TenantId -and $CacheKey -ne "XdrTenantId") {
-                $cachedTenantId = Get-XdrCache -CacheKey "XdrTenantId" -ErrorAction SilentlyContinue
-                if ($cachedTenantId) {
-                    $TenantId = $cachedTenantId.Value
-                    Write-Verbose "Using cached tenant ID: $TenantId"
-                }
-            }
-
-            # Build the full cache key with tenant ID prefix
-            $fullCacheKey = if ($TenantId) {
-                "${TenantId}_${CacheKey}"
-            } else {
-                $CacheKey
-            }
-
-            if ($script:XdrCacheStore.ContainsKey($fullCacheKey)) {
-                $script:XdrCacheStore.Remove($fullCacheKey)
-                Write-Verbose "Cleared cache key: $fullCacheKey"
-            } else {
-                Write-Verbose "Cache key '$fullCacheKey' not found"
-            }
-        } elseif ($TenantId) {
-            # Clear all cache entries for the specified tenant
-            $tenantPrefix = "${TenantId}_"
-            $keysToRemove = @($script:XdrCacheStore.Keys | Where-Object { $_ -like "${tenantPrefix}*" })
-            foreach ($key in $keysToRemove) {
-                $script:XdrCacheStore.Remove($key)
-                Write-Verbose "Cleared cache key: $key"
-            }
-            if ($keysToRemove.Count -gt 0) {
-                Write-Verbose "Cleared $($keysToRemove.Count) cache entries for tenant: $TenantId"
-            } else {
-                Write-Verbose "No cache entries found for tenant: $TenantId"
-            }
-        } else {
-            # Clear all cache entries
-            $script:XdrCacheStore.Clear()
-            Write-Verbose "Cleared all cache entries"
+    $key = Get-XdrCacheKey $CacheKey $TenantId -ExactTenant:$ExactTenant
+    $revoking = $Revoke -or -not $CacheKey
+    $keys = @{}
+    if ($CacheKey) { $keys[$key] = $true }
+    if (-not $CacheKey -or $IncludeVariants) {
+        foreach ($name in $script:XdrCacheStore.psbase.Keys) { $keys[$name] = $true }
+        if ($revoking) {
+            foreach ($name in $script:XdrCacheRevocations.psbase.Keys) { $keys[$name] = $true }
         }
     }
+    foreach ($name in $keys.psbase.Keys) {
+        if ($CacheKey) {
+            if ($name -ne $key -and -not $name.StartsWith("$key/", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        } elseif ($TenantId -and -not $name.StartsWith("${TenantId}_", [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        if ($revoking) {
+            $script:XdrCacheRevocations[$name] = [long]$script:XdrCacheRevocations[$name] + 1L
+        }
+        if ($null -ne $script:XdrCacheStore) {
+            $slot = $script:XdrCacheStore[$name]
+            if ($revoking -and $slot -is [hashtable]) { $slot.Revoked = $true }
+            $script:XdrCacheStore.Remove($name)
+        }
+    }
+    if (-not $CacheKey -and -not $TenantId) { $script:XdrCacheRevocations = @{} }
+}
+
+function Open-XdrCacheSlot {
+    param([string]$FullKey, [string]$Origin, [switch]$Force, [switch]$EvictOnForce)
+
+    if ($null -eq $script:XdrCacheStore) { $script:XdrCacheStore = @{} }
+    $slot = $script:XdrCacheStore[$FullKey]
+    if ($slot -and $Force -and $EvictOnForce) { $slot.Entry = $null }
+    if (-not $slot) {
+        $slot = @{ Entry = $null; Revoked = $false; PendingFill = $null }
+        $script:XdrCacheStore[$FullKey] = $slot
+    }
+    # Register even version zero so tenant and variant clears find detached keys.
+    if (-not $script:XdrCacheRevocations.ContainsKey($FullKey)) { $script:XdrCacheRevocations[$FullKey] = 0L }
+    $read = @{ FullKey = $FullKey; Origin = $Origin; Slot = $slot; RevocationVersion = [long]$script:XdrCacheRevocations[$FullKey] }
+    if (-not $Force -and $slot.Entry.NotValidAfter -gt [datetime]::Now -and $slot.Entry.Origin -eq $Origin) {
+        $read.Entry = $slot.Entry
+    } else {
+        # A retaining refresh owns the fill, never the published value.
+        $read.Token = [object]::new()
+        $slot.PendingFill = $read.Token
+    }
+    $read
+}
+
+function Complete-XdrCacheSlot {
+    param($Read, $Value, [int]$TTLMinutes, [switch]$Release)
+
+    $slot = $Read.Slot
+    if ($slot.Revoked -or -not $script:XdrCacheStore -or
+        -not [object]::ReferenceEquals($script:XdrCacheStore[$Read.FullKey], $slot) -or
+        -not [object]::ReferenceEquals($slot.PendingFill, $Read.Token)) {
+        if ($Release) { return }
+        throw 'The cached read was superseded. Start a new invocation.'
+    }
+    if ($Release) {
+        if ($null -eq $slot.Entry) { $script:XdrCacheStore.Remove($Read.FullKey) }
+    } else {
+        $slot.Entry = New-XdrCacheEntry -Value $Value -TTLMinutes $TTLMinutes -Origin $Read.Origin
+        $Read.Entry = $slot.Entry
+        $Read.RevocationVersion = [long]$script:XdrCacheRevocations[$Read.FullKey]
+    }
+    $slot.PendingFill = $null
 }
 
 function Get-XdrRequestCacheFingerprint {
@@ -284,5 +166,7 @@ function Get-XdrRequestCacheFingerprint {
     )
 
     $bytes = [Text.Encoding]::UTF8.GetBytes("$Method`n$Uri`n$Body")
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
 }

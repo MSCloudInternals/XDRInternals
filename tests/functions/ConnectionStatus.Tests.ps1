@@ -2,22 +2,31 @@
     InModuleScope XDRInternals {
         BeforeEach {
             . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
-            $originalSession = $script:session
-            $originalHeaders = $script:headers
-            $originalProfile = $script:XdrRetainedBrowserProfilePath
+            $prior = @{}
+            $prior.Connection = $script:XdrConnection
+            $prior.Session = $script:session
+            $prior.Headers = $script:headers
+            $prior.Cache = $script:XdrCacheStore
+            $prior.Profile = $script:XdrRetainedBrowserProfilePath
+            $script:XdrConnection = $null
             $script:session = $null
             $script:headers = $null
+            $script:XdrCacheStore = @{}
             $script:XdrRetainedBrowserProfilePath = $null
             $tenant = '8612f621-73ca-4c12-973c-0da732bc44c2'
-            $profile = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
+            $fixtureProfile = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
 
             Mock Set-XdrCache {}
             Mock Clear-XdrCache {}
+            Mock Invoke-RestMethod { @{ AuthInfo = @{ TenantId = $tenant } } } -ParameterFilter {
+                $Uri -eq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
+                $Headers['X-XSRF-TOKEN'] -ceq 'fixture-xsrf'
+            }
             Mock Invoke-XdrBrowserAuthentication {
                 [pscustomobject]@{
                     SccAuthCookieValue  = 'fixture-cookie'
                     XsrfToken           = 'fixture-xsrf'
-                    RetainedProfilePath = if (-not $PrivateSession) { $profile }
+                    RetainedProfilePath = if (-not $PrivateSession) { $fixtureProfile }
                 }
             }
             Mock Invoke-XdrSsoAuthentication {
@@ -25,15 +34,17 @@
                     SccAuthCookieValue = 'fixture-cookie'
                     XsrfToken          = 'fixture-xsrf'
                     SelectedTenantId   = $tenant
-                    ProfilePath        = $profile
+                    ProfilePath        = $fixtureProfile
                 }
             }
         }
 
         AfterEach {
-            $script:session = $originalSession
-            $script:headers = $originalHeaders
-            $script:XdrRetainedBrowserProfilePath = $originalProfile
+            $script:XdrCacheStore = $prior.Cache
+            $script:XdrConnection = $prior.Connection
+            $script:session = $prior.Session
+            $script:headers = $prior.Headers
+            $script:XdrRetainedBrowserProfilePath = $prior.Profile
             $connectionHttp.Unexpected | Should -BeFalse
         }
 
@@ -49,17 +60,17 @@
         }
 
         It 'reports a retained browser profile across session resets and detects its removal' {
-            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $profile
+            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $fixtureProfile
             (Get-XdrConnectionStatus).ConnectionConfigured | Should -BeTrue
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
             Set-XdrConnectionSettings -ResetWebSession
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
-            Remove-Item -LiteralPath $profile
+            Remove-Item -LiteralPath $fixtureProfile
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeFalse
         }
 
         It 'does not carry a retained profile into a private browser connection' {
-            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $profile
+            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $fixtureProfile
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
             Connect-XdrByBrowser -TenantId $tenant -PrivateSession
             (Get-XdrConnectionStatus).ConnectionConfigured | Should -BeTrue
@@ -67,7 +78,7 @@
         }
 
         It 'reports a retained SSO profile, then clears it at manual replacement even with the same cookie' {
-            Connect-XdrBySSO -TenantId $tenant -ProfilePath $profile
+            Connect-XdrBySSO -TenantId $tenant -ProfilePath $fixtureProfile
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
             Set-XdrConnectionSettings -SccAuth 'fixture-cookie' -Xsrf 'fixture-xsrf' -TenantId $tenant
             (Get-XdrConnectionStatus).ConnectionConfigured | Should -BeTrue
@@ -75,7 +86,8 @@
         }
 
         It 'preserves the previous status if replacement fails before committing a connection' {
-            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $profile
+            Connect-XdrByBrowser -TenantId $tenant -ProfilePath $fixtureProfile
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1
             Mock Invoke-RestMethod -ParameterFilter {
                 ($null -eq $Method -or $Method -eq 'Get') -and $ErrorAction -eq 'Stop' -and
                     [string]$Uri -ceq 'https://security.microsoft.com/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true' -and
@@ -84,7 +96,10 @@
             } -MockWith { throw 'Unexpected network request' }
             { Set-XdrConnectionSettings -SccAuth 'new-cookie' -Xsrf 'fixture-xsrf' -ErrorAction Stop } |
                 Should -Throw '*Unexpected network request*'
-            Should -Invoke Invoke-RestMethod -Exactly -Times 1
+            Should -Invoke Invoke-RestMethod -Exactly -Times 2
+            Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter {
+                $WebSession.Cookies.GetCookies([uri]'https://security.microsoft.com/')['sccauth'].Value -ceq 'new-cookie'
+            }
             (Get-XdrConnectionStatus).ConnectionConfigured | Should -BeTrue
             (Get-XdrConnectionStatus).RetainedBrowserProfileAvailable | Should -BeTrue
         }

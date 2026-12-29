@@ -44,23 +44,10 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrIdentityAlertThreshold" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Identity alert threshold configuration"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrIdentityAlertThreshold"
-        } else {
-            Write-Verbose "XDR Identity alert threshold configuration cache is missing or expired"
-        }
-
-        # Alert name mapping from internal names to friendly titles
+    Invoke-XdrPortalRead -Path '/apiproxy/aatp/api/alertthresholds/withExpiry' -AllowLegacyRouting `
+        -CacheKey XdrIdentityAlertThreshold -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -ErrorContext 'Failed to retrieve Identity alert threshold configuration' -NonTerminatingError -Transform {
+        param($result)
         $alertNameMap = @{
             "AbnormalSensitiveGroupMembershipChangeSecurityAlert" = "Suspicious additions to sensitive groups"
             "AdfsDistributedKeyManagerReadSecurityAlert"          = "Suspected AD FS DKM key read"
@@ -75,42 +62,13 @@
             "SamrReconnaissanceSecurityAlert"                     = "User and Group membership reconnaissance (SAMR)"
         }
 
-        try {
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/aatp/api/alertthresholds/withExpiry"
-            Write-Verbose "Retrieving XDR Identity alert threshold configuration"
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-        } catch {
-            Write-Error "Failed to retrieve Identity alert threshold configuration: $_"
-            return
-        }
-
-        # Output test mode status as verbose information
-        if ($result.IsRecommendedTestModeEnabled) {
-            Write-Verbose "Recommended test mode is enabled"
-        } else {
-            Write-Verbose "Recommended test mode is not enabled"
-        }
-
-        # Enhance alert thresholds with friendly names
         if ($result.AlertThresholds) {
             foreach ($alert in $result.AlertThresholds) {
-                $friendlyName = $alertNameMap[$alert.AlertName]
-                if ($friendlyName) {
-                    $alert | Add-Member -MemberType NoteProperty -Name "AlertTitle" -Value $friendlyName -Force
-                } else {
-                    # Fallback to original name if no mapping exists
-                    $alert | Add-Member -MemberType NoteProperty -Name "AlertTitle" -Value $alert.AlertName -Force
-                }
+                $title = $alertNameMap[$alert.AlertName]
+                if (-not $title) { $title = $alert.AlertName }
+                $alert | Add-Member -MemberType NoteProperty -Name AlertTitle -Value $title -Force
             }
-            Write-Verbose "Retrieved $($result.AlertThresholds.Count) alert threshold configurations"
         }
-
-        # Cache and return only the AlertThresholds array
-        Set-XdrCache -CacheKey "XdrIdentityAlertThreshold" -Value $result.AlertThresholds -TTLMinutes 30
-        return $result.AlertThresholds
-    }
-
-    end {
-
+        return ,$result.AlertThresholds
     }
 }

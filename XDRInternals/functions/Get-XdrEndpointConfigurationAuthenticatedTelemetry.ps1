@@ -28,33 +28,7 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        if ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-        } else {
-            $currentCacheValue = Get-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry" -ErrorAction SilentlyContinue
-            if ($currentCacheValue.NotValidAfter -gt (Get-Date)) {
-                Write-Verbose "Using cached GetXdrEndpointConfigurationAuthenticatedTelemetry data"
-                return $currentCacheValue.Value
-            }
-            Write-Verbose "GetXdrEndpointConfigurationAuthenticatedTelemetry cache is missing or expired"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense"
-        Write-Verbose "Retrieving Defender for Endpoint Authenticated Telemetry configuration"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            Set-XdrCache -CacheKey "GetXdrEndpointConfigurationAuthenticatedTelemetry" -Value $result -TTLMinutes 30
-            return $result
-        } catch {
-            Write-Error "Failed to retrieve authenticated telemetry configuration: $_"
-        }
-    }
-
-    end {
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/responseApiPortal/senseauth/allownonauthsense' -AllowLegacyRouting `
+        -CacheKey GetXdrEndpointConfigurationAuthenticatedTelemetry -TTLMinutes 30 -Force:$Force `
+        -ErrorContext 'Failed to retrieve authenticated telemetry configuration' -NonTerminatingError
 }

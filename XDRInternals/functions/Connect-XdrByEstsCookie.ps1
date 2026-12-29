@@ -71,42 +71,6 @@
             }
         }
 
-        $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-        $session.UserAgent = $UserAgent
-        # Bootstrap the session by making an initial request to login.microsoftonline.com
-        $null = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 99 -ErrorAction SilentlyContinue -WebSession $session -Method Get -Uri "https://login.microsoftonline.com/error" -Verbose:$false
-
-        foreach ($cookieName in @('ESTSAUTH', 'ESTSAUTHPERSISTENT')) {
-            $cookie = [System.Net.Cookie]::new($cookieName, $EstsAuthCookieValue)
-            $session.Cookies.Add('https://login.microsoftonline.com/', $cookie)
-        }
-        $SessionCookies = $session.Cookies.GetCookies('https://login.microsoftonline.com') | Select-Object -ExpandProperty Name
-        Write-Verbose "Session cookies: $( $SessionCookies -join ', ' )"
-
-        # Invoke a GET request to security.microsoft.com to initiate the authentication flow
-        if ($TenantId) {
-            $SecurityPortalUri = "https://security.microsoft.com/" + "?tid=$TenantId"
-        } else {
-            $SecurityPortalUri = "https://security.microsoft.com/"
-        }
-        Write-Verbose "Initiating authentication flow to $SecurityPortalUri"
-        $SecurityPortal = Invoke-WebRequest -UseBasicParsing -ErrorAction SilentlyContinue -WebSession $session -Method Get -Uri $SecurityPortalUri -Verbose:$false
-
-        $body = Get-XdrSecurityPortalFormBody -Response $SecurityPortal
-        if (-not $body) {
-            $authState = Get-XdrAuthStateFromResponse -Response $SecurityPortal
-            if ([string]$authState.sErrorCode -eq '50058') {
-                throw 'Session information is not sufficient for single-sign-on.'
-            }
-            if ($authState.sErrorCode -is [string] -and $authState.sErrorCode -cmatch '\A[0-9]{5,8}\z') {
-                throw "Authentication flow failed with error code: $($authState.sErrorCode). Please verify the ESTSAUTH cookie value."
-            }
-            throw 'Failed to complete authentication flow. Please verify the ESTSAUTH cookie value.'
-        }
-
-        $null = Complete-XdrSecurityPortalFormPost -Body $body -Session $session -PortalUri $SecurityPortalUri
-        Write-Host "Successfully obtained XDR session cookies."
-        # Save session and headers in script scope
-        Set-XdrConnectionSettings -WebSession $session
+        Connect-XdrEstsSession -EstsAuthCookieValue $EstsAuthCookieValue -TenantId $TenantId -UserAgent $UserAgent
     }
 }

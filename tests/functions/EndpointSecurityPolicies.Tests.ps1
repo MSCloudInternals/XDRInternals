@@ -130,7 +130,7 @@ Describe 'Endpoint security policies' -Tag 'Functions', 'Endpoint' {
         Mock Invoke-XdrPortalRequest { @{ policiesDetails = @(@{ id = 17 }) } } -ModuleName XDRInternals
         $null = Get-XdrEndpointSecurityPolicy -Platform Linux
         InModuleScope XDRInternals {
-            $script:XdrCacheStore['tenant-a_XdrEndpointSecurityPolicy_Linux'].NotValidAfter = (Get-Date).ToUniversalTime().AddDays(-1)
+            (Get-XdrCache -CacheKey XdrEndpointSecurityPolicy_Linux -TenantId tenant-a).NotValidAfter = (Get-Date).ToUniversalTime().AddDays(-1)
         }
         (Get-XdrEndpointSecurityPolicy -Platform Linux).id | Should -Be 17
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Times 2 -Exactly

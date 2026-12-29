@@ -34,7 +34,7 @@
             [Convert]::ToHexString($authenticatorData, 33, 4)
         }
         function Assert-NoFixtureDefenderSession {
-            Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 0 -Exactly
+            Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 0 -Exactly
         }
         function Add-FixtureResponse($Response) {
             $global:XdrPasskeyFixture.responses.Enqueue($Response)
@@ -60,7 +60,7 @@
         Mock New-XdrPasskeySignature { @{ClientData=[byte[]]@(1,2);Signature=[byte[]]@(3,4)} } -ModuleName XDRInternals
         Mock Get-XdrKeyVaultAccessToken { 'fixture-vault-token' } -ModuleName XDRInternals
         Mock Invoke-RestMethod { throw 'Unexpected REST request in offline fixture.' } -ModuleName XDRInternals
-        Mock Connect-XdrByEstsCookie { 'defender-handoff' } -ModuleName XDRInternals
+        Mock Connect-XdrEstsSession { 'defender-handoff' } -ModuleName XDRInternals
         Mock Invoke-WebRequest {
             $capturedBody = if ($null -ne $Body) { @{} + $Body }
             $global:XdrPasskeyFixture.requests.Add(@{Uri=[string]$Uri;Method=$Method;Body=$capturedBody;Limit=$MaximumRedirection})
@@ -81,7 +81,7 @@
         Add-FixtureResponse (New-PasskeyResponse)
         Invoke-FixturePasskey | Should -BeExactly 'defender-handoff'
         Should -Invoke Invoke-WebRequest -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $Uri -like '*common/login?sso_reload=true' }
-        Should -Invoke Connect-XdrByEstsCookie -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $EstsAuthCookieValue -ceq 'fixture-cookie' }
+        Should -Invoke Connect-XdrEstsSession -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter { $EstsAuthCookieValue -ceq 'fixture-cookie' }
     }
 
     It 'preserves the assertion counter and creates no counter files for <Label>' -ForEach @(

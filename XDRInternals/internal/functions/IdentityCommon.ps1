@@ -69,31 +69,27 @@
     )
 
     process {
-        if ($null -eq $ExecutionContext.SessionState.PSVariable.GetValue('script:headers')) {
+        if ($IncludeTenantId) {
+            # The shared lookup validates routing without a verbose callback between the two reads.
+            $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+            $sourceHeaders = $connection.Headers
+            $tenantId = $connection.CacheTenantSelector
+        } else {
+            $sourceHeaders = $ExecutionContext.SessionState.PSVariable.GetValue('script:headers')
+        }
+        if ($null -eq $sourceHeaders) {
             throw 'XDR connection headers are not initialized. Run Set-XdrConnectionSettings first.'
         }
 
         $mdiHeaders = @{}
-        foreach ($key in $script:headers.Keys) {
-            $mdiHeaders[$key] = $script:headers[$key]
+        foreach ($key in $sourceHeaders.Keys) {
+            $mdiHeaders[$key] = $sourceHeaders[$key]
         }
 
-        if ($IncludeTenantId) {
-            $tenantId = $null
-            $tenantIdCache = Get-XdrCache -CacheKey 'XdrTenantId' -ErrorAction SilentlyContinue
-            if ($null -ne $tenantIdCache) {
-                if ($tenantIdCache -is [string]) {
-                    $tenantId = $tenantIdCache
-                } elseif ($tenantIdCache.PSObject.Properties['Value']) {
-                    $tenantId = [string]$tenantIdCache.Value
-                }
-            }
-
-            if (-not [string]::IsNullOrWhiteSpace($tenantId)) {
-                $mdiHeaders['tenant-id'] = $tenantId
-                if (-not $mdiHeaders.ContainsKey('x-tid')) {
-                    $mdiHeaders['x-tid'] = $tenantId
-                }
+        if ($IncludeTenantId -and -not [string]::IsNullOrWhiteSpace($tenantId)) {
+            $mdiHeaders['tenant-id'] = $tenantId
+            if (-not $mdiHeaders.ContainsKey('x-tid')) {
+                $mdiHeaders['x-tid'] = $tenantId
             }
         }
 

@@ -1598,7 +1598,8 @@ function Invoke-XdrPortalRead {
         [switch]$Force, [switch]$EvictOnForce, [switch]$AllowLegacyRouting, [string[]]$EvictKeys,
         [string[]]$FilterName, [string]$NameProperty = 'name',
         [string]$ErrorContext, [switch]$NonTerminatingError, [string]$WarningOnError,
-        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, $Connection
+        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, $Connection,
+        [System.Management.Automation.PSCmdlet]$ErrorWriter
     )
 
     if (-not $Connection) { $Connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting }
@@ -1639,8 +1640,19 @@ function Invoke-XdrPortalRead {
             }
         } catch {
             # Revoke denied readers while even an evicted slot is still discoverable.
+            $generationBeforeDenial = [long]$script:XdrConnection.Generation
             Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
+            # A 401 can clear this read's own session. A prior connection change still terminates.
+            $clearedByDenial = $generationBeforeDenial -ne [long]$script:XdrConnection.Generation
+            if ($ErrorWriter) {
+                if (-not $clearedByDenial) { Assert-XdrPortalConnection $Connection }
+                # Report through the public cmdlet so its error ID and ErrorAction apply.
+                $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_")
+                $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
+                    $failure, $failure.GetType().FullName, [System.Management.Automation.ErrorCategory]::NotSpecified, $null))
+                return
+            }
             if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
             Assert-XdrPortalConnection $Connection
             if ($WarningOnError) { Write-Warning $WarningOnError; return $null }

@@ -46,7 +46,7 @@
         EvictOnForce = $true
         AllowLegacyRouting = $true
         ErrorContext = 'Failed to retrieve asset rule management configuration'
-        NonTerminatingError = $true
+        ErrorWriter = $PSCmdlet
         Transform = {
             param($response)
             $readState.Fresh = $true

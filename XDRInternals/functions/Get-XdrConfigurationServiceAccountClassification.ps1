@@ -31,5 +31,5 @@
 
     Invoke-XdrPortalRead -Path '/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall' -AllowLegacyRouting `
         -CacheKey XdrConfigurationServiceAccountClassification -TTLMinutes 30 -Force:$Force -EvictOnForce -PreserveEmptyOutput `
-        -ErrorContext 'Failed to retrieve service account classification rules' -NonTerminatingError
+        -ErrorContext 'Failed to retrieve service account classification rules' -ErrorWriter $PSCmdlet
 }

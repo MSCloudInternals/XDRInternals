@@ -32,7 +32,7 @@
 
     Invoke-XdrPortalRead -Path '/apiproxy/mtp/alertsApiService/workloads/disabled?includeDetails=true' -AllowLegacyRouting `
         -CacheKey XdrAlertServiceSettings -TTLMinutes 30 -Force:$Force -EvictOnForce `
-        -ErrorContext 'Failed to retrieve alert service settings' -NonTerminatingError -Transform {
+        -ErrorContext 'Failed to retrieve alert service settings' -ErrorWriter $PSCmdlet -Transform {
             param($response)
             $settings = foreach ($property in $response.PSObject.Properties) {
                 $workload = $property.Value

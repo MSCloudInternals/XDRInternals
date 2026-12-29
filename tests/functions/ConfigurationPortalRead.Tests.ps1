@@ -6,6 +6,8 @@
             $state.Saved = @{
                 Headers = $script:headers
                 Session = $script:session
+                Connection = $script:XdrConnection
+                Profile = $script:XdrRetainedBrowserProfilePath
                 Cache = $script:XdrCacheStore
                 Revocations = $script:XdrCacheRevocations
             }
@@ -30,6 +32,8 @@
         }
 
         AfterEach {
+            $script:XdrConnection = $state.Saved.Connection
+            $script:XdrRetainedBrowserProfilePath = $state.Saved.Profile
             $script:headers = $state.Saved.Headers
             $script:session = $state.Saved.Session
             $script:XdrCacheStore = $state.Saved.Cache
@@ -87,6 +91,24 @@
             @{ command = 'Get-XdrConfigurationAssetRuleManagement' }
             @{ command = 'Get-XdrConfigurationServiceAccountClassification' }
         ) {
+            It 'reports HTTP <status> through the public getter and clears only an unauthorized session' -ForEach @(
+                @{ status = 401 }
+                @{ status = 403 }
+                @{ status = 500 }
+            ) {
+                $state.Status = $status
+                Mock Invoke-XdrPortalRequest {
+                    $failure = [InvalidOperationException]::new('request failed')
+                    $failure.Data['XdrHttpStatusCode'] = $state.Status
+                    throw $failure
+                }
+                $rows = @(& $command -ErrorAction SilentlyContinue -ErrorVariable problems)
+                $rows.Count | Should -Be 0
+                $problems[-1].FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$command"
+                $problems[-1].Exception.Message | Should -BeLike 'Failed to retrieve *request failed*'
+                ($null -eq $script:session) | Should -Be ($status -eq 401)
+            }
+
             It 'isolates nested caller edits on both fresh and warm reads' {
                 foreach ($pass in 1, 2, 3) {
                     $rows = @(& $command -ErrorAction Stop)

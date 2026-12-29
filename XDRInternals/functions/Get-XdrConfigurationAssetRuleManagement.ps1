@@ -37,19 +37,35 @@
         [string[]]$Name
     )
 
-    # Historically only a fresh retrieval wrapped wildcard errors in the cmdlet's error context.
     $readState = @{ Fresh = $false }
-    $context = 'Failed to retrieve asset rule management configuration'
+    $options = @{
+        Path = '/apiproxy/mtp/ndr/rulesengine/rules'
+        CacheKey = 'XdrAssetRuleManagementConfiguration'
+        TTLMinutes = 30
+        Force = $Force
+        EvictOnForce = $true
+        AllowLegacyRouting = $true
+        ErrorContext = 'Failed to retrieve asset rule management configuration'
+        NonTerminatingError = $true
+        Transform = {
+            param($response)
+            $readState.Fresh = $true
+            return ,$response.rules
+        }
+    }
+    if (-not $Name) {
+        Invoke-XdrPortalRead @options
+        return
+    }
+
+    # Stream matches so a later invalid wildcard cannot discard earlier results.
     try {
-        Invoke-XdrPortalRead -Path '/apiproxy/mtp/ndr/rulesengine/rules' -AllowLegacyRouting `
-            -CacheKey XdrAssetRuleManagementConfiguration -TTLMinutes 30 -Force:$Force -EvictOnForce `
-            -FilterName $Name -NameProperty ruleName -ErrorContext $context -NonTerminatingError -Transform {
-                param($response)
-                $readState.Fresh = $true
-                return ,$response.rules
-            }
+        Invoke-XdrPortalRead @options | ForEach-Object {
+            Select-XdrByNamePattern -Records $_ -Name $Name -Property ruleName
+        }
     } catch [System.Management.Automation.WildcardPatternException] {
+        # Only a fresh retrieval historically wrapped wildcard errors.
         if (-not $readState.Fresh) { throw }
-        Write-Error "${context}: $_"
+        Write-Error "$($options.ErrorContext): $_"
     }
 }

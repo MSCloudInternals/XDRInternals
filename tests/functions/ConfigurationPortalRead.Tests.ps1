@@ -61,6 +61,27 @@
             ($null -eq $rows[0]) | Should -BeTrue
         }
 
+        It 'streams prior matches before a later malformed rule pattern on both fresh and warm reads' {
+            $seen = [System.Collections.Generic.List[string]]::new()
+            Get-XdrConfigurationAssetRuleManagement -Name 'rule1','[' -ErrorAction SilentlyContinue -ErrorVariable problems |
+                ForEach-Object { $seen.Add($_.ruleName) }
+            $seen.ToArray() | Should -Be @('rule1')
+            $problems[-1].Exception.Message | Should -BeLike 'Failed to retrieve asset rule management configuration:*'
+            $seen.Clear()
+            {
+                Get-XdrConfigurationAssetRuleManagement -Name 'rule1','[' |
+                    ForEach-Object { $seen.Add($_.ruleName) }
+            } | Should -Throw
+            $seen.ToArray() | Should -Be @('rule1')
+            $state.Calls | Should -Be 1
+        }
+
+        It 'leaves the default null record behavior of existing readers unchanged' {
+            Mock Invoke-XdrPortalRequest {}
+            @(Get-XdrTenantContext).Count | Should -Be 1
+            @(Get-XdrEndpointConfigurationAuthenticatedTelemetry).Count | Should -Be 1
+        }
+
         Context '<command>' -ForEach @(
             @{ command = 'Get-XdrConfigurationAlertServiceSetting' }
             @{ command = 'Get-XdrConfigurationAssetRuleManagement' }

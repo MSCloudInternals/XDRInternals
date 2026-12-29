@@ -1598,7 +1598,7 @@ function Invoke-XdrPortalRead {
         [switch]$Force, [switch]$EvictOnForce, [switch]$AllowLegacyRouting, [string[]]$EvictKeys,
         [string[]]$FilterName, [string]$NameProperty = 'name',
         [string]$ErrorContext, [switch]$NonTerminatingError, [string]$WarningOnError,
-        [switch]$FlatChildren, [switch]$SingleObject, $Connection
+        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, $Connection
     )
 
     if (-not $Connection) { $Connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting }
@@ -1633,7 +1633,7 @@ function Invoke-XdrPortalRead {
             if ($Transform) { $value = & $Transform $value $Connection }
             Assert-XdrPortalConnection $Connection
             # Parameter binding would turn an empty pipeline into one explicit null record.
-            if ($null -eq $value -and @($value).Count -eq 0) { return }
+            if ($PreserveEmptyOutput -and $null -eq $value -and @($value).Count -eq 0) { return }
             if ($read -and $null -ne $value) {
                 Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
             }

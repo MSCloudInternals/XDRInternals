@@ -83,32 +83,8 @@
         [string[]]$Name
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrSuppressionRule" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR Suppression Rules"
-            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property RuleTitle }
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrSuppressionRule"
-        } else {
-            Write-Verbose "XDR Suppression Rules cache is missing or expired"
-        }
-        Write-Verbose "Retrieving XDR Suppression Rules"
-        try {
-            $XdrSuppressionRules = Invoke-XdrPortalRequest -Method Get -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/suppressionRulesService/suppressionRules" -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            Set-XdrCache -CacheKey "XdrSuppressionRule" -Value $XdrSuppressionRules -TTLMinutes 30
-            if ($Name) { return Select-XdrByNamePattern -Records $XdrSuppressionRules -Name $Name -Property RuleTitle }
-            return $XdrSuppressionRules
-        } catch {
-            throw "Failed to retrieve XDR Suppression Rules: $($_.Exception.Message)"
-        }
-    }
-
-    end {
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/suppressionRulesService/suppressionRules' -AllowLegacyRouting `
+        -CacheKey XdrSuppressionRule -TTLMinutes 30 -Force:$Force -EvictOnForce `
+        -FilterName $Name -NameProperty RuleTitle -EvictKeys XdrConfigurationAlertTuning `
+        -ErrorContext 'Failed to retrieve XDR Suppression Rules'
 }

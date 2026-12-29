@@ -816,11 +816,19 @@ function Get-XdrPortalSettingsObject {
     } catch {
         throw "The Defender XDR $SettingName request failed."
     }
+    ConvertFrom-XdrPortalSettingsResponse -Response $response -SettingName $SettingName -RejectPartialResponse:$RejectPartialResponse
+}
+
+function ConvertFrom-XdrPortalSettingsResponse {
+    param($Response, [string]$SettingName, [switch]$RejectPartialResponse)
+
     if ($null -eq $response) {
         throw "The Defender XDR $SettingName request failed."
     }
     if ($response.StatusCode -ne 200) {
-        throw "The Defender XDR $SettingName request returned HTTP $([int]$response.StatusCode)."
+        $failure = [InvalidOperationException]::new("The Defender XDR $SettingName request returned HTTP $([int]$response.StatusCode).")
+        $failure.Data['XdrHttpStatusCode'] = [int]$response.StatusCode
+        throw $failure
     }
 
     if ($RejectPartialResponse -and $null -ne $response.Headers) {
@@ -1347,7 +1355,8 @@ function Invoke-XdrBoundPortalRead {
         [Parameter(Mandatory)][string]$Uri,
         [ValidateSet('Get', 'Post')][string]$Method = 'Get',
         [System.Collections.IDictionary]$Headers,
-        $Body
+        $Body,
+        [switch]$RawResponse
     )
 
     Assert-XdrPortalConnection $Connection
@@ -1362,6 +1371,11 @@ function Invoke-XdrBoundPortalRead {
         }
     }
     if ($PSBoundParameters.ContainsKey('Body')) { $request.Body = $Body }
+    if ($RawResponse) {
+        # Preserve status and headers for strict response validation without logging error bodies.
+        $request.RawResponse = $true
+        $request.SkipHttpErrorCheck = $true
+    }
     $portalUri = [uri]$Connection.BaseUrl
     if ($Connection.Session.Cookies) { $before = $Connection.Session.Cookies.GetCookies($portalUri)['sccauth'].Value }
     try {

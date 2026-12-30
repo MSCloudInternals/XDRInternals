@@ -1639,14 +1639,11 @@ function Invoke-XdrPortalRead {
                 Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
             }
         } catch {
-            # Revoke denied readers while even an evicted slot is still discoverable.
-            $generationBeforeDenial = [long]$script:XdrConnection.Generation
-            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
-            # A 401 can clear this read's own session. A prior connection change still terminates.
-            $clearedByDenial = $generationBeforeDenial -ne [long]$script:XdrConnection.Generation
+            # A failed request skips the bound reader's final check. Never apply a late denial to a new tenant.
+            Assert-XdrPortalConnection $Connection
+            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($ErrorWriter) {
-                if (-not $clearedByDenial) { Assert-XdrPortalConnection $Connection }
                 # Report through the public cmdlet so its error ID and ErrorAction apply.
                 $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_")
                 $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(

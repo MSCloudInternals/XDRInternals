@@ -91,6 +91,21 @@
             @{ command = 'Get-XdrConfigurationAssetRuleManagement' }
             @{ command = 'Get-XdrConfigurationServiceAccountClassification' }
         ) {
+            It 'keeps the replacement tenant intact if a late 401 arrives after routing changes' {
+                $sessionBefore = $script:session
+                Mock Invoke-XdrPortalRequest {
+                    $script:headers = @{ 'tenant-id' = 'tenant-b'; 'x-tid' = 'tenant-b' }
+                    Set-XdrCache -CacheKey ReplacementFixture -TenantId tenant-b -Value 'preserved' -TTLMinutes 30
+                    $failure = [InvalidOperationException]::new('late denial')
+                    $failure.Data['XdrHttpStatusCode'] = 401
+                    throw $failure
+                }
+                { & $command -ErrorAction SilentlyContinue } | Should -Throw '*connection changed*'
+                [object]::ReferenceEquals($sessionBefore, $script:session) | Should -BeTrue
+                $script:headers['tenant-id'] | Should -Be 'tenant-b'
+                (Get-XdrCache -CacheKey ReplacementFixture -TenantId tenant-b).Value | Should -Be 'preserved'
+            }
+
             It 'reports HTTP <status> through the public getter and clears only an unauthorized session' -ForEach @(
                 @{ status = 401 }
                 @{ status = 403 }

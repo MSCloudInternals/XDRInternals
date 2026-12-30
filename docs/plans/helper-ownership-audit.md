@@ -185,6 +185,12 @@ Reusing the public getter for all three would introduce cache and connection pre
 
 The two MDE setters are a stronger candidate for consolidation. Both construct the same boolean POST and must invalidate the same two views. Compare the exact payload and the displayed request before extraction. Keep confirmation and the decision to read back in each caller.
 
+### Candidate for shared read handling
+
+Compare `Get-XdrVulnerabilityManagementCertificates.ps1` lines 195–260 with `Get-XdrVulnerabilityManagementExtensions.ps1` lines 172–237 on main. Both check cache eligibility, distinguish a simple count from paged results, emit total information and publish complete collections. Both already call `Invoke-XdrPaginatedPortalRequest`. Assess reuse of `Invoke-XdrPortalRead` before adding any new pagination or cache abstraction. Keep certificate-only modes, route construction, labels and public error context in their commands.
+
+The TVM owner must compare `-Top` versus full retrieval, warm count output, forced refresh, missing values, incomplete pages, late failures, 30-minute TTL and caller isolation. Start with `TvmExposurePagination.Tests.ps1`. Record this decision in the TVM slice. A change to cache behavior requires a separate review from relocating the existing pager.
+
 ## Completion evidence
 
 For each reviewed item, record the actual consumers and call sites, owning responsibility, chosen disposition, concrete rationale, test or worker evidence and revision in the change record. Close a group only when all items have a decision or an explicit owner and remaining blocker. Review multi-consumer helpers for misplaced logic separately. The five additions in the draft demonstrate why that check matters.

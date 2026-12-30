@@ -17,6 +17,8 @@ function Get-OwnershipGraph {
         $node.Edges = @{}
         $node.Dynamic = @()
         $node.Workers = @()
+        $node.References = @()
+        $node.Branches = @()
         $node.Forward = $false
         $node.Literals = @()
         $node.Shape = @()
@@ -34,7 +36,7 @@ function Get-OwnershipGraph {
         foreach ($command in $commands) {
             $target = $command.GetCommandName()
             if (!$target) {
-                $node.Dynamic += "$($command.CommandElements[0].Extent.Text)@$($command.Extent.StartLineNumber)"
+                $node.Dynamic += "$($command.CommandElements[0].GetType().Name)@$($command.Extent.StartLineNumber)"
                 continue
             }
             $target = $target -replace '^XDRInternals\\',''
@@ -51,6 +53,19 @@ function Get-OwnershipGraph {
         $node.Literals = @($body.FindAll({
             $args[0] -is [StringConstantExpressionAst] -or $args[0] -is [ExpandableStringExpressionAst]
         }, $true))
+        # A preference such as 'Invoke-Example:MaxPages' can break on rename.
+        foreach ($text in $node.Literals) {
+            if ($text.StringConstantType -eq 'BareWord' -or $text.Value -notmatch '^([\w-]+)(:\w+)?$') { continue }
+            $target = $index.Functions[$Matches[1]]
+            if ($target) { $target.References += "$($node.Path)@$($text.Extent.StartLineNumber) $($text.Value)" }
+        }
+        foreach ($branch in $body.FindAll({ $args[0] -is [SwitchStatementAst] }, $true)) {
+            if ($branch.Condition.Extent.Text -match '\$(Service|Area|Mode|Product|Feature|Workload|Type)\b') {
+                foreach ($clause in $branch.Clauses) {
+                    $node.Branches += "$($clause.Item1.Extent.Text)@$($clause.Item1.Extent.StartLineNumber)"
+                }
+            }
+        }
         # Registration is a dependency for retirement, never a synthetic caller.
         $registrations = $body.FindAll({
             $item = $args[0]
@@ -146,6 +161,7 @@ function Get-PlacementIssue {
         $name = $node.Name
         if ($Policy.placement[$name]) { continue } # Exact function bodies locked above.
         $location = "$file $name"
+        $consumers = "callers [$($node.Callers.Keys -join ', ')]"
         foreach ($target in $node.Edges.Keys) {
             $callee = $Graph[$target]
             # Existing neutral dependencies outside the two infrastructure files.
@@ -154,17 +170,36 @@ function Get-PlacementIssue {
                 $callee.File -eq 'Invoke-XdrCredentialAuthentication.ps1') { continue }
             if ($callee.Public -or $Policy.placement[$target] -or
                 $Policy.files[($callee.Path -replace '^internal/functions/', '')].layer -ne 'infrastructure') {
-                "$location line $($node.Edges[$target]) calls feature $target"
+                "$location line $($node.Edges[$target]) calls feature $target $consumers"
             }
         }
         foreach ($literal in $node.Literals) {
-            if ($literal.Value -match '/(apiproxy|api|mtp|mcas|oversight|tvm)/|Exposure Management|\bTVM\b|\bvulnerability (row|ID)\b|^(MDE|MDA|MDC|XDR\+MDI|MdatpContext|MtpContext|IsOptIn|previewFeaturesEnabled)$|^(Get|Set)?Xdr(Configuration|Endpoint|CloudApps|Exposure|Identity|Vulnerability|Report|Preview)') {
-                "$location line $($literal.Extent.StartLineNumber) contains feature data ($($Matches[0]))"
+            $value = $literal.Value
+            # Control keys and transport error metadata are not feature identities.
+            $featureKey = $value -match '^(?:Get|Set)?Xdr\w' -and
+                $value -notin 'XdrTenantId','XsrfToken','XdrHttpHeaders','XdrHttpStatusCode','XdrPortalWriteOutcomeUnconfirmed'
+            $featurePath = $value -match '/[a-z][a-z0-9_.-]*/'
+            $featureTerm = $value -match 'Exposure Management|\bTVM\b|\bvulnerability (row|ID)\b|^(MDE|MDA|MDC|XDR\+MDI|MdatpContext|MtpContext|IsOptIn|previewFeaturesEnabled)$'
+            if ($featureKey -or $featurePath -or $featureTerm) {
+                "$location line $($literal.Extent.StartLineNumber) contains feature data $consumers"
+            }
+        }
+        foreach ($cmd in $node.Body.FindAll({ $args[0] -is [CommandAst] }, $true)) {
+            $parts = $cmd.CommandElements
+            for ($i = 1; $i -lt $parts.Count; $i++) {
+                $part = $parts[$i]
+                $cacheArgument = $parts[$i-1] -is [CommandParameterAst] -and
+                    $parts[$i-1].ParameterName -in 'CacheKey','EvictKeys','InvalidateCacheKeys'
+                $positionalKey = $i -eq 1 -and $cmd.GetCommandName() -match '(Get|Set|Clear)-XdrCache(Key)?$'
+                if (($cacheArgument -or $positionalKey) -and $part -is [StringConstantExpressionAst] -and
+                    $part.Value -notin 'XdrTenantId','XsrfToken') {
+                    "$location line $($part.Extent.StartLineNumber) supplies a literal cache key $consumers"
+                }
             }
         }
         foreach ($parameter in $node.Body.ParamBlock.Parameters) {
             if ($parameter.Name.VariablePath.UserPath -in 'Service','Product','Feature','Workload') {
-                "$location line $($parameter.Extent.StartLineNumber) selects a service"
+                "$location line $($parameter.Extent.StartLineNumber) selects a service $consumers"
             }
         }
     }
@@ -227,6 +262,23 @@ function Get-OwnershipChange {
     }
 }
 
+function Get-PolicyChangeIssue {
+    param($Policy, $Previous)
+    foreach ($file in $Previous.files.Keys) {
+        if ($Previous.files[$file].layer -eq 'infrastructure' -and $Policy.files[$file].layer -eq 'feature') {
+            "Cannot reclassify shared infrastructure $file as a feature"
+        }
+    }
+    foreach ($key in $Policy.placement.Keys) {
+        foreach ($field in 'file','digest','owner','reason','retireBy') {
+            if (!$Previous.placement[$key] -or $Policy.placement[$key][$field] -ne $Previous.placement[$key][$field]) {
+                "New or expanded placement exception for $key"
+                break
+            }
+        }
+    }
+}
+
 function Get-DecisionIssue {
     param($Changes, $Policy, $Previous)
     foreach ($change in $Changes) {
@@ -238,8 +290,15 @@ function Get-DecisionIssue {
         if ($old -and !$old.Public -and !$old.Roots.Count -and (!$new -or $new.Public -or $decision.action -in 'inline','remove')) {
             "$name has unresolved consumers. Establish a production path before retirement."
         }
-        if (!$new -and $old.Dynamic.Count -and $decision.action -in 'inline','remove' -and !$decision.dispatchProof) {
-            "$name has dynamic dispatch. Record worker or callback proof before retirement."
+        $retiring = !$new -or $new.Public
+        if ($retiring -and $decision.action -notin 'remove','inline','consolidate','reuse') {
+            "$name was retired but the decision does not describe retirement"
+        }
+        if (!$retiring -and $decision.action -in 'remove','inline') {
+            "$name still exists despite a retirement decision"
+        }
+        if ($retiring -and ($old.Dynamic.Count -or $old.References.Count) -and !$decision.dispatchProof) {
+            "$name has dynamic dispatch or non-call references. Record dispatchProof before retirement."
         }
         if (!$decision -or $decision.action -notin 'retain','reuse','extend','consolidate','inline','remove' -or
             !$decision.owner -or !$decision.alternative -or !$decision.contract -or !$decision.test -or

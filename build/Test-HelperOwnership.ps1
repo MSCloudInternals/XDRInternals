@@ -23,36 +23,41 @@ function Read-SourceTree {
     Get-OwnershipGraph $sources
 }
 
+function Read-PolicyAtRevision {
+    param($Revision)
+    $path = git -C $root ls-tree --name-only $Revision -- $ledger
+    if ($LASTEXITCODE) { throw "Cannot inspect $Revision" }
+    if (!$path) { return }
+    $content = git -C $root show "${Revision}:$ledger"
+    if ($LASTEXITCODE -or !$content) { throw "Cannot load ownership ledger from $Revision" }
+    ($content -join "`n") | ConvertFrom-Json -AsHashtable
+}
+
 if ([bool]$Base -ne [bool]$Head) { throw 'Specify both Base and Head' }
 $policy = Get-Content -Raw -LiteralPath "$root/$ledger" | ConvertFrom-Json -AsHashtable
 $issues = @()
 if ($Head) {
-    $before = Read-SourceTree $Base
+    # Compare the contribution, excluding changes made only on the target branch.
+    # Ordinary Pester validation separately checks the combined checkout.
+    $fork = git -C $root merge-base $Base $Head
+    if ($LASTEXITCODE -or !$fork) { throw "Missing common base for $Base and $Head" }
+    $before = Read-SourceTree $fork
     $graph = Read-SourceTree $Head
-    $paths = git -C $root ls-tree --name-only $Base -- $ledger
-    if ($LASTEXITCODE) { throw "Cannot inspect $Base" }
-    $previous = @{ decisions = @{} }
-    if ($paths) {
-        $previous = (git -C $root show "${Base}:$ledger") -join "`n" | ConvertFrom-Json -AsHashtable
-        if ($LASTEXITCODE -or !$previous) { throw 'Cannot load previous ownership ledger' }
-    }
+    $previous = Read-PolicyAtRevision $fork
+    $candidate = Read-PolicyAtRevision $Head
+    if ($candidate) { $policy = $candidate }
+    elseif ($previous -or $env:GITHUB_ACTIONS) { throw "Missing ownership ledger on $Head" }
+    else { Write-Host "Historical comparison predates the ledger. Applying the local policy." }
+    if ($previous) { $issues += @(Get-PolicyChangeIssue $policy $previous) }
+    else { $previous = @{ decisions = @{} } }
+    $oldFiles = @($before.Values.Where({!$_.Public}).Path | Sort-Object -Unique).Count
+    $newFiles = @($graph.Values.Where({!$_.Public}).Path | Sort-Object -Unique).Count
+    Write-Host "Internal files $oldFiles -> $newFiles"
     $changes = @(Get-OwnershipChange $before $graph)
     foreach ($change in $changes) {
         $node = if ($change.After) { $change.After } else { $change.Before }
         $callers = foreach ($caller in $node.Callers.Keys) { "$caller@$($node.Callers[$caller])" }
         Write-Host "$($change.Kind) $($node.Path) $($node.Name) callers [$($callers -join ', ')] roots [$($node.Roots.Keys -join ', ')] dynamic [$($node.Dynamic -join ', ')]"
-    }
-    if ($paths) {
-        foreach ($file in $previous.files.Keys) {
-            if ($previous.files[$file].layer -eq 'infrastructure' -and $policy.files[$file].layer -eq 'feature') {
-                $issues += "Cannot reclassify shared infrastructure $file as a feature"
-            }
-        }
-        foreach ($key in $policy.placement.Keys) {
-            if ($policy.placement[$key].digest -ne $previous.placement[$key].digest) {
-                $issues += "New or expanded placement exception for $key"
-            }
-        }
     }
     $issues += @(Get-DecisionIssue $changes $policy $previous)
 } else {
@@ -63,6 +68,9 @@ Write-Host "Checked $($graph.Count) functions. Locked placements [$($policy.plac
 if ($Report) {
     foreach ($node in $graph.Values | Sort-Object Name) {
         if ($node.Forward -or ($node.Public -and $node.Shape.Count -eq 1)) { Write-Host "Review forwarding $($node.Name)" }
+        foreach ($reference in $node.References) { Write-Host "Review reference $reference" }
+        foreach ($worker in $node.Workers) { Write-Host "Worker $($node.Name) registers $worker" }
+        if ($node.Branches.Count) { Write-Host "Verify consumers per branch $($node.Name) [$($node.Branches -join ', ')]" }
         if ($node.Dynamic.Count) { Write-Host "Review dispatch $($node.Name) [$($node.Dynamic -join ', ')]" }
     }
     foreach ($cluster in Get-OwnershipOverlap $graph) {

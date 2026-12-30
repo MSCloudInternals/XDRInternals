@@ -41,6 +41,12 @@
     }
 
     It 'rejects feature policy embedded in shared infrastructure including <Label>' -ForEach @(
+        @{Label='RBAC key'; Body='if ($CacheKey -eq "XdrUnifiedRBACRoleDefinition") { Clear-XdrCache "XdrUnifiedRBACRoleAssignment" }'}
+        @{Label='tenant data'; Body='Get-XdrCache -CacheKey XdrTenantContext'}
+        @{Label='unprefixed key'; Body='Clear-XdrCache -CacheKey "Library"'}
+        @{Label='computed suffix'; Body='"XdrIncidentEvidence_$id"'}
+        @{Label='query route'; Body='"/v2/rest/query"'}
+        @{Label='governance route'; Body='"/m365appprotection/policy"'}
         @{Label='summary route'; Body='"/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext"'}
         @{Label='write key'; Body='@{InvalidateCacheKeys=@("GetXdrEndpointConfigurationPreviewFeature")}'}
         @{Label='interpolated endpoint'; Body='"$base/api/$resource"'}
@@ -113,6 +119,61 @@
         $rules.decisions['Get-Shared'] = @{action='extend'; owner='demo'; alternative='Invoke-Read'; contract='same binding'; test='fixture'}
         Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -BeNullOrEmpty
         Get-DecisionIssue $changes $rules $rules | Should -Match 'fresh ownership decision'
+    }
+
+    It 'tracks loss of the second public caller and requires a locked exception' {
+        $src = New-FixtureSource
+        $before = Get-OwnershipGraph $src
+        $src.Remove('functions/Get-Two.ps1')
+        $after = Get-OwnershipGraph $src
+        $changes = @(Get-OwnershipChange $before $after | Where-Object Name -eq 'Get-Shared')
+        $changes.Kind | Should -Be 'Lost caller'
+        $rules = New-FixturePolicy
+        $record = @{action='retain'; owner='demo'; alternative='Invoke-Read'; contract='same binding'; test='example'}
+        $rules.decisions['Get-Shared'] = $record
+        Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -Match 'scoped exception'
+        $record.reason = 'fixture isolation'
+        $record.retireBy = 'next slice'
+        $record.digest = $after['Get-Shared'].Digest
+        Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -BeNullOrEmpty
+    }
+
+    It 'requires dispatch proof for retirement by <action>' -ForEach @(
+        @{action='remove'}, @{action='inline'}, @{action='consolidate'}, @{action='reuse'}
+    ) {
+        $src = New-FixtureSource
+        $src['internal/functions/Features.ps1'] = 'function Get-Shared { & $callback }'
+        $before = Get-OwnershipGraph $src
+        $src.Remove('internal/functions/Features.ps1')
+        $changes = @(Get-OwnershipChange $before (Get-OwnershipGraph $src) | Where-Object Name -eq 'Get-Shared')
+        $rules = New-FixturePolicy
+        $record = @{action=$action; owner='demo'; alternative='Invoke-Read'; contract='same binding'; test='example'}
+        $rules.decisions['Get-Shared'] = $record
+        Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -Match 'dispatchProof'
+        $record.dispatchProof = 'worker invocation fixture'
+        Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -BeNullOrEmpty
+        $record.action = 'retain'
+        Get-DecisionIssue $changes $rules (New-FixturePolicy) | Should -Match 'retirement'
+    }
+
+    It 'rejects a new exception, expanded digest and infrastructure reclassification' {
+        $old = New-FixturePolicy
+        $new = New-FixturePolicy
+        $new.placement['Invoke-Read'] = @{digest='abc'}
+        Get-PolicyChangeIssue $new $old | Should -Match 'expanded placement'
+        $old.placement['Invoke-Read'] = @{digest='def'}
+        Get-PolicyChangeIssue $new $old | Should -Match 'expanded placement'
+        $new.placement.Clear()
+        $new.files['PortalTransport.ps1'].layer = 'feature'
+        Get-PolicyChangeIssue $new $old | Should -Match 'reclassify'
+    }
+
+    It 'reports preference strings without treating them as calls' {
+        $src = New-FixtureSource
+        $src['functions/Get-Two.ps1'] = 'function Get-Two { $PSDefaultParameterValues["Get-Shared:Limit"] }'
+        $graph = Get-OwnershipGraph $src
+        $graph['Get-Shared'].References | Should -Match 'Get-Shared:Limit'
+        $graph['Get-Shared'].Roots.Count | Should -Be 1
     }
 
     It 'reports structural overlap without equating two contracts' {

@@ -171,6 +171,20 @@ The remaining six had only a definition in the module text search. Check build, 
 - `Test-XdrAzureDataExplorerTable` (AzureDataExplorer.ps1:718)
 - `Test-XdrPhoneSignInRemoteNgcChallengeSent` (Invoke-XdrPhoneSignInAuthentication.ps1:201)
 
+## Worked comparison on main
+
+The route `/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true` occurs in three places. Initial disposition from source inspection is **retain** the different operations. Verify the contracts in isolation before changing any of them.
+
+| Caller | Existing behavior that a replacement must preserve |
+| --- | --- |
+| `Connect-XdrAuthArtifacts.ps1` line 165 | Uses the candidate session before connection setup completes. Requires a tenant ID and reports verification failure as a terminating error. |
+| `IsolationAllowRules.ps1` line 23 | Uses a bound settings read, verifies the original tenant and returns a validated organization GUID for rule ownership. |
+| `Get-XdrTenantContext.ps1` line 32 | Returns the context object, checks conflicting tenant IDs and supports a 30-minute cache and forced refresh. |
+
+Reusing the public getter for all three would introduce cache and connection preconditions into setup. Sharing only the path would leave those differences intact, but there is no evidence yet that a path constructor for one literal would repay the extra indirection. Preserve the shared HTTP implementation and test the three different contracts before revisiting this decision.
+
+The two MDE setters are a stronger candidate for consolidation. Both construct the same boolean POST and must invalidate the same two views. Compare the exact payload and the displayed request before extraction. Keep confirmation and the decision to read back in each caller.
+
 ## Completion evidence
 
 For each reviewed item, record the actual consumers and call sites, owning responsibility, chosen disposition, concrete rationale, test or worker evidence and revision in the change record. Close a group only when all items have a decision or an explicit owner and remaining blocker. Review multi-consumer helpers for misplaced logic separately. The five additions in the draft demonstrate why that check matters.

@@ -14,6 +14,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Compare helper ownership on the pull request
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: ./build/Test-HelperOwnership.ps1 -Base $env:BASE_SHA -Head $env:HEAD_SHA -Report
       - name: Verify browser mappings and offline replay
         run: node --test tests/browser/*.test.js tests/build/ReportMapping.Tests.js
       - name: Verify cmdlet documentation

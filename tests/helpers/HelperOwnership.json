@@ -1,0 +1,565 @@
+{
+  "files": {
+    "AttackDisruptionExclusions.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrAttackDisruptionExclusionComplete",
+        "Get-XdrAttackDisruptionIpExclusionIndex",
+        "Invoke-XdrAttackDisruptionDeviceTagExclusionChange",
+        "Invoke-XdrAttackDisruptionIpExclusionChange",
+        "Invoke-XdrAttackDisruptionUserExclusionChange",
+        "Invoke-XdrOAuthAppExclusionChange"
+      ]
+    },
+    "AzureDataExplorer.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Clear-XdrAzureDataExplorerExportState",
+        "ConvertFrom-XdrAzureDataExplorerResponseTable",
+        "Get-XdrAzureDataExplorerConnection",
+        "Get-XdrAzureDataExplorerQueuedIngestionStatus",
+        "Get-XdrAzureDataExplorerRemainingTime",
+        "Get-XdrAzureResourceManagerCollection",
+        "Invoke-XdrAzureDataExplorerRestRequest",
+        "Invoke-XdrAzureDataExplorerTimedRequest",
+        "Invoke-XdrAzureResourceManagerRequest",
+        "Invoke-XdrRetryingAzureRestMethod",
+        "New-XdrAzureDataExplorerRequestContext",
+        "Test-XdrAzureDataExplorerTransientRestError",
+        "Update-XdrAzureDataExplorerRequestToken",
+        "Wait-XdrAzureDataExplorerPollingInterval",
+        "Wait-XdrAzureDataExplorerQueuedIngestion"
+      ],
+      "single": {
+        "Export-XdrAzureDataExplorer": [
+          "Compress-XdrFileToGzip",
+          "Get-XdrAzureDataExplorerIngestionConfiguration",
+          "Get-XdrAzureDataExplorerIngestionRuntimeConfiguration",
+          "Get-XdrAzureDataExplorerMapping",
+          "Get-XdrAzureDataExplorerTableSchema",
+          "Initialize-XdrAzureDataExplorerTable",
+          "Invoke-XdrAzureDataExplorerManagementCommand",
+          "Send-XdrAzureDataExplorerBlobUpload",
+          "Send-XdrAzureDataExplorerQueuedIngestion",
+          "Submit-XdrAzureDataExplorerQueuedIngestionBatch",
+          "Test-XdrAzureDataExplorerIngestionConfigurationRefreshDue",
+          "Test-XdrAzureDataExplorerNotFound"
+        ],
+        "Set-XdrAzureDataExplorerConnection": [
+          "Resolve-XdrAzureDataExplorerDiscoveredConnection",
+          "Resolve-XdrAzureDataExplorerUris",
+          "Select-XdrAzureDataExplorerDiscoveredValue"
+        ]
+      },
+      "hold": [
+        "Test-XdrAzureDataExplorerMapping",
+        "Test-XdrAzureDataExplorerTable"
+      ]
+    },
+    "AzureDataExplorerTableProfiles.ps1": {
+      "layer": "feature",
+      "hold": [
+        "ConvertTo-XdrAzureDataExplorerTypedRecord"
+      ],
+      "shared": [
+        "Get-XdrAzureDataExplorerTableProfile",
+        "Get-XdrAzureDataExplorerTableRouting",
+        "Resolve-XdrAzureDataExplorerTableProfile"
+      ]
+    },
+    "Cache.ps1": {
+      "layer": "infrastructure",
+      "shared": [
+        "Clear-XdrCache",
+        "Complete-XdrCacheSlot",
+        "Get-XdrCache",
+        "Get-XdrCacheKey",
+        "Get-XdrRequestCacheFingerprint",
+        "New-XdrCacheEntry",
+        "Open-XdrCacheSlot",
+        "Set-XdrCache"
+      ]
+    },
+    "CloudApps.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Add-XdrCloudAppsTypeName",
+        "ConvertFrom-XdrCloudAppsResponse",
+        "Get-XdrCloudAppsDiscoveryStream",
+        "Invoke-XdrCloudAppsRequest",
+        "Select-XdrCloudAppsData"
+      ],
+      "single": {
+        "Get-XdrCloudAppsActivityTimeline": [
+          "Get-XdrCloudAppsActivityThreatScore"
+        ]
+      }
+    },
+    "CloudAppsTimeline.ps1": {
+      "layer": "feature",
+      "single": {
+        "Get-XdrCloudAppsActivityTimeline": [
+          "Get-XdrCloudAppsObjectValue"
+        ]
+      },
+      "shared": [
+        "Get-XdrCloudAppsTimelineWorkerFunctionName",
+        "Invoke-XdrCloudAppsTimelineChunk",
+        "New-XdrCloudAppsActivityTimelineExportWorker",
+        "Test-XdrCloudAppsTimelinePartialOwnership",
+        "Test-XdrCloudAppsTimelineReplayLoss"
+      ]
+    },
+    "Connect-XdrAuthArtifacts.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Connect-XdrAuthArtifactSet",
+        "Connect-XdrEstsSession",
+        "Initialize-XdrPortalConnection",
+        "Resolve-XdrPortalConnectionTenant"
+      ]
+    },
+    "ConvertFrom-XdrDetectionSourceId.ps1": {
+      "layer": "feature",
+      "single": {
+        "Get-XdrIncident": [
+          "ConvertFrom-XdrDetectionSourceId"
+        ]
+      }
+    },
+    "ConvertTo-XdrIdentityUserIdentifiers.ps1": {
+      "layer": "feature",
+      "shared": [
+        "ConvertTo-XdrIdentityUserIdentifiers"
+      ]
+    },
+    "CustomCollectionRules.ps1": {
+      "layer": "feature",
+      "shared": [
+        "ConvertTo-ApiFilterFormat",
+        "ConvertTo-CustomCollectionYaml",
+        "ConvertTo-YamlFilterFormat",
+        "Get-XdrCustomCollectionRuleSnapshot",
+        "Resolve-XdrCustomCollectionRuleTagPayload"
+      ]
+    },
+    "EndpointTimeline.ps1": {
+      "layer": "feature",
+      "single": {
+        "Export-XdrEndpointDeviceTimeline": [
+          "Find-XdrEndpointTimelineBipartiteMatch",
+          "Get-XdrEndpointTimelineCanonicalJson",
+          "Get-XdrEndpointTimelineJsonTimestampUtc",
+          "Get-XdrJsonStringProperty",
+          "Invoke-XdrEndpointTimelineChunk",
+          "Invoke-XdrEndpointTimelinePageFetch",
+          "New-XdrEndpointTimelineChunkPlan",
+          "New-XdrEndpointTimelineHttpClient",
+          "New-XdrEndpointTimelineRequestUri",
+          "Resolve-XdrEndpointTimelinePrevUri",
+          "Test-XdrEndpointTimelineCompatibleReconciliation",
+          "Test-XdrEndpointTimelineIsOneCyberEvent",
+          "Write-XdrCanonicalJsonElement"
+        ]
+      }
+    },
+    "Get-XdrAzureAccessToken.ps1": {
+      "layer": "feature",
+      "shared": [
+        "ConvertFrom-XdrUriParameterString",
+        "Get-XdrAzureAccessToken",
+        "Get-XdrEstsAuthorityTenant",
+        "Get-XdrEstsAuthorizationCode",
+        "Invoke-XdrAzAccessTokenRequest",
+        "Invoke-XdrAzureCliAccessTokenRequest",
+        "Invoke-XdrEstsAuthTokenRequest",
+        "Invoke-XdrEstsCliBridgeTokenRequest",
+        "Invoke-XdrLocalAzureAccessTokenRequest",
+        "Test-XdrPreferCliBridgeForResource"
+      ]
+    },
+    "Get-XdrTvmProductPageSet.ps1": {
+      "layer": "feature",
+      "single": {
+        "Get-XdrVulnerabilityManagementProducts": [
+          "Get-XdrTvmProductPageSet"
+        ]
+      }
+    },
+    "IdentityCommon.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Get-XdrIdentityHeaders",
+        "Get-XdrIdentityHealthCollection"
+      ],
+      "single": {
+        "Get-XdrIdentityIdentity": [
+          "Get-XdrIdentityIdentityCount"
+        ]
+      }
+    },
+    "IdentityExclusions.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrIdentityExclusionPage",
+        "Assert-XdrIdentityExclusionPipelineEntity",
+        "ConvertTo-XdrIdentityExclusionDomainName",
+        "ConvertTo-XdrIdentityExclusionEntityId",
+        "ConvertTo-XdrIdentityExclusionFingerprint",
+        "ConvertTo-XdrIdentityExclusionNetwork",
+        "Get-XdrIdentityExclusionPageSet",
+        "Invoke-XdrIdentityMembershipExclusionChange",
+        "Invoke-XdrIdentitySubnetExclusionChange",
+        "Resolve-XdrIdentityExclusionSubnet",
+        "Resolve-XdrIdentityExclusionType"
+      ]
+    },
+    "IdentityTimeline.ps1": {
+      "layer": "feature",
+      "shared": [
+        "ConvertTo-XdrIdentityTimelineTimestampInfo",
+        "Get-XdrIdentityTimelineCeilingUnixSecond",
+        "Get-XdrIdentityTimelineStableKey",
+        "Get-XdrIdentityTimelineWorkerFunctionName",
+        "Invoke-XdrIdentityTimelineChunk",
+        "New-XdrIdentityTimelineExportWorker",
+        "Resolve-XdrIdentityTimelineUser"
+      ]
+    },
+    "IncidentAlertSearch.ps1": {
+      "layer": "feature",
+      "single": {
+        "Move-XdrAlertToIncident": [
+          "Get-XdrAlertSearch"
+        ]
+      },
+      "shared": [
+        "Get-XdrIncidentSearch"
+      ]
+    },
+    "Invoke-XdrBrowserAuthentication.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Format-XdrBrowserTargetDescription",
+        "Format-XdrProcessArgumentList",
+        "Get-XdrBestBrowserEstsCookie",
+        "Get-XdrBrowserCdpResource",
+        "Get-XdrBrowserCdpVersion",
+        "Get-XdrBrowserCookieJar",
+        "Get-XdrBrowserCookieValue",
+        "Get-XdrBrowserFreeTcpPort",
+        "Get-XdrBrowserPreferredTargetContext",
+        "Get-XdrBrowserRemainingTime",
+        "Get-XdrBrowserTargetList",
+        "Get-XdrMacOSBrowserCandidateSet",
+        "Invoke-XdrBrowserCdpCommand",
+        "Resolve-XdrBrowserPath",
+        "Resolve-XdrBrowserPathFromCandidateSet",
+        "Resolve-XdrLinuxBrowserPath",
+        "Resolve-XdrMacOSAppBundleExecutablePath",
+        "Resolve-XdrMacOSBrowserPath",
+        "Resolve-XdrWindowsBrowserPath",
+        "Stop-XdrBrowserProcess",
+        "Test-XdrBrowserAuthenticationCompletion",
+        "Wait-XdrBrowserProcessExit"
+      ],
+      "single": {
+        "Connect-XdrByBrowser": [
+          "Get-XdrBrowserDefaultProfilePath",
+          "Get-XdrBrowserInteractiveStartUrl",
+          "Get-XdrBrowserLaunchArgumentList",
+          "Get-XdrBrowserNamedProfilePath",
+          "Get-XdrBrowserPrivateModeArgument",
+          "Get-XdrBrowserProfileDirectoryName",
+          "Initialize-XdrBrowserProfile",
+          "Invoke-XdrBrowserAuthentication",
+          "New-XdrBrowserProcessRedirectConfiguration",
+          "Read-XdrBrowserJsonConfigurationFile",
+          "Remove-XdrBrowserProcessRedirectFiles",
+          "Resolve-XdrBrowserProfileConfiguration",
+          "Set-XdrBrowserJsonConfigurationValue",
+          "Start-XdrBrowserProcess",
+          "Test-XdrBrowserProcessOutputSuppression",
+          "Write-XdrBrowserJsonConfigurationFile"
+        ]
+      },
+      "hold": [
+        "Get-XdrBrowserPreferredWebSocketUrl"
+      ]
+    },
+    "Invoke-XdrCredentialAuthentication.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrAuthenticationStateHasNoError",
+        "Complete-XdrSecurityPortalFormPost",
+        "ConvertFrom-XdrAuthQueryString",
+        "ConvertTo-XdrFormUrlEncodedBody",
+        "Format-XdrAuthenticationDiagnostic",
+        "Get-XdrAllowedAuthStateFromResponse",
+        "Get-XdrAuthStateFromResponse",
+        "Get-XdrBestEstsCookieValue",
+        "Get-XdrEntraConfigurationJson",
+        "Get-XdrEstsApiHeaderSet",
+        "Get-XdrProcessAuthRequestBody",
+        "Get-XdrResponseLocation",
+        "Get-XdrSecurityPortalFormBody",
+        "Get-XdrSupportedMfaOption",
+        "Invoke-XdrEntraApplicationConfirmation",
+        "Resolve-XdrAuthAbsoluteUri",
+        "Resolve-XdrAuthenticationResponse",
+        "Test-XdrMfaAuthSucceeded",
+        "Test-XdrProcessAuthRetryableError"
+      ],
+      "single": {
+        "Connect-XdrByTemporaryAccessPass": [
+          "Get-XdrHtmlFormPost"
+        ],
+        "Connect-XdrByCredential": [
+          "Get-XdrTotpCode",
+          "Invoke-XdrCredentialAuthentication",
+          "Select-XdrMfaMethod"
+        ]
+      }
+    },
+    "Invoke-XdrPasskeyAuthentication.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrPasskeyApplicationClient",
+        "Assert-XdrPasskeyEntraUri",
+        "ConvertFrom-XdrBase64Url",
+        "ConvertTo-XdrBase64Url"
+      ],
+      "single": {
+        "Connect-XdrBySoftwarePasskey": [
+          "ConvertFrom-XdrIeeeToDer",
+          "ConvertFrom-XdrUuidToBase64Url",
+          "ConvertTo-XdrPEMPrivateKey",
+          "Get-XdrKeyVaultAccessToken",
+          "Invoke-XdrPasskeyAuthentication",
+          "Invoke-XdrPasskeyLoginRequest",
+          "Lock-XdrPasskeyCounter",
+          "New-XdrPasskeyAuthenticatorData",
+          "New-XdrPasskeySignature",
+          "Read-XdrPasskeyAssertionResponse"
+        ]
+      }
+    },
+    "Invoke-XdrPhoneSignInAuthentication.ps1": {
+      "layer": "feature",
+      "single": {
+        "Connect-XdrByPhoneSignIn": [
+          "Complete-XdrPhoneSignInAuthentication",
+          "Get-XdrPhoneSignInBrowserHeaderSet",
+          "Get-XdrPhoneSignInDisplayNumber",
+          "Get-XdrPhoneSignInFlowToken",
+          "Get-XdrPhoneSignInInputFieldMap",
+          "Get-XdrPhoneSignInQueryValue",
+          "Get-XdrPhoneSignInRemoteNgcState",
+          "Invoke-XdrPhoneSignInAuthentication",
+          "Invoke-XdrPhoneSignInFidoBootstrap",
+          "Invoke-XdrPhoneSignInGetCredentialType",
+          "Invoke-XdrPhoneSignInPollSession",
+          "Invoke-XdrPhoneSignInSasAuthentication",
+          "Invoke-XdrPhoneSignInStartRemoteNgcChallenge",
+          "Invoke-XdrPhoneSignInSubmitApprovedSession",
+          "Test-XdrPhoneSignInApproved",
+          "Test-XdrPhoneSignInNativeBridgeFlow",
+          "Test-XdrPhoneSignInSasReady"
+        ]
+      },
+      "hold": [
+        "Get-XdrPhoneSignInJsonResponseObject",
+        "Test-XdrPhoneSignInRemoteNgcChallengeSent"
+      ]
+    },
+    "Invoke-XdrRateLimitedBatch.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Invoke-XdrRateLimitedBatch"
+      ]
+    },
+    "Invoke-XdrSasAuthentication.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Add-XdrUriQueryString",
+        "Get-XdrSasProcessRequestState",
+        "Invoke-XdrSasBeginAuth",
+        "Invoke-XdrSasProcessAuth",
+        "Invoke-XdrSasPushNotificationPolling"
+      ]
+    },
+    "Invoke-XdrSsoAuthentication.ps1": {
+      "layer": "feature",
+      "single": {
+        "Connect-XdrBySSO": [
+          "Get-XdrSsoDefaultProfilePath",
+          "Get-XdrSsoLaunchArgumentList",
+          "Get-XdrSsoTenantList",
+          "Get-XdrSsoXsrfToken",
+          "Initialize-XdrSsoProfile",
+          "Invoke-XdrSsoAuthentication",
+          "New-XdrSsoCookieWebSession",
+          "Resolve-XdrSsoTenantSelection",
+          "Start-XdrSsoBrowserProcess"
+        ]
+      }
+    },
+    "Invoke-XdrTemporaryAccessPassAuthentication.ps1": {
+      "layer": "feature",
+      "single": {
+        "Connect-XdrByTemporaryAccessPass": [
+          "Invoke-XdrTemporaryAccessPassAuthentication"
+        ]
+      }
+    },
+    "IsolationAllowRules.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrIsolationAllowRuleMatcher",
+        "ConvertTo-XdrIsolationAllowRuleAddress",
+        "Get-XdrIsolationAllowRuleCollectionIndex",
+        "Get-XdrIsolationAllowRuleOrganization"
+      ]
+    },
+    "Kustainer.ps1": {
+      "layer": "feature",
+      "shared": [
+        "ConvertFrom-XdrKustainerResponse",
+        "ConvertFrom-XdrKustainerTable",
+        "Get-XdrKustainerConnection",
+        "Invoke-XdrKustainerManagementCommand",
+        "Invoke-XdrKustainerRestRequest",
+        "Resolve-XdrKustainerEndpoint",
+        "Resolve-XdrKustainerManagementResult",
+        "Test-XdrKustainerExplicitError",
+        "Test-XdrKustainerObject"
+      ],
+      "single": {
+        "Export-XdrKustainer": [
+          "Get-XdrKustainerInlinePrefix",
+          "Get-XdrKustainerMetadataRow",
+          "Get-XdrKustainerTableProfile",
+          "Initialize-XdrKustainerTable",
+          "Send-XdrKustainerInlineIngestion"
+        ]
+      }
+    },
+    "LiveResponse.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Get-XdrLiveResponseCommandState",
+        "Invoke-XdrLiveResponsePollRequest"
+      ]
+    },
+    "PortalTransport.ps1": {
+      "layer": "infrastructure",
+      "shared": [
+        "Assert-XdrPortalConnection",
+        "Clear-XdrDeniedRead",
+        "Clear-XdrPortalConnection",
+        "ConvertFrom-XdrPortalSettingsResponse",
+        "Copy-XdrCachedValue",
+        "Get-XdrDefaultUserAgent",
+        "Get-XdrEndpointFeatureConfiguration",
+        "Get-XdrPortalBaseUrl",
+        "Get-XdrPortalConnectionSnapshot",
+        "Get-XdrPortalPageCount",
+        "Get-XdrPortalSettingsObject",
+        "Get-XdrPostureCatalog",
+        "Get-XdrRequestContextSnapshot",
+        "Initialize-XdrCollectionReadConnection",
+        "Invoke-XdrBoundPortalRead",
+        "Invoke-XdrPaginatedPortalRequest",
+        "Invoke-XdrPortalRead",
+        "Invoke-XdrPortalRequest",
+        "Invoke-XdrPortalWriteRequest",
+        "Invoke-XdrRedirectCapturingWebRequest",
+        "Select-XdrByNamePattern",
+        "Write-XdrPortalRecord"
+      ],
+      "single": {
+        "Invoke-XdrEndpointDeviceAction": [
+          "Get-XdrParsedErrorDetail"
+        ]
+      }
+    },
+    "Reports.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Get-XdrReportCatalog",
+        "Invoke-XdrReportRequest"
+      ],
+      "single": {
+        "Get-XdrReport": [
+          "Get-XdrReportQueryOverrideKey",
+          "Test-XdrReportRequestBody"
+        ]
+      }
+    },
+    "Resolve-XdrTenantIdFromUsername.ps1": {
+      "layer": "feature",
+      "single": {
+        "Connect-XdrByTemporaryAccessPass": [
+          "Resolve-XdrTenantIdFromUsername"
+        ]
+      }
+    },
+    "Sentinel.ps1": {
+      "layer": "feature",
+      "single": {
+        "Export-XdrToSentinel": [
+          "Get-XdrSentinelPayloadError",
+          "Send-XdrSentinelBatch",
+          "Test-XdrSentinelRecordDepth"
+        ]
+      }
+    },
+    "TimelineCommon.ps1": {
+      "layer": "feature",
+      "shared": [
+        "Assert-XdrTimelinePublicationDestination",
+        "Close-XdrTimelinePrivatePartialFile",
+        "Get-XdrTimelineCanonicalJsonHash",
+        "Invoke-XdrTimelineJsonPost",
+        "Merge-XdrTimelineNdjsonPart",
+        "New-XdrTimelineHttpClient",
+        "New-XdrTimelineRunspacePool",
+        "Open-XdrTimelinePrivatePartialFile",
+        "Read-XdrTimelineVerifiedChunk",
+        "Remove-XdrTimelinePartsDirectory",
+        "Test-XdrTimelineMergedNdjsonFile",
+        "Test-XdrTimelinePartsDirectory",
+        "Test-XdrTimelineRecentWorkerProgress",
+        "Test-XdrTimelineRegularSidecar",
+        "Wait-XdrTimelineDelay",
+        "Write-XdrTimelineCanonicalJsonElement",
+        "Write-XdrTimelineJsonElementLine",
+        "Write-XdrTimelineManifestAtomic"
+      ]
+    }
+  },
+  "placement": {
+    "Get-XdrEndpointFeatureConfiguration": {
+      "file": "PortalTransport.ps1",
+      "owner": "Endpoint settings",
+      "reason": "Advanced and Live Response route selection",
+      "retireBy": "5B-9",
+      "digest": "E3C74AEA21856376DA049417B34FFB3201E1A1FD1A3D273FCB496F1B23011CAC"
+    },
+    "Get-XdrPostureCatalog": {
+      "file": "PortalTransport.ps1",
+      "owner": "Exposure Management",
+      "reason": "Catalog, highlights and calculation paging",
+      "retireBy": "Exposure cleanup",
+      "digest": "B8F469CE644E09C6190CF2E2EE4F72770F77DFC50E9274133D7DB8E94E72E779"
+    },
+    "Invoke-XdrPaginatedPortalRequest": {
+      "file": "PortalTransport.ps1",
+      "owner": "Vulnerability Management",
+      "reason": "TVM identifiers and paging diagnostics",
+      "retireBy": "TVM cleanup",
+      "digest": "CD22CEAF1C2D2B1FDDC44FBE5C59301652F269CE0CFDEA75D9EE5FB2594DDBDC"
+    }
+  },
+  "decisions": {}
+}

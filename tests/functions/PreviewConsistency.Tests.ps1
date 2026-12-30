@@ -19,6 +19,11 @@
             Mock Invoke-XdrPortalRequest {
                 if ($Method -eq 'Get') {
                     $state.Reads++
+                    if ($state.DenyRead -eq $state.Reads) {
+                        $denial = [InvalidOperationException]::new('denied')
+                        $denial.Data['XdrHttpStatusCode'] = 403
+                        throw $denial
+                    }
                     switch ($Uri.PathAndQuery) {
                         '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext' {
                             [pscustomobject]@{ IsOptIn = $state.Mde; details = @{ flags = @('original') } }
@@ -26,6 +31,7 @@
                         '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext' { @{ IsOptIn = $false } }
                         '/apiproxy/mcas/cas/api/v1/preview_features/get/' { @{ previewFeaturesEnabled = $false } }
                         '/apiproxy/mdc/management/optin' { @{ isOptIn = $true } }
+                        '/apiproxy/mtp/settings/GetAdvancedFeaturesSetting' { [pscustomobject]@{ MagellanOptOut = $true } }
                         default { throw 'Unexpected read' }
                     }
                     return
@@ -161,6 +167,29 @@
             $state.Writes | Should -Be 0
         }
 
+        It 'revokes the raw alias only for an MDE denial on summary GET <step>' -ForEach @(
+            @{ step = 1; expected = 6 }
+            @{ step = 2; expected = 8 }
+            @{ step = 3; expected = 8 }
+        ) {
+            $state.DenyRead = 5 + $step
+            { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*denied*'
+            (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+            $state.Reads | Should -Be $expected
+        }
+
+        It 'permits same-connection renewal for DeviceDiscovery between begin and process' {
+            $script:headers['X-XSRF-TOKEN'] = 'original'
+            $headersToRenew = $script:headers
+            1 | ForEach-Object {
+                $headersToRenew['X-XSRF-TOKEN'] = 'renewed'
+                [pscustomobject]@{ DeviceDiscovery = $true }
+            } | Set-XdrEndpointAdvancedFeatures -Confirm:$false -ErrorAction Stop
+            $state.Reads | Should -Be 6
+            $state.Writes | Should -Be 1
+            $state.Payload.MagellanOptOut | Should -BeFalse
+        }
+
         Context 'MDE writes via <writer>' -ForEach @(
             @{ writer = 'Set-XdrEndpointAdvancedFeatures'; setting = 'PreviewFeatures' }
             @{ writer = 'Set-XdrConfigurationPreviewFeatures'; setting = 'EnableMde' }
@@ -216,6 +245,25 @@
                 $null = Get-XdrConfigurationPreviewFeatures
                 $state.Reads | Should -Be 5
                 $state.Writes | Should -Be 1
+            }
+
+            It 'retains retry guidance and clears rotated authentication on timeout under <preference>' -ForEach @(
+                @{ preference = 'Stop' }
+                @{ preference = 'SilentlyContinue' }
+            ) {
+                $state.Timeout = $true
+                $state.Rotate = $true
+                if ($setting -eq 'EnableMde') { $params.EnableMda = $true }
+                $failure = $null
+                try {
+                    $null = & $writer @params -ErrorAction $preference -ErrorVariable problems
+                    $failure = $problems[-1]
+                } catch { $failure = $_ }
+                $failure.FullyQualifiedErrorId | Should -BeLike 'XdrPortalWriteOutcomeUnconfirmed*'
+                $failure.Exception.Message | Should -BeLike '*Verify*original tenant*before retrying*'
+                $script:session | Should -BeNullOrEmpty
+                $state.Writes | Should -Be 1
+                $state.Reads | Should -Be 5
             }
 
             It 'preserves the unconfirmed error and never retries or performs readback' {

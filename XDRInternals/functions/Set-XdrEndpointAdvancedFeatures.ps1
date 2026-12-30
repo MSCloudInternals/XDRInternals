@@ -241,7 +241,10 @@
         $explicitParameters = [System.Collections.Generic.HashSet[string]]::new(
             [string[]]$PSBoundParameters.get_Keys(), [StringComparer]::OrdinalIgnoreCase
         )
-        $connection = Initialize-XdrSettingsConnection
+        $previewConnection = Initialize-XdrSettingsConnection
+        # Other settings can renew XSRF within the same pinned session and tenant.
+        $connection = $previewConnection.PSObject.Copy()
+        $connection.RequireXsrf = $false
         $settingsSession = $connection.Session
         $settingsHeaders = $connection.Headers
         $settingsTenant = $connection.TenantId
@@ -455,7 +458,7 @@
 
         # Update Preview Features
         if ($hasPreviewFeatures) {
-            Assert-XdrPortalConnection $connection
+            Assert-XdrPortalConnection $previewConnection
             Write-Verbose "Updating Preview Features configuration"
 
             $uri = "$($connection.BaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext"
@@ -470,7 +473,7 @@
                 Write-Host $body -ForegroundColor Gray
             }
             if ($PSCmdlet.ShouldProcess("Preview Features Configuration", "Update")) {
-                $outcome = Invoke-XdrPreviewFeatureUpdate -Connection $connection -Service MDE `
+                $outcome = Invoke-XdrPreviewFeatureUpdate -Connection $previewConnection -Service MDE `
                     -Enabled $PreviewFeatures -Cmdlet $PSCmdlet -ErrorContext 'Failed to update Preview Features configuration'
                 $previewUnconfirmed = $outcome -eq 'Unconfirmed'
                 if ($previewUnconfirmed) { return }

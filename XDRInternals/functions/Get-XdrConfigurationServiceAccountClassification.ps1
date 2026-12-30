@@ -29,34 +29,7 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrConfigurationServiceAccountClassification" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR service account classification rules"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrConfigurationServiceAccountClassification"
-        } else {
-            Write-Verbose "XDR service account classification rules cache is missing or expired"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall"
-        Write-Verbose "Retrieving XDR service account classification rules"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-            Set-XdrCache -CacheKey "XdrConfigurationServiceAccountClassification" -Value $result -TTLMinutes 30
-            return $result
-        } catch {
-            Write-Error "Failed to retrieve service account classification rules: $_"
-        }
-    }
-
-    end {
-
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/radius/api/radius/serviceaccounts/classificationrule/getall' -AllowLegacyRouting `
+        -CacheKey XdrConfigurationServiceAccountClassification -TTLMinutes 30 -Force:$Force -EvictOnForce -PreserveEmptyOutput `
+        -ErrorContext 'Failed to retrieve service account classification rules' -ErrorWriter $PSCmdlet
 }

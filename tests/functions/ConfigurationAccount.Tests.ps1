@@ -6,25 +6,62 @@
     }
 
     BeforeEach {
-        $originalCache = & (Get-Module XDRInternals) {
-            $original = $script:XdrCacheStore
-            $script:XdrCacheStore = @{}
-            $original
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.SettingsConnection.ps1')
+        $connection = Initialize-XdrSettingsFixture
+        $connection.Headers['X-XSRF-TOKEN'] = 'RequestFixtureMarker'
+    }
+
+    AfterEach { Restore-XdrSettingsFixture $connection }
+
+    Context 'Bound settings reads for <command>' -ForEach @(
+        @{ command = 'Get-XdrConfigurationAccount' }
+        @{ command = 'Get-XdrConfigurationAdvancedFeatures' }
+        @{ command = 'Get-XdrConfigurationAttackDisruptionDeviceState' }
+    ) {
+        It 'rejects a stale selector before renewal or I/O' {
+            & (Get-Module XDRInternals) { Set-XdrCache -CacheKey XdrTenantId -Value tenant-b -TTLMinutes 30 }
+            Mock Invoke-XdrPortalRequest { throw 'unexpected request' } -ModuleName XDRInternals
+            { & $command -Force } | Should -Throw '*selector conflicts*'
+            Should -Invoke Update-XdrConnectionSettings -ModuleName XDRInternals -Exactly -Times 0
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
         }
-        Mock Update-XdrConnectionSettings {} -ModuleName XDRInternals
-        Mock Get-XdrPortalConnectionSnapshot {
-            $connection
-        } -ModuleName XDRInternals
-        $connection = [pscustomobject]@{
-            TenantId = 'tenant-a'
-            TenantHeader = 'tenant-a'
-            Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            Headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a'; 'X-XSRF-TOKEN' = 'RequestFixtureMarker' }
+
+        It 'rejects a missing session even with matching tenant headers' {
+            & (Get-Module XDRInternals) { $script:session = $null }
+            Mock Invoke-XdrPortalRequest { throw 'unexpected request' } -ModuleName XDRInternals
+            { & $command } | Should -Throw '*matching tenant headers*'
+            Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
+        }
+
+        It 'clears the session on a 401 without exposing the response body' {
+            Mock Invoke-XdrPortalRequest {
+                @{ StatusCode = 401; Content = 'ResponseFixtureMarker' }
+            } -ModuleName XDRInternals
+            $failure = { & $command } | Should -Throw '*HTTP 401*' -PassThru
+            $failure.Exception.Message | Should -Not -Match 'ResponseFixtureMarker'
+            (& (Get-Module XDRInternals) { $script:session }) | Should -BeNullOrEmpty
+        }
+
+        It 'preserves the authentication change error even if the request failed' {
+            Mock Invoke-XdrPortalRequest {
+                $WebSession.Cookies.Add([Net.Cookie]::new('sccauth', 'changed', '/', 'security.microsoft.com'))
+                throw 'transport failed'
+            } -ModuleName XDRInternals
+            { & $command } | Should -Throw 'XDR authentication changed*'
+            (& (Get-Module XDRInternals) { $script:session }) | Should -BeNullOrEmpty
         }
     }
 
-    AfterEach {
-        & (Get-Module XDRInternals) { $script:XdrCacheStore = $originalCache }
+    It 'isolates nested edits on fresh and cached settings' {
+        Mock Invoke-XdrPortalRequest {
+            @{ StatusCode = 200; Content = '{"GeoRegion":"West","Future":{"Tags":["original"]}}' }
+        } -ModuleName XDRInternals
+        foreach ($pass in 1, 2, 3) {
+            $settings = Get-XdrConfigurationAccount
+            $settings.Future.Tags[0] | Should -BeExactly 'original'
+            $settings.Future.Tags[0] = 'edited'
+        }
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
     }
 
     It 'preserves a recognized null, omitted keys, and additional values on cold, warm, and forced reads' {
@@ -50,24 +87,21 @@
 
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1 -ParameterFilter {
-            $Uri.AbsoluteUri -ceq $expectedUri -and $Method -ceq 'Get' -and -not $Body -and $RawResponse -and $SkipHttpErrorCheck -and
+            $Uri.AbsoluteUri -ceq $expectedUri -and $Method -ceq 'Get' -and -not $Body -and -not $PSBoundParameters.ContainsKey('ContentType') -and $RawResponse -and $SkipHttpErrorCheck -and
             [object]::ReferenceEquals($WebSession, $connection.Session) -and
-            [object]::ReferenceEquals($Headers, $connection.Headers)
+            -not [object]::ReferenceEquals($Headers, $connection.Headers) -and
+            $Headers.Count -eq $connection.Headers.Count -and
+            $Headers['x-tid'] -eq 'tenant-a' -and $Headers['tenant-id'] -eq 'tenant-a' -and
+            $Headers['X-XSRF-TOKEN'] -ceq 'RequestFixtureMarker'
         }
     }
 
     It 'scopes Force to the active tenant and retries after an unsuccessful refresh' {
         $response = @{ StatusCode = 200; Content = $json }
         Mock Invoke-XdrPortalRequest { $response } -ModuleName XDRInternals
-        $tenantA = $connection
         $null = Get-XdrConfigurationAccount
 
-        $connection = [pscustomobject]@{
-            TenantId = 'tenant-b'
-            TenantHeader = 'tenant-b'
-            Session = $tenantA.Session
-            Headers = @{ 'x-tid' = 'tenant-b'; 'tenant-id' = 'tenant-b' }
-        }
+        $connection.Headers['x-tid'] = $connection.Headers['tenant-id'] = 'tenant-b'
         $response.Content = ($json.Replace('"RetentionPolicy":180', '"RetentionPolicy":90'))
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 90
         $response.StatusCode = 403
@@ -79,7 +113,7 @@
         (Get-XdrConfigurationAccount -Force).RetentionPolicy | Should -Be 90
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 90
 
-        $connection = $tenantA
+        $connection.Headers['x-tid'] = $connection.Headers['tenant-id'] = 'tenant-a'
         (Get-XdrConfigurationAccount).RetentionPolicy | Should -Be 180
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 5
     }
@@ -124,17 +158,8 @@
             $connection.Headers['x-tid'] = 'tenant-b'
             @{ StatusCode = 200; Content = $json }
         } -ModuleName XDRInternals
-        Mock Get-XdrPortalConnectionSnapshot {
-            [pscustomobject]@{
-                Session = $connection.Session
-                Headers = $connection.Headers
-                TenantId = $connection.Headers['x-tid']
-                TenantHeader = $connection.Headers['tenant-id']
-            }
-        } -ModuleName XDRInternals
-
         { Get-XdrConfigurationAccount } | Should -Throw '*connection changed*'
-        { Get-XdrConfigurationAccount } | Should -Throw '*matching tenant headers*'
+        { Get-XdrConfigurationAccount } | Should -Throw '*selector conflicts*'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         $cache = & (Get-Module XDRInternals) { Get-XdrCache -CacheKey GetXdrConfigurationAccount -TenantId tenant-a }
         $cache | Should -BeNullOrEmpty

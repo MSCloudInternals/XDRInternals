@@ -37,40 +37,35 @@
         [string[]]$Name
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "XdrAssetRuleManagementConfiguration" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached XDR asset rule management configuration"
-            if ($Name) { return Select-XdrByNamePattern -Records $currentCacheValue.Value -Name $Name -Property ruleName }
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "XdrAssetRuleManagementConfiguration"
-        } else {
-            Write-Verbose "XDR asset rule management configuration cache is missing or expired"
-        }
-
-        $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/ndr/rulesengine/rules"
-        Write-Verbose "Retrieving XDR asset rule management configuration"
-        try {
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-            # Return only the rules property
-            $assetRules = $result.rules
-
-            Set-XdrCache -CacheKey "XdrAssetRuleManagementConfiguration" -Value $assetRules -TTLMinutes 30
-            if ($Name) { return Select-XdrByNamePattern -Records $assetRules -Name $Name -Property ruleName }
-            return $assetRules
-        } catch {
-            Write-Error "Failed to retrieve asset rule management configuration: $_"
+    $readState = @{ Fresh = $false }
+    $options = @{
+        Path = '/apiproxy/mtp/ndr/rulesengine/rules'
+        CacheKey = 'XdrAssetRuleManagementConfiguration'
+        TTLMinutes = 30
+        Force = $Force
+        EvictOnForce = $true
+        AllowLegacyRouting = $true
+        ErrorContext = 'Failed to retrieve asset rule management configuration'
+        ErrorWriter = $PSCmdlet
+        Transform = {
+            param($response)
+            $readState.Fresh = $true
+            return ,$response.rules
         }
     }
+    if (-not $Name) {
+        Invoke-XdrPortalRead @options
+        return
+    }
 
-    end {
-
+    # Stream matches so a later invalid wildcard cannot discard earlier results.
+    try {
+        Invoke-XdrPortalRead @options | ForEach-Object {
+            Select-XdrByNamePattern -Records $_ -Name $Name -Property ruleName
+        }
+    } catch [System.Management.Automation.WildcardPatternException] {
+        # Only a fresh retrieval historically wrapped wildcard errors.
+        if (-not $readState.Fresh) { throw }
+        Write-Error "$($options.ErrorContext): $_"
     }
 }

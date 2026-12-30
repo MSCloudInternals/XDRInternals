@@ -1,9 +1,9 @@
 # PowerShell architecture recovery
 
-**Decision proposal · 30 December 2026**
-Applies to main `715bf633` and held [PR #333](https://github.com/MSCloudInternals/XDRInternals/pull/333) at `6fccda4`. This is a planning document. The current module and PR are unchanged. No merge or publication is authorized.
+**Implementation specification · 30 December 2026**
+Applies to main `715bf633` and held [PR #333](https://github.com/MSCloudInternals/XDRInternals/pull/333) at `6fccda4`. The first delivery is limited to tests, CI and guidance. Keep the runtime draft on hold. Each merge and release requires separate approval.
 
-## Recommended decision
+## Required sequence
 
 1. After approval, land the architecture checks first, with no changes to shipped PowerShell.
 2. Rework #333 as the first proof. Retain exactly two shared preview operations, a pinned summary read and a pure MDE request builder. Keep decisions unique to one cmdlet in that cmdlet.
@@ -48,6 +48,63 @@ These are ownership boundaries. They do not require a new directory hierarchy or
 5. Apply the same test to new functions, moved code, expanded helpers and renamed wrappers. If an existing function becomes single-use, revisit its rationale. Make the decision before implementation and have a reviewer challenge it against the final diff.
 
 **Required evidence for a change** — name the behavior, public callers and call sites, duplication or invariant, simplest alternative, owning file, failure case, test and rollback. Put the technical rationale where maintainers can find it. Keep operational review details private.
+
+## Binding consolidation and change rules
+
+This specification applies to every remaining recovery slice. Stop at the first unmet exit condition. The implementation author may tighten a test. Changing the sequence, omitting a check, broadening an exception, changing public behavior or weakening the policy needs an explicit amendment accepted by the maintainer before dependent work. Record the reason, alternatives, affected contracts and replacement evidence. Keep the previous test until the replacement proves the same property. An unavailable check stays open.
+
+### Scope and evidence
+
+Screen the entire module on every run. Include the 199 public commands, 191 private helpers reached from several commands, 103 reached from one and six unresolved at this base. These are observations, never quotas. Preserve the [original audit](helper-ownership-audit.md). Maintain one test-only ownership ledger in `tests/helpers/HelperOwnership.json`. Each private symbol must occur exactly once under its file and layer. The initial multiple-caller group means provisionally retained, the single-caller group is deferred under its current public owner, and an unresolved symbol is on hold. None of these labels certifies contract review.
+
+For each new, changed, moved or retired helper, and whenever it loses a caller, inspect the existing implementation and public commands **before editing**. Search by operation, wire route, parameter names, response shape, callback and failure handling. Trace declarations, aliases, forwarding, runspaces, script blocks, caller-supplied commands and named registrations. A string, test or alias alone proves nothing. Identify the closest existing alternative by name and location, or list the searches that found none. Compare smaller shared operations when the whole contracts differ.
+
+| Compare | Required evidence from both implementations |
+| --- | --- |
+| Inputs | Parameter sets, pipeline binding, selectors, defaults, explicit false and missing values |
+| Requests | Method, origin, path, body, headers, connection scope, confirmation and request order |
+| Results | Cardinality, empty pipeline versus null, nested types, order, filtering and streaming |
+| Failure | Error identity and category, terminating behavior, cancellation, partial results, retries and uncertain writes |
+| State | Cache key, scope, lifetime, force, edit isolation, denial, side effects, disposal and worker isolation |
+| Ownership | Actual callers, independent reasons to change, safe dependency direction and the smallest cohesive owner |
+
+Record the following decision per behavior. Multiple symbols can share evidence when they implement the same behavior. An unresolved caller, missing comparison or unproven invariant blocks a destructive change.
+
+| Decision | Mandatory condition |
+| --- | --- |
+| Retain | An existing boundary still owns a distinct contract. Show why its closest alternative does not fit. |
+| Reuse | An existing implementation already satisfies the contract. Redirect callers without adding a wrapper. |
+| Extend | A compatible addition serves a current caller and keeps all prior defaults. Test both the old and new contracts. |
+| Consolidate | Equivalent implementations can share one owner. Characterize every caller first, then migrate and verify before retiring duplicates. |
+| Inline | The logic has one owner and no independent boundary. Rule out dynamic and packaged callers first. |
+| Remove | Prove there is no remaining dependency, including workers, packaging and external entry points. Preserve useful tests. |
+
+For a new shared extraction, use **Consolidate** and name the repeated sites. For a necessary new isolated boundary use **Retain** with a reviewed exception. Never introduce speculative switches, a service router or a universal options object to make different contracts look alike.
+
+### Enforced checks and review responsibilities
+
+1. The offline suite checks complete private coverage, exact symbol locations, callable roots, held definitions, dependency direction for shared infrastructure, and the three locked transport exceptions. Each placement exception carries a symbol, file, owner, reason, retirement milestone and normalized source digest. A new branch inside it breaks the lock. A stale entry fails. A new single-owner exception requires the same accountability and a regression test. Never refresh the baseline automatically.
+2. The PR comparison parses the event base and head without executing either tree. It reports changed symbols, direct caller locations, public roots, unresolved dispatch and structural overlap. It requires a changed decision record for affected private helpers. Record the disposition, owner, closest alternative, contract comparison and test in the ledger. A hold cannot be removed or inlined. Resolve its consumers in a separate reviewed change before retirement. A ledger entry cannot waive a placement violation.
+3. Report repeated literal routes, similar call sequences and signatures across public and private code. Screen all symbols now. Review the touched family immediately, then prioritize the remaining clusters after the pilot by risk, repetition and independent consumers. Review multi-consumer functions even if no structural match was found. Do not use textual similarity to drive edits. Track outstanding work by subsystem until every helper has a reviewed disposition or an owned hold.
+4. A separate reviewer must verify actual equivalence, dynamic dispatch, branch-level ownership, the closest candidate and the negative tests. The maintainer must approve changes to the guard, exceptions and specification. Missing review blocks merge even when CI passes. Repository protection settings remain a separate administrative decision. Keep the review technical and record the exact revision.
+5. For the pilot, compare the public getter against the pinned summary, the two MDE constructions against the fresh request builder, and the existing write adapter against bound dispatch. Prove the new form reuses the adapter and preserves its failure semantics. Reject new wrappers that only pass through arguments. No runtime change can accompany the guardrails change.
+
+### Reproducible checks
+
+Run from the repository root with PowerShell 7. Run the focused tests in separate processes with Pester 5.7.1 and 6.2.0. Use the PR event commits for a hosted comparison. Keep offline source checks independent of Git.
+
+```powershell
+pwsh -NoProfile -File ./build/Test-HelperOwnership.ps1 -Report
+pwsh -NoProfile -File ./build/Test-HelperOwnership.ps1 -Base (git rev-parse origin/main) -Head (git rev-parse HEAD)
+pwsh -NoProfile -File ./build/Test-CmdletDocumentationSync.ps1
+pwsh -NoProfile -File ./build/vsts-validate.ps1
+node --test tests/browser/*.test.js tests/build/ReportMapping.Tests.js
+npm test --prefix mcp
+npm run test:installed --prefix mcp
+git diff --check origin/main...HEAD
+```
+
+The checks-only change exits when the positive and negative fixtures pass, the actual historical draft fails specifically for both misplaced functions, the combined tree passes, the shipped scripts are unchanged and independent review confirms scope. Require green hosted CI and explicit approval before merge. Step 2 depends on step 1 landing.
 
 ## Prevention before migration
 
@@ -137,14 +194,14 @@ The previous draft's green results are comparison evidence only. The revised can
 
 | Step | Scope | Evidence required to proceed |
 | --- | --- | --- |
-| 0 · Freeze | Keep #333 a draft. Work from the current main commit. Preserve the tested draft as a reference for intentional differences. Pause further cache migrations. | A maintainer accepts the ownership rules, the preview call path and the exceptions process. |
+| 0 · Freeze | Keep #333 a draft. Work from the current main commit. Preserve the tested draft as a reference for intentional differences. Pause further cache migrations. | Record scope approval and recheck the baseline. |
 | 1 · Checks first | Tests, CI integration and contributor guidance only. Land the placement and reuse checks, fixtures and removal of the numeric gate together. | Old main passes with named debt. Old #333 fails for the right reasons. Positive and negative fixtures run in CI. No shipped module change. |
 | 2 · Preview pilot | Update the existing draft on the new base. Keep behavior and regression tests. Correct the old preview plan's placement and ceiling instructions. | A reviewer traces both setter paths, identifies the unique versus shared behavior, verifies the exceptions did not grow, and verifies the preview cases above and verification below. Obtain explicit merge approval. |
 | 3 · Exposure | Move `Get-XdrPostureCatalog` to Exposure Management. Initiative and Metric share the page and highlights rules. | Preserve page size, first snapshot, ID and count checks, highlights, empty results, filter behavior and no partial publication. Remove its exception. |
 | 4 · TVM | Keep one pagination implementation for all eight direct TVM callers. Put TVM semantics with TVM. Keep general page-count validation neutral. | Exercise all callers, strict vulnerability IDs, caps, short and duplicate pages, progress and warnings. Preserve the old private command name and `MaxPages` preference key used indirectly by Exposure recommendations. Keep the exact `$BuildUri` dispatch check when changing its file in `WritePortalTransportMigration.Tests.ps1`. Remove the TVM exception. |
 | 5 · Endpoint by 5B-9 | Move `Get-XdrEndpointFeatureConfiguration` with its two real routes into the Endpoint settings family. Existing consumers include the two raw getters and the advanced setter. The display is indirect. | Preserve fresh pre-write reads and both GET contracts. Check mixed pipeline rows, false, no-op and renewal. Remove the Endpoint exception. Verify zero remaining service-specific exceptions in transport. |
 | 6 · Infrastructure review | Review `Copy-XdrCachedValue` for cache ownership, `Write-XdrPortalRecord` for guarded emission, `Select-XdrByNamePattern` for selection, and parser and settings helpers for neutral contracts. | Move a responsibility only when ownership improves. Keep revocation and generation checks together with output. No catch-all utilities file, forced split or new framework. |
-| 7 · Remaining inventory | Resolve the [helper audit](helper-ownership-audit.md) by subsystem. Review the six unresolved references first, then the 31 direct cases and the 61 indirect cases. Verify the 11 worker functions with their owners. Check multi-consumer helpers for misplaced branches as each family comes up. | Every item receives a disposition and proof, or an explicit hold with owner. Respect open #281 and #289 and issues #235 and #79. Leave unrelated timeline and authentication changes for their owners. |
+| 7 · Remaining inventory | Resolve the [helper audit](helper-ownership-audit.md) by subsystem. Complete the structural overlap review across public and private code. Review the six unresolved references first, then the 31 direct cases and the 61 indirect cases. Verify the 11 worker functions with their owners. Check multi-consumer helpers for misplaced branches as each family comes up. | Every item receives a disposition and proof, or an explicit hold with owner. Respect open #281 and #289 and issues #235 and #79. Leave unrelated timeline and authentication changes for their owners. |
 
 Steps 3–5 are separate, reversible changes. Avoid simultaneous edits to shared files. Do not move unrelated code just to create space. A tests-only change must not require any service access. Code movement and behavior fixes belong in separate reviews unless the change is inseparable from the held preview correction.
 

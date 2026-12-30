@@ -40,6 +40,12 @@
         Get-OwnershipIssue (Get-OwnershipGraph $src) (New-FixturePolicy) | Should -BeNullOrEmpty
     }
 
+    It 'allows the generic uncertain-write error pattern alongside the cache control keys' {
+        $src = New-FixtureSource
+        $src['internal/functions/PortalTransport.ps1'] = 'function Invoke-Read { if ($_.FullyQualifiedErrorId -like "XdrPortalWriteOutcomeUnconfirmed,*") { Get-XdrCache -CacheKey XdrTenantId } }'
+        Get-PlacementIssue (Get-OwnershipGraph $src) (New-FixturePolicy) | Should -BeNullOrEmpty
+    }
+
     It 'rejects feature policy embedded in shared infrastructure including <Label>' -ForEach @(
         @{Label='RBAC key'; Body='if ($CacheKey -eq "XdrUnifiedRBACRoleDefinition") { Clear-XdrCache "XdrUnifiedRBACRoleAssignment" }'}
         @{Label='tenant data'; Body='Get-XdrCache -CacheKey XdrTenantContext'}

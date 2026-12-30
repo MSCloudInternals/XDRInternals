@@ -177,7 +177,7 @@ function Get-PlacementIssue {
             $value = $literal.Value
             # Control keys and transport error metadata are not feature identities.
             $featureKey = $value -match '^(?:Get|Set)?Xdr\w' -and
-                $value -notin 'XdrTenantId','XsrfToken','XdrHttpHeaders','XdrHttpStatusCode','XdrPortalWriteOutcomeUnconfirmed'
+                $value -notin 'XdrTenantId','XsrfToken','XdrHttpHeaders','XdrHttpStatusCode','XdrPortalWriteOutcomeUnconfirmed','XdrPortalWriteOutcomeUnconfirmed,*'
             $featurePath = $value -match '/[a-z][a-z0-9_.-]*/'
             $featureTerm = $value -match 'Exposure Management|\bTVM\b|\bvulnerability (row|ID)\b|^(MDE|MDA|MDC|XDR\+MDI|MdatpContext|MtpContext|IsOptIn|previewFeaturesEnabled)$'
             if ($featureKey -or $featurePath -or $featureTerm) {

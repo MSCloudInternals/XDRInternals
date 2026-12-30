@@ -25,42 +25,24 @@
         [switch]$Force
     )
 
-    Update-XdrConnectionSettings
-    $connection = Get-XdrPortalConnectionSnapshot
-    $tenantId = $connection.TenantId
-    if ($null -eq $connection.Session -or [string]::IsNullOrWhiteSpace($tenantId) -or $tenantId -ne $connection.TenantHeader) {
-        throw 'An active Defender portal connection with matching tenant headers is required.'
-    }
-
-    $cacheKey = 'GetXdrConfigurationDeviceContainment'
-    if ($Force) {
-        Clear-XdrCache -CacheKey $cacheKey -TenantId $tenantId
-    } else {
-        $cached = Get-XdrCache -CacheKey $cacheKey -TenantId $tenantId -ErrorAction SilentlyContinue
-        if ($cached.NotValidAfter -gt (Get-Date)) {
-            Assert-XdrPortalConnection -Connection $connection
-            return $cached.Value
+    Invoke-XdrPortalRead -CacheKey GetXdrConfigurationDeviceContainment -TTLMinutes 30 -Force:$Force -EvictOnForce -SingleObject -Fetch {
+        param($connection)
+        $settings = Get-XdrPortalSettingsObject -Connection $connection -SettingName 'device containment' `
+            -Path '/apiproxy/mtp/exclusionsApi/exclusions/device-containment'
+        if ($null -eq $settings -or $settings.PSObject.Properties.Name -cnotcontains 'IsAutomatedIrContainDeviceEnabled' -or
+            $settings.IsAutomatedIrContainDeviceEnabled -isnot [bool]) {
+            throw 'Expected a Defender XDR device containment settings object with a Boolean IsAutomatedIrContainDeviceEnabled property.'
         }
-    }
 
-    $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/exclusionsApi/exclusions/device-containment"
-    $settings = Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'device containment'
-    if ($null -eq $settings -or $settings.PSObject.Properties.Name -cnotcontains 'IsAutomatedIrContainDeviceEnabled' -or
-        $settings.IsAutomatedIrContainDeviceEnabled -isnot [bool]) {
-        throw 'Expected a Defender XDR device containment settings object with a Boolean IsAutomatedIrContainDeviceEnabled property.'
-    }
-
-    foreach ($property in $settings.PSObject.Properties) {
-        $key = $property.Name
-        $value = $property.Value
-        if (($key -eq 'error' -and $null -ne $value) -or
-            ($key -eq 'success' -and (($value -is [bool] -and -not $value) -or
-                ($value -is [string] -and $value -eq 'false')))) {
-            throw 'The Defender XDR device containment response reported a failure.'
+        foreach ($property in $settings.PSObject.Properties) {
+            $key = $property.Name
+            $value = $property.Value
+            if (($key -eq 'error' -and $null -ne $value) -or
+                ($key -eq 'success' -and (($value -is [bool] -and -not $value) -or
+                    ($value -is [string] -and $value -eq 'false')))) {
+                throw 'The Defender XDR device containment response reported a failure.'
+            }
         }
+        return $settings
     }
-
-    Assert-XdrPortalConnection -Connection $connection
-    Set-XdrCache -CacheKey $cacheKey -Value $settings -TTLMinutes 30 -TenantId $tenantId
-    return $settings
 }

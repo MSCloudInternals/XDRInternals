@@ -785,6 +785,8 @@ function Get-XdrPortalSettingsObject {
 
     .PARAMETER Uri
         The settings endpoint.
+    .PARAMETER Path
+        Relative path for a read bound to the active connection.
     .PARAMETER Connection
         The active portal connection snapshot.
     .PARAMETER SettingName
@@ -796,10 +798,13 @@ function Get-XdrPortalSettingsObject {
     .EXAMPLE
         Get-XdrPortalSettingsObject -Uri $uri -Connection $connection -SettingName 'Account settings'
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Uri')]
     param (
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ParameterSetName = 'Uri')]
         [string]$Uri,
+
+        [Parameter(Mandatory, ParameterSetName = 'Path')]
+        [string]$Path,
 
         [Parameter(Mandatory)]
         [pscustomobject]$Connection,
@@ -812,8 +817,13 @@ function Get-XdrPortalSettingsObject {
     )
 
     try {
-        $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -WebSession $Connection.Session -Headers $Connection.Headers -RawResponse -SkipHttpErrorCheck
+        if ($PSCmdlet.ParameterSetName -eq 'Path') {
+            $response = Invoke-XdrBoundPortalRead -Connection $Connection -Uri "$($Connection.BaseUrl)$Path" -RawResponse -ContentType ''
+        } else {
+            $response = Invoke-XdrPortalRequest -Uri $Uri -Method Get -WebSession $Connection.Session -Headers $Connection.Headers -RawResponse -SkipHttpErrorCheck
+        }
     } catch {
+        if ($PSCmdlet.ParameterSetName -eq 'Path' -and $_.Exception.Message -match '^(XDR authentication changed|The XDR connection changed)') { throw }
         throw "The Defender XDR $SettingName request failed."
     }
     ConvertFrom-XdrPortalSettingsResponse -Response $response -SettingName $SettingName -RejectPartialResponse:$RejectPartialResponse
@@ -1353,14 +1363,16 @@ function Invoke-XdrBoundPortalRead {
         [ValidateSet('Get', 'Post', 'Put', 'Delete')][string]$Method = 'Get',
         [System.Collections.IDictionary]$Headers,
         $Body,
-        [switch]$RawResponse
+        [switch]$RawResponse,
+        [string]$ContentType = 'application/json'
     )
 
     Assert-XdrPortalConnection $Connection
     if (([uri]$Uri).GetLeftPart([UriPartial]::Authority) -ne $Connection.BaseUrl) {
         throw 'The request origin does not match the active XDR connection.'
     }
-    $request = @{ Uri = $Uri; Method = $Method; WebSession = $Connection.Session; ContentType = 'application/json' }
+    $request = @{ Uri = $Uri; Method = $Method; WebSession = $Connection.Session }
+    if ($ContentType) { $request.ContentType = $ContentType }
     if ($null -ne $Connection.Headers -or $null -ne $Headers) {
         $request.Headers = @{}
         foreach ($source in $Connection.Headers, $Headers) {
@@ -1610,7 +1622,8 @@ function Invoke-XdrPortalRead {
         $Connection.Headers = $script:headers
     }
     Assert-XdrPortalConnection $Connection
-    if (-not $AllowLegacyRouting -and (-not $Connection.TenantId -or $Connection.TenantId -ne $Connection.TenantHeader)) {
+    if (-not $AllowLegacyRouting -and ($null -eq $Connection.Session -or
+        [string]::IsNullOrWhiteSpace($Connection.TenantId) -or $Connection.TenantId -ne $Connection.TenantHeader)) {
         throw 'An active Defender portal connection with matching tenant headers is required.'
     }
     if ($Connection.Headers) {

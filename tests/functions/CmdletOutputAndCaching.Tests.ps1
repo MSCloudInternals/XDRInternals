@@ -1246,8 +1246,6 @@ filters:
     }
 
     It 'returns normalized alert service settings as objects' {
-        Mock Get-XdrCache { $null } -ModuleName XDRInternals
-        Mock Set-XdrCache {} -ModuleName XDRInternals
         Mock Invoke-RestMethod {
             [pscustomobject]@{
                 Mdc = [pscustomobject]@{
@@ -1265,7 +1263,7 @@ filters:
             }
         } -ModuleName XDRInternals
 
-        $result = @(Get-XdrConfigurationAlertServiceSetting)
+        $result = @(Get-XdrConfigurationAlertServiceSetting -Force)
         $outputTypes = (Get-Command Get-XdrConfigurationAlertServiceSetting).OutputType.Type.FullName
 
         $result | Should -HaveCount 2

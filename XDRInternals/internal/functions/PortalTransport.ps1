@@ -1598,7 +1598,8 @@ function Invoke-XdrPortalRead {
         [switch]$Force, [switch]$EvictOnForce, [switch]$AllowLegacyRouting, [string[]]$EvictKeys,
         [string[]]$FilterName, [string]$NameProperty = 'name',
         [string]$ErrorContext, [switch]$NonTerminatingError, [string]$WarningOnError,
-        [switch]$FlatChildren, [switch]$SingleObject, $Connection
+        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, $Connection,
+        [System.Management.Automation.PSCmdlet]$ErrorWriter
     )
 
     if (-not $Connection) { $Connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting }
@@ -1632,13 +1633,23 @@ function Invoke-XdrPortalRead {
             }
             if ($Transform) { $value = & $Transform $value $Connection }
             Assert-XdrPortalConnection $Connection
+            # Parameter binding would turn an empty pipeline into one explicit null record.
+            if ($PreserveEmptyOutput -and $null -eq $value -and @($value).Count -eq 0) { return }
             if ($read -and $null -ne $value) {
                 Complete-XdrCacheSlot -Read $read -Value $value -TTLMinutes $TTLMinutes
             }
         } catch {
-            # Revoke denied readers while even an evicted slot is still discoverable.
-            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
+            # A failed request skips the bound reader's final check. Never apply a late denial to a new tenant.
+            Assert-XdrPortalConnection $Connection
+            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
+            if ($ErrorWriter) {
+                # Report through the public cmdlet so its error ID and ErrorAction apply.
+                $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_")
+                $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
+                    $failure, $failure.GetType().FullName, [System.Management.Automation.ErrorCategory]::NotSpecified, $null))
+                return
+            }
             if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
             Assert-XdrPortalConnection $Connection
             if ($WarningOnError) { Write-Warning $WarningOnError; return $null }

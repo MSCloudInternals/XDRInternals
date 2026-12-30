@@ -1238,6 +1238,88 @@ function Get-XdrParsedErrorDetail {
     }
 }
 
+function Get-XdrPreviewFeatureSummary {
+    param([switch]$Force, $Connection)
+
+    Invoke-XdrPortalRead -Connection $Connection -CacheKey GetXdrConfigurationPreviewFeatures -TTLMinutes 30 -Force:$Force `
+        -EvictOnForce -AllowLegacyRouting -SingleObject -Fetch {
+        param($connection)
+
+        # Publish the ordered summary only after all four reads use the same connection.
+        $paths = [ordered]@{
+            'XDR+MDI' = '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext'
+            MDE       = '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext'
+            MDA       = '/apiproxy/mcas/cas/api/v1/preview_features/get/'
+            MDC       = '/apiproxy/mdc/management/optin'
+        }
+        $result = [ordered]@{}
+        foreach ($service in $paths.Keys) {
+            Write-Verbose "Retrieving preview feature settings for $service"
+            $uri = $connection.BaseUrl + $paths[$service]
+            try {
+                $response = Invoke-XdrBoundPortalRead -Connection $connection -Uri $uri
+            } catch {
+                # Only the MDE request shares its resource with the raw endpoint getter.
+                if ($service -eq 'MDE' -and (Get-XdrPortalDenialStatus $_) -eq 403) {
+                    Assert-XdrPortalConnection $connection
+                    Clear-XdrCache -CacheKey GetXdrEndpointConfigurationPreviewFeature -TenantId $connection.CacheTenantId `
+                        -ExactTenant -Revoke -Verbose:$false
+                }
+                throw
+            }
+            $property = if ($service -eq 'MDA') { 'previewFeaturesEnabled' } else { 'IsOptIn' }
+            $value = $response.$property
+            $result[$service] = if ($value -eq $true) { 'Enabled' } elseif ($value -eq $false) { 'Disabled' } else { 'Unknown' }
+        }
+        return $result
+    }
+}
+
+function Invoke-XdrPreviewFeatureUpdate {
+    param(
+        $Connection,
+        [ValidateSet('XDR+MDI', 'MDE', 'MDA')][string]$Service,
+        [bool]$Enabled,
+        [System.Management.Automation.PSCmdlet]$Cmdlet,
+        [string]$ErrorContext
+    )
+
+    $keys = @('GetXdrConfigurationPreviewFeatures')
+    if ($Service -eq 'MDA') {
+        $path = '/apiproxy/mcas/cas/api/v1/preview_features/update/'
+        $body = @{ previewFeaturesEnabled = $Enabled }
+    } else {
+        $context = 'MtpContext'
+        if ($Service -eq 'MDE') {
+            $context = 'MdatpContext'
+            $keys += 'GetXdrEndpointConfigurationPreviewFeature'
+        }
+        $path = "/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=$context"
+        $body = @{ IsOptIn = $Enabled }
+    }
+    try {
+        $null = Invoke-XdrBoundPortalWrite -Connection $Connection -Method Post -Path $path `
+            -Body ($body | ConvertTo-Json) -InvalidateCacheKeys $keys
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'XdrPortalWriteOutcomeUnconfirmed,*') {
+            $record = [System.Management.Automation.ErrorRecord]::new(
+                $_.Exception, 'XdrPortalWriteOutcomeUnconfirmed', 'InvalidResult', $_.TargetObject)
+            $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new("${ErrorContext}: $_")
+            # Both callers stop here, even when authentication cleanup invalidated the snapshot.
+            $Cmdlet.WriteError($record)
+            return 'Unconfirmed'
+        } else {
+            if ($_.Exception.Message -match '^(XDR authentication changed|The XDR connection changed)') { throw }
+            $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_")
+            $Cmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+                $failure, $failure.GetType().FullName, 'NotSpecified', $null))
+        }
+        Assert-XdrPortalConnection $Connection
+        return 'Rejected'
+    }
+    return 'Updated'
+}
+
 function Get-XdrEndpointFeatureConfiguration {
     <#
     .SYNOPSIS
@@ -1354,6 +1436,80 @@ function Select-XdrByNamePattern {
     }
 }
 
+function Initialize-XdrSettingsConnection {
+    $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+    Update-XdrConnectionSettings -ErrorAction Stop
+    if ($null -eq $connection.Headers) { $connection.Headers = $script:headers }
+    Assert-XdrPortalConnection $connection
+    if ($connection.Headers) {
+        $connection.Xsrf = $connection.Headers['X-XSRF-TOKEN']
+        $connection.RequireXsrf = [bool]$connection.Xsrf
+    }
+    $connection
+}
+
+function Invoke-XdrBoundPortalWrite {
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Connection,
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Method,
+        $Body,
+        [string[]]$InvalidateCacheKeys
+    )
+
+    $origin = [uri]$Connection.BaseUrl
+    $uri = [uri]::new($origin, $Path)
+    if ($uri.GetLeftPart([UriPartial]::Authority) -ne $Connection.BaseUrl) {
+        throw 'The request origin does not match the active XDR connection.'
+    }
+    $request = @{ Uri = $uri; Method = $Method; WebSession = $Connection.Session }
+    if ($PSBoundParameters.ContainsKey('Body')) { $request.Body = $Body }
+    if ($null -ne $Connection.Headers) {
+        $request.Headers = @{}
+        foreach ($key in $Connection.Headers.psbase.Keys) { $request.Headers[$key] = $Connection.Headers[$key] }
+    }
+
+    Assert-XdrPortalConnection $Connection
+    $cookies = $Connection.Session.Cookies
+    $before = if ($cookies) { $cookies.GetCookies($origin)['sccauth'].Value }
+    $confirmed = $false
+    $unconfirmed = $false
+    try {
+        $response = Invoke-XdrPortalWriteRequest @request -ErrorAction Stop
+        $confirmed = $true
+    } catch {
+        $unconfirmed = $_.FullyQualifiedErrorId -like 'XdrPortalWriteOutcomeUnconfirmed,*'
+        if (-not $unconfirmed) {
+            Assert-XdrPortalConnection $Connection
+            Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -EvictKeys $InvalidateCacheKeys
+        }
+        throw
+    } finally {
+        # A completed or uncertain write affects the original tenant even if routing changed in flight.
+        if ($confirmed -or $unconfirmed) {
+            foreach ($key in $InvalidateCacheKeys) {
+                Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant -Revoke -Verbose:$false
+            }
+        }
+        if ($cookies -and $before -cne $cookies.GetCookies($origin)['sccauth'].Value) {
+            # Clean up only the original connection. Never mask the adapter's retry guidance.
+            try {
+                Assert-XdrPortalConnection $Connection
+                Clear-XdrPortalConnection
+            } catch {
+                if (-not $unconfirmed) { throw }
+            }
+            if (-not $unconfirmed) {
+                throw 'XDR authentication changed during the write. Reconnect before continuing.'
+            }
+        }
+    }
+    Assert-XdrPortalConnection $Connection
+    return ,$response
+}
+
 function Invoke-XdrBoundPortalRead {
     [OutputType([object[]])]
     [CmdletBinding()]
@@ -1402,6 +1558,16 @@ function Invoke-XdrBoundPortalRead {
     return ,$response
 }
 
+function Get-XdrPortalDenialStatus {
+    param($ErrorRecord)
+
+    for ($exception = $ErrorRecord.Exception; $exception; $exception = $exception.InnerException) {
+        foreach ($status in $exception.Response.StatusCode, $exception.StatusCode, $exception.Data['XdrHttpStatusCode']) {
+            if ($status -eq 401 -or $status -eq 403) { return [int]$status }
+        }
+    }
+}
+
 function Clear-XdrDeniedRead {
     [CmdletBinding()]
     param($Connection, $ErrorRecord, [string]$CacheKey, [string[]]$EvictKeys, [switch]$IncludeVariants)
@@ -1409,20 +1575,14 @@ function Clear-XdrDeniedRead {
     # Never apply a late denial to a replacement connection.
     if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -or
         -not [object]::ReferenceEquals($Connection.Session, $script:session)) { return }
-    for ($exception = $ErrorRecord.Exception; $exception; $exception = $exception.InnerException) {
-        foreach ($status in $exception.Response.StatusCode, $exception.StatusCode, $exception.Data['XdrHttpStatusCode']) {
-            if ($status -eq 401) {
-                Clear-XdrPortalConnection
-                return
-            }
-            if ($status -eq 403) {
-                foreach ($key in @($CacheKey) + $EvictKeys) {
-                    if ($key) {
-                        Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant `
-                            -IncludeVariants:$IncludeVariants -Revoke -Verbose:$false
-                    }
-                }
-                return
+    $status = Get-XdrPortalDenialStatus $ErrorRecord
+    if ($status -eq 401) {
+        Clear-XdrPortalConnection
+    } elseif ($status -eq 403) {
+        foreach ($key in @($CacheKey) + $EvictKeys) {
+            if ($key) {
+                Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant `
+                    -IncludeVariants:$IncludeVariants -Revoke -Verbose:$false
             }
         }
     }

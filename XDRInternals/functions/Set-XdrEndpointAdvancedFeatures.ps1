@@ -241,23 +241,18 @@
         $explicitParameters = [System.Collections.Generic.HashSet[string]]::new(
             [string[]]$PSBoundParameters.get_Keys(), [StringComparer]::OrdinalIgnoreCase
         )
-        Update-XdrConnectionSettings
-        $settingsSession = $script:session
-        $settingsHeaders = $script:headers
-        $settingsTenant = if ($settingsHeaders) { $settingsHeaders['x-tid'] }
-        $settingsTenantHeader = if ($settingsHeaders) { $settingsHeaders['tenant-id'] }
-        $checkSettingsConnection = {
-            $currentTenant = if ($script:headers) { $script:headers['x-tid'] }
-            $currentTenantHeader = if ($script:headers) { $script:headers['tenant-id'] }
-            if (-not [object]::ReferenceEquals($settingsSession, $script:session) -or
-                -not [object]::ReferenceEquals($settingsHeaders, $script:headers) -or
-                $settingsTenant -ne $currentTenant -or $settingsTenantHeader -ne $currentTenantHeader) {
-                throw 'The XDR connection changed. Start a new invocation on the intended connection.'
-            }
-        }
+        $previewConnection = Initialize-XdrSettingsConnection
+        # Other settings can renew XSRF within the same pinned session and tenant.
+        $connection = $previewConnection.PSObject.Copy()
+        $connection.RequireXsrf = $false
+        $settingsSession = $connection.Session
+        $settingsHeaders = $connection.Headers
+        $settingsTenant = $connection.TenantId
+        $previewUnconfirmed = $false
     }
 
     process {
+        if ($previewUnconfirmed) { return }
         # Bound parameter keys from previous pipeline records can persist even after their values reset.
         $activeParameters = [System.Collections.Generic.HashSet[string]]::new($explicitParameters, [StringComparer]::OrdinalIgnoreCase)
         if ($null -ne $_) {
@@ -302,7 +297,7 @@
             Write-Verbose "Updating Advanced Features configuration"
 
             # Get current configuration
-            & $checkSettingsConnection
+            Assert-XdrPortalConnection $connection
             $currentConfig = Get-XdrEndpointFeatureConfiguration -Area AdvancedFeatures
             if ($null -eq $currentConfig) {
                 throw 'Defender did not return Advanced Features settings.'
@@ -403,7 +398,7 @@
                 $null = $PSCmdlet.ShouldProcess("Advanced Features Configuration", "Update")
             } else {
                 try {
-                    & $checkSettingsConnection
+                    Assert-XdrPortalConnection $connection
                     $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                     Clear-XdrCache -CacheKey 'GetXdrEndpointConfigurationAdvancedFeatures' -TenantId $settingsTenant
                     Write-Host "Advanced Features configuration updated successfully"
@@ -418,7 +413,7 @@
             Write-Verbose "Updating Live Response configuration"
 
             # Get current configuration
-            & $checkSettingsConnection
+            Assert-XdrPortalConnection $connection
             $currentConfig = Get-XdrEndpointFeatureConfiguration -Area LiveResponse
             if ($null -eq $currentConfig) {
                 throw 'Defender did not return Live Response settings.'
@@ -451,7 +446,7 @@
                 $null = $PSCmdlet.ShouldProcess("Live Response Configuration", "Update")
             } else {
                 try {
-                    & $checkSettingsConnection
+                    Assert-XdrPortalConnection $connection
                     $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                     Clear-XdrCache -CacheKey 'GetXdrEndpointConfigurationLiveResponse' -TenantId $settingsTenant
                     Write-Host "Live Response configuration updated successfully"
@@ -463,9 +458,10 @@
 
         # Update Preview Features
         if ($hasPreviewFeatures) {
+            Assert-XdrPortalConnection $previewConnection
             Write-Verbose "Updating Preview Features configuration"
 
-            $uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext"
+            $uri = "$($connection.BaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext"
             $method = "POST"
             $body = @{"IsOptIn" = $PreviewFeatures } | ConvertTo-Json -Depth 10
 
@@ -477,13 +473,11 @@
                 Write-Host $body -ForegroundColor Gray
             }
             if ($PSCmdlet.ShouldProcess("Preview Features Configuration", "Update")) {
-                try {
-                    & $checkSettingsConnection
-                    $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
-                    Write-Host "Preview Features configuration updated successfully"
-                } catch {
-                    Write-Error "Failed to update Preview Features configuration: $_"
-                }
+                $outcome = Invoke-XdrPreviewFeatureUpdate -Connection $previewConnection -Service MDE `
+                    -Enabled $PreviewFeatures -Cmdlet $PSCmdlet -ErrorContext 'Failed to update Preview Features configuration'
+                $previewUnconfirmed = $outcome -eq 'Unconfirmed'
+                if ($previewUnconfirmed) { return }
+                if ($outcome -eq 'Updated') { Write-Host "Preview Features configuration updated successfully" }
             }
         }
 
@@ -504,7 +498,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        & $checkSettingsConnection
+                        Assert-XdrPortalConnection $connection
                         $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body $body -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Purview Sharing configuration updated successfully"
                     } catch {
@@ -537,7 +531,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        & $checkSettingsConnection
+                        Assert-XdrPortalConnection $connection
                         $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Microsoft Intune Connection configuration updated successfully"
                     } catch {
@@ -565,7 +559,7 @@
                     Write-Host $body -ForegroundColor Gray
                 } else {
                     try {
-                        & $checkSettingsConnection
+                        Assert-XdrPortalConnection $connection
                         $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $method -Body ($body | ConvertTo-Json -Depth 10) -WebSession $settingsSession -Headers $settingsHeaders
                         Write-Host "Authenticated Telemetry configuration updated successfully"
                     } catch {

@@ -6,7 +6,7 @@
     .DESCRIPTION
         Sets the configuration for Defender XDR Preview features.
         This function includes caching support with a 30-minute TTL to reduce API calls.
-    
+
     .PARAMETER EnableXdrAndMdi
         Boolean to enable or disable preview features for Microsoft Defender XDR + Microsoft Defender for Identity.
 
@@ -21,7 +21,7 @@
 
     .PARAMETER WhatIf
     Shows what would happen if the cmdlet runs. The cmdlet is not run.
-    
+
     .EXAMPLE
         Set-XdrConfigurationPreviewFeatures
         Sets the configuration for Defender XDR Preview features.
@@ -61,65 +61,40 @@
     )
 
     begin {
-        Update-XdrConnectionSettings
+        $connection = Initialize-XdrSettingsConnection
     }
 
     process {
-        # Enable or disable preview features for XDR and MDI (if not null)
-        if ($PSBoundParameters.ContainsKey('EnableXdrAndMdi')) {
-            $target = "Microsoft Defender XDR + Microsoft Defender for Identity"
-            $action = if ($EnableXdrAndMdi) { "Enable" } else { "Disable" }
+        $targets = [ordered]@{
+            EnableXdrAndMdi = @('XDR+MDI', 'Microsoft Defender XDR + Microsoft Defender for Identity')
+            EnableMde       = @('MDE', 'Microsoft Defender for Endpoint')
+            EnableMda       = @('MDA', 'Microsoft Defender for Cloud Apps')
+        }
+        $requested = $false
+        $updated = $false
+        $failed = $false
+        foreach ($name in $targets.Keys) {
+            if (-not $PSBoundParameters.ContainsKey($name)) { continue }
+            $requested = $true
+            $service, $target = $targets[$name]
+            $enabled = $PSBoundParameters[$name]
+            $action = if ($enabled) { 'Enable' } else { 'Disable' }
+            Assert-XdrPortalConnection $connection
             if ($PSCmdlet.ShouldProcess($target, "$action preview features")) {
-                try {
-                    Write-Verbose "Setting preview features for $target"
-                    $XdrAndMdiBody = @{ "IsOptIn" = $EnableXdrAndMdi } | ConvertTo-Json
-                    $null = Invoke-XdrPortalWriteRequest -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MtpContext" -Method POST -Body $XdrAndMdiBody -WebSession $script:session -Headers $script:headers
-                } catch {
-                    Write-Error "Failed to update preview features for ${target}: $_"
-                }
+                Write-Verbose "Setting preview features for $target"
+                $outcome = Invoke-XdrPreviewFeatureUpdate -Connection $connection -Service $service -Enabled $enabled `
+                    -Cmdlet $PSCmdlet -ErrorContext "Failed to update preview features for $target"
+                if ($outcome -eq 'Unconfirmed') { return }
+                if ($outcome -eq 'Rejected') { $failed = $true } else { $updated = $true }
             }
         }
 
-        # Enable or disable preview features for MDE (if not null)
-        if ($PSBoundParameters.ContainsKey('EnableMde')) {
-            $target = "Microsoft Defender for Endpoint"
-            $action = if ($EnableMde) { "Enable" } else { "Disable" }
-            if ($PSCmdlet.ShouldProcess($target, "$action preview features")) {
-                try {
-                    Write-Verbose "Setting preview features for $target"
-                    $MdeBody = @{ "IsOptIn" = $EnableMde } | ConvertTo-Json
-                    $null = Invoke-XdrPortalWriteRequest -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext" -Method POST -Body $MdeBody -WebSession $script:session -Headers $script:headers
-                } catch {
-                    Write-Error "Failed to update preview features for ${target}: $_"
-                }
-            }
+        if (($updated -and -not $failed) -or (-not $requested -and -not $WhatIfPreference)) {
+            Assert-XdrPortalConnection $connection
+            # The shared reader may renew XSRF on the same connection before the first GET.
+            $readConnection = $connection.PSObject.Copy()
+            $readConnection.RequireXsrf = $false
+            Get-XdrPreviewFeatureSummary -Connection $readConnection -Force
         }
-    
-        # Enable or disable preview features for MDA (if not null)
-        if ($PSBoundParameters.ContainsKey('EnableMda')) {
-            $target = "Microsoft Defender for Cloud Apps"
-            $action = if ($EnableMda) { "Enable" } else { "Disable" }
-            if ($PSCmdlet.ShouldProcess($target, "$action preview features")) {
-                try {
-                    Write-Verbose "Setting preview features for $target"
-                    $MdaBody = @{ "previewFeaturesEnabled" = $EnableMda } | ConvertTo-Json
-                    $null = Invoke-XdrPortalWriteRequest -Uri "$(Get-XdrPortalBaseUrl)/apiproxy/mcas/cas/api/v1/preview_features/update/" -Method POST -Body $MdaBody -WebSession $script:session -Headers $script:headers
-                } catch {
-                    Write-Error "Failed to update preview features for ${target}: $_"
-                }
-            }
-        }
-
-        # Clear cache for preview features configuration before re-reading values
-        Clear-XdrCache -CacheKey "GetXdrConfigurationPreviewFeatures" -ErrorAction SilentlyContinue
-        # Check current values after changes (skip when running with -WhatIf)
-        if (-not $WhatIfPreference) {
-            $result = Get-XdrConfigurationPreviewFeatures -Force
-            return $result
-        }
-    }
-
-    end {
-
     }
 }

@@ -82,6 +82,43 @@ Describe 'Product routes in shared infrastructure' {
         Find-XdrInfrastructureRoute $feature @{} | Should -BeNullOrEmpty
     }
 
+    It 'reports <Case> even without a literal route' -ForEach @(
+        @{ Case = 'inline default'; Code = 'function Read-Data([string]$Service="MDE") {}'; Reason = "parameter 'Service'" }
+        @{ Case = 'param block'; Code = 'function Read-Data { param($Product=("Alerts")) }'; Reason = "parameter 'Product'" }
+        @{ Case = 'constrained input'; Code = 'function Read-Data { param([ValidateSet("MDE","MDA")]$Workload) }'; Reason = "parameter 'Workload'" }
+        @{ Case = 'computed label'; Code = 'function Read-Data { switch ($Path) { ("al"+"erts") { 1 } } }'; Reason = "switch 'Path'" }
+        @{ Case = 'predicate'; Code = 'function Read-Data { switch ($Area) { { $_ -eq $key } { 1 } } }'; Reason = "switch 'Area'" }
+        @{ Case = 'normalized member'; Code = 'function Read-Data { switch ($request.Service.ToLowerInvariant()) { "mde" { 1 } } }'; Reason = "switch 'Service'" }
+        @{ Case = 'quoted path'; Code = 'function Read-Data { switch ("$Path") { "alerts" { 1 } } }'; Reason = "switch 'Path'" }
+        @{ Case = 'indexed input'; Code = 'function Read-Data { switch ($request["Area"]) { "Alerts" { 1 } } }'; Reason = "switch 'Area'" }
+        @{ Case = 'scoped name'; Code = 'function Read-Data { switch -Regex ([string]$script:Feature) { "^A" { 1 } } }'; Reason = "switch 'Feature'" }
+        @{ Case = 'comparison'; Code = 'function Read-Data { if ($Service -eq "MDA") { 1 } }'; Reason = "comparison 'Service'" }
+        @{ Case = 'reversed comparison'; Code = 'function Read-Data { if (("Alerts") -cne ($request.Area)) { 1 } }'; Reason = "comparison 'Area'" }
+    ) {
+        foreach ($file in $scripts.Keys) {
+            $issues = @(Find-XdrInfrastructureRoute (Read-RouteFixture $Code $file) @{})
+            $issues.Count | Should -Be 1
+            $issues[0] | Should -BeExactly "${file}:1 Read-Data contains product $Reason"
+        }
+        Find-XdrInfrastructureRoute (Read-RouteFixture $Code 'Settings.ps1') @{} | Should -BeNullOrEmpty
+    }
+
+    It 'permits caller-supplied selectors, numeric lookups and protocol switches' {
+        $code = {
+            function Send-Data($Service = "", $Path, $Area = $callerArea) {
+                $headers = @{ Service = $Service; Area = $Area }
+                switch ($name) { "Accept" { $headers.Accept = $value } }
+                switch ($Path.Length) { 0 { return } }
+                switch ($status) { 200 { return $map[1] } }
+                if ($Service -eq "" -or $Service -ne $expected) { return }
+                Send-Item -Path $Path -Headers $headers
+            }
+        }
+        foreach ($file in $scripts.Keys) {
+            Find-XdrInfrastructureRoute (Read-RouteFixture $code.ToString() $file) @{} | Should -BeNullOrEmpty
+        }
+    }
+
     It 'locks the declaration including parameters and rejects stale exceptions' {
         $code = 'function Read-Data($p="/settings") { $p }'
         $ast = Read-RouteFixture $code

@@ -1,6 +1,6 @@
 ﻿# Return syntax only. A literal target can name a local function, an alias or another module.
 function Get-XdrLiteralCommand {
-    param([System.Management.Automation.Language.ScriptBlockAst]$Ast)
+    param([System.Management.Automation.Language.Ast]$Ast)
 
     foreach ($call in $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
         $target = $call.CommandElements[0]

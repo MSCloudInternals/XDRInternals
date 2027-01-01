@@ -4,7 +4,7 @@
     $module = Import-Module (Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1') -Scope Local -PassThru
     $index = & (Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1')
 
-    function Get-WorkerBlock {
+    function Get-WorkerExpression {
         param($Command, $Variable)
 
         $assignments = @($index.Functions[$Command].Ast.FindAll({
@@ -12,8 +12,8 @@
             $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
                 $node.Left.VariablePath.UserPath -eq $Variable
         }, $true))
-        $assignments.Count | Should -Be 1 -Because "$Command should define one $Variable worker"
-        $assignments[0].Right.Expression.ScriptBlock.GetScriptBlock()
+        $assignments.Count | Should -Be 1 -Because "$Command should define one $Variable assignment"
+        $assignments[0].Right.Expression
     }
 
     function Find-WorkerRegistrationIssue {
@@ -53,8 +53,8 @@ Describe '<Family> timeline runspace' -ForEach @(
         } else {
             $names = @(& $module { Get-XdrCloudAppsTimelineWorkerFunctionName })
             $worker = & $module { New-XdrCloudAppsActivityTimelineExportWorker }
-            $getter = Get-WorkerBlock 'Get-XdrCloudAppsActivityTimeline' 'executeChunk'
-            $retry = Get-WorkerBlock 'Export-XdrCloudAppsActivityTimeline' 'retryWorker'
+            $getter = (Get-WorkerExpression 'Get-XdrCloudAppsActivityTimeline' 'executeChunk').ScriptBlock.GetScriptBlock()
+            $retry = (Get-WorkerExpression 'Export-XdrCloudAppsActivityTimeline' 'retryWorker').ScriptBlock.GetScriptBlock()
             $workers = @($worker, $getter, $retry)
         }
     }
@@ -136,5 +136,37 @@ Describe '<Family> timeline runspace' -ForEach @(
             $cancel.Dispose()
             Close-XdrTimelineLoopbackServer $server
         }
+    }
+}
+
+Describe 'Endpoint Device Timeline worker registration' {
+    BeforeAll {
+        # The exporter builds its own InitialSessionState and starts the worker by name.
+        $exporter = 'Export-XdrEndpointDeviceTimeline'
+        $names = (Get-WorkerExpression $exporter 'workerHelpers').SafeGetValue()
+        $start = Get-WorkerExpression $exporter 'startChunkJob'
+    }
+
+    It 'dispatches a literal AddCommand target registered in the pool' {
+        $calls = @($start.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $node.Member.Value -eq 'AddCommand'
+        }, $true))
+        $calls.Count | Should -Be 1
+        $target = $calls[0].Arguments[0]
+        $target | Should -BeOfType ([System.Management.Automation.Language.StringConstantExpressionAst])
+        $names | Should -Contain $target.Value -Because "$exporter must register its AddCommand target"
+    }
+
+    It 'registers the literal dependencies of the worker functions' {
+        $issues = Find-WorkerRegistrationIssue -Names $names
+        ($issues -join [Environment]::NewLine) | Should -BeNullOrEmpty
+    }
+
+    It 'reports the page fetch call site when its registration is omitted' {
+        $incomplete = $names | Where-Object { $_ -ne 'Invoke-XdrEndpointTimelinePageFetch' }
+        $issues = Find-WorkerRegistrationIssue -Names $incomplete
+        ($issues -join [Environment]::NewLine) | Should -Match "EndpointTimeline\.ps1:\d+ missing worker registration 'Invoke-XdrEndpointTimelinePageFetch'"
     }
 }

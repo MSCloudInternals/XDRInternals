@@ -53,8 +53,8 @@ Describe "Verifying integrity of module files" {
 			}
 			if ($target -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
 
-			# Strip a module qualifier while leaving relative and absolute paths intact.
-			$name = $target.Value -replace '^[\w-][\w.-]*\\', ''
+			# Accept Module\Command and Module\Version\Command. Keep explicit paths intact.
+			$name = $target.Value -replace '^(?!\.{1,2}\\)[^\\/:]+\\(?:[0-9]+(?:\.[0-9]+){1,3}\\)?', ''
 			if ($name -in $Forbidden) {
 				$lines[$name] += @($target.Extent.StartLineNumber)
 			}
@@ -66,6 +66,8 @@ Describe "Verifying integrity of module files" {
 		foreach ($case in @(
 			@{ Name = 'direct and nested calls'; Source = "Write-Output 1`nfunction F { & { Write-Output 2 } }"; Lines = '1,2' }
 			@{ Name = 'module-qualified call'; Source = 'Microsoft.PowerShell.Utility\Write-Output 1'; Lines = '1' }
+			@{ Name = 'version-qualified call'; Source = 'Microsoft.PowerShell.Utility\7.0.0.0\Write-Output 1'; Lines = '1' }
+			@{ Name = 'module name with spaces'; Source = "& 'Team Tools\Write-Output' 1"; Lines = '1' }
 			@{ Name = 'quoted call'; Source = "& 'Write-Output' 1"; Lines = '1' }
 			@{ Name = 'mixed case and qualification'; Source = '& "Microsoft.PowerShell.Utility\wRiTe-OuTpUt" 1'; Lines = '1' }
 			@{ Name = 'parenthesized literal'; Source = "& ('Write-Output') 1"; Lines = '1' }
@@ -73,6 +75,8 @@ Describe "Verifying integrity of module files" {
 			@{ Name = 'declaration'; Source = 'function Write-Output { 1 }'; Lines = '' }
 			@{ Name = 'string and comment'; Source = '"Write-Output" # Write-Output'; Lines = '' }
 			@{ Name = 'computed target'; Source = '& $command Write-Output'; Lines = '' }
+			@{ Name = 'directory path'; Source = '& "Tools\bin\Write-Output" 1'; Lines = '' }
+			@{ Name = 'drive path'; Source = '& "C:\Write-Output" 1'; Lines = '' }
 			@{ Name = 'relative path'; Source = '& ".\Write-Output" 1'; Lines = '' }
 		)) {
 			$errors = $null

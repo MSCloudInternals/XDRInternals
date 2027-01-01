@@ -129,7 +129,8 @@ function Get-Example {
 
     It 'indexes the loaded module functions and their aliases' {
         $index = & $indexScript
-        $module = Get-Module XDRInternals
+        $manifest = Join-Path $PSScriptRoot '../../XDRInternals/XDRInternals.psd1'
+        $module = Import-Module $manifest -Scope Local -PassThru -ErrorAction Stop
         $names = & $module {
             Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock.Module -eq $ExecutionContext.SessionState.Module } |
                 ForEach-Object Name
@@ -167,6 +168,8 @@ function Get-Other {
         @{ Case = 'a public function collision'; Code = 'function Get-Example {}'; Name = 'Get-Example' }
         @{ Case = 'a public alias collision'; Code = 'function Get-Alternate {}'; Name = 'Get-Alternate' }
         @{ Case = 'a fully qualified alias collision'; Code = "function Get-Other { [System.Management.Automation.Alias('Get-Example')] param() }"; Name = 'Get-Example' }
+        @{ Case = 'a shortened namespace alias'; Code = "function Get-Other { [Management.Automation.Alias('Get-Alternate')] param() }"; Name = 'Get-Alternate' }
+        @{ Case = 'a shortened namespace alias attribute'; Code = "function Get-Other { [Management.Automation.AliasAttribute('Get-Alternate')] param() }"; Name = 'Get-Alternate' }
         @{ Case = 'a duplicate alias'; Code = "function Get-Other { [Alias('get-alternate')] param() }"; Name = 'Get-Alternate' }
     ) {
         Set-Content $privateFile $Code
@@ -174,6 +177,7 @@ function Get-Other {
     }
 
     It 'rejects <Case> at the declaration' -ForEach @(
+        @{ Case = 'a begin block definition'; Code = 'begin { function Get-Shared { function Invoke-Local {} } }' }
         @{ Case = 'a conditional definition'; Code = 'if ($flag) { function Get-Shared {} }' }
         @{ Case = 'a dynamically installed definition'; Code = '. { function Get-Shared {} }' }
         @{ Case = 'a computed alias'; Code = 'function Get-Shared { [Alias("Get-" + "Other")] param() }' }

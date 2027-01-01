@@ -13,7 +13,7 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
         if ($definition.Name -like '*:*') {
             throw "Unsupported scoped function '$($definition.Name)' at $location"
         }
-        if (!$ast.EndBlock.Statements.Contains($definition)) {
+        if ($definition -notin $ast.EndBlock.Statements) {
             # The HTTP checks already traverse nested code through the enclosing function.
             $parent = $definition.Parent
             while ($parent -and $parent -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) {
@@ -26,7 +26,7 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
         $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name; Location = $location }
         $names = @($definition.Name)
         foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
-            if ($attribute.TypeName.Name -notin 'Alias', 'AliasAttribute', 'System.Management.Automation.Alias', 'System.Management.Automation.AliasAttribute') { continue }
+            if ($attribute.TypeName.Name -notmatch '^(?:(?:System\.)?Management\.Automation\.)?Alias(?:Attribute)?$') { continue }
             foreach ($argument in $attribute.PositionalArguments) {
                 if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
                     throw "Unsupported alias for '$($definition.Name)' at $location"

@@ -14,14 +14,16 @@ BeforeDiscovery {
         $global:__pester_data.ScriptAnalyzer = [System.Collections.Generic.List[object]]::new()
     }
     $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
-    $commandFiles = Get-ChildItem -Path $CommandPath -Recurse -File -ErrorAction Stop |
-        Where-Object Name -like '*.ps1' |
-        Sort-Object -Property FullName -CaseSensitive -Unique | ForEach-Object {
-            @{
-                Name = [IO.Path]::GetRelativePath($moduleRoot, $_.FullName)
-                FullName = $_.FullName
-            }
+    # Overlapping selections can return the same path. Distinct Unicode file names must stay distinct.
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $scripts = Get-ChildItem -Path $CommandPath -Recurse -File -ErrorAction Stop
+    $commandFiles = foreach ($file in $scripts) {
+        if ($file.Name -notlike '*.ps1' -or !$seen.Add($file.FullName)) { continue }
+        @{
+            Name = [IO.Path]::GetRelativePath($moduleRoot, $file.FullName)
+            FullName = $file.FullName
         }
+    }
     if (!$commandFiles) { throw 'No command scripts found for analysis.' }
 }
 

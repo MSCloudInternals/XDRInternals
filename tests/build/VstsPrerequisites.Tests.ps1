@@ -23,6 +23,8 @@
         & $installer
         Should -Invoke Install-Module -Exactly 2 -Scope It
         Should -Invoke Import-Module -Exactly 2 -Scope It
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter { $Name -eq 'Pester' -and $RequiredVersion -eq '6.2.0' }
+        Should -Invoke Import-Module -Exactly 1 -Scope It -ParameterFilter { $Name -eq 'Pester' -and $RequiredVersion -eq '6.2.0' }
         foreach ($tool in 'Pester', 'PSScriptAnalyzer') {
             Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
                 $Name -eq $tool -and $Repository -eq 'PSGallery' -and -not $SkipPublisherCheck
@@ -167,13 +169,26 @@ function Import-Module {
         Should -Invoke Import-Module -Exactly 1 -Scope It
     }
 
-    It 'returns before reading the manifest or setting up modules in GitHub Actions' {
+    It 'uses preinstalled Pester in GitHub Actions when the required version is available' {
         $env:GITHUB_ACTIONS = 'true'
         Remove-Item -LiteralPath $manifest
+        Mock Get-Module { [pscustomobject]@{ Version = [version]'6.2.0' } } -ParameterFilter { $ListAvailable -and $Name -eq 'Pester' }
 
         & $installer
 
         Should -Invoke Install-Module -Exactly 0 -Scope It
         Should -Invoke Import-Module -Exactly 0 -Scope It
+    }
+
+    It 'installs just the missing Pester version on a hosted runner' {
+        $env:GITHUB_ACTIONS = 'true'
+        Mock Get-Module { [pscustomobject]@{ Version = [version]'6.1.0' } } -ParameterFilter { $ListAvailable -and $Name -eq 'Pester' }
+
+        & $installer -Repository FixtureRepository
+
+        Should -Invoke Install-Module -Exactly 1 -Scope It
+        Should -Invoke Install-Module -Exactly 1 -Scope It -ParameterFilter {
+            $Name -eq 'Pester' -and $RequiredVersion -eq '6.2.0' -and $Repository -eq 'FixtureRepository' -and $Scope -eq 'CurrentUser'
+        }
     }
 }

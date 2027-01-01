@@ -45,9 +45,7 @@ try {
     Import-Module "$PSScriptRoot\..\XDRInternals\XDRInternals.psd1"
     Import-Module "$PSScriptRoot\..\XDRInternals\XDRInternals.psm1" -Force
 
-    if (-not (Get-Module Pester)) {
-        Import-Module Pester
-    }
+    . "$PSScriptRoot/helpers/Xdr.Pester.ps1"
 
     Write-Host "Creating test result folder"
     $null = New-Item -Path "$PSScriptRoot\.." -Name TestResults -ItemType Directory -Force

@@ -6,8 +6,18 @@
         }
         Copy-Item "$PSScriptRoot/../helpers/Xdr.Pester.ps1" "$fixture/tests/helpers/"
         Copy-Item "$PSScriptRoot/../pester.ps1" "$fixture/tests/"
-        Set-Content "$fixture/XDRInternals/XDRInternals.psm1" '# Empty fixture module'
-        Set-Content "$fixture/XDRInternals/XDRInternals.psd1" "@{ ModuleVersion = '1.0' }"
+        Set-Content "$fixture/XDRInternals/XDRInternals.psm1" @'
+function Get-PrivateValue { $script:value }
+function Get-FixtureValue { Get-PrivateValue }
+function Set-FixtureValue { $script:value = 1 }
+'@
+        Set-Content "$fixture/XDRInternals/XDRInternals.psd1" @'
+@{
+    ModuleVersion = '1.0'
+    RootModule = 'XDRInternals.psm1'
+    FunctionsToExport = 'Get-FixtureValue', 'Set-FixtureValue'
+}
+'@
         Set-Content "$fixture/tests/general/Good.Tests.ps1" @'
 Describe 'control' {
     It 'uses the required test version' { (Get-Module Pester).Version.ToString() | Should -Be '6.2.0' }
@@ -51,6 +61,28 @@ param($Selection)
         if ($Code -eq 0) {
             ($result -join ' ') | Should -Match 'PowerShell .*Pester 6\.2\.0'
         }
+    }
+
+    It 'loads only manifest exports and starts each file with fresh module state' {
+        # Identical suites make this independent of file ordering.
+        foreach ($name in 'First', 'Second') {
+            Set-Content "$fixture/tests/functions/$name.Tests.ps1" @'
+Describe 'module boundary' {
+    It 'hides private commands' {
+        Get-Command Get-PrivateValue -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+    It 'starts clean and can change module state' {
+        Get-FixtureValue | Should -BeNullOrEmpty
+        Set-FixtureValue
+        Get-FixtureValue | Should -Be 1
+    }
+}
+'@
+        }
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" 'First*,Second*' 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($result -join ' ')
+        ($result -join ' ') | Should -Match '2 files: 4 passed'
     }
 
     It 'respects inherited tag exclusions when no override is supplied' {

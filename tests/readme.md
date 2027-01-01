@@ -66,7 +66,12 @@ each include pattern to match a file in the enabled categories. Each selected
 file must have a passing test. Skips and tag exclusions are reported separately.
 Inconclusive tests, failed discovery and setup or cleanup errors fail the run.
 
-The default repository runner stays authentication-free:
+The offline runner imports the module manifest before each test file. Use
+`InModuleScope XDRInternals` to exercise private helpers. Each file gets fresh
+module state, but files share a PowerShell process. Restore any changes to
+global variables, environment variables and other process resources in teardown.
+
+Run the default suite without authentication.
 
 ```powershell
 pwsh -NoProfile -File ./tests/pester.ps1 -Output Detailed

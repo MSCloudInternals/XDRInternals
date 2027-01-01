@@ -38,7 +38,6 @@ param (
 if ($SkipTest) { return }
 . $ExceptionsFile
 
-# The test runner also imports the script module to expose private functions for mocking.
 # Use the manifest to select every public cmdlet, regardless of the source file layout.
 $module = Get-Module -Name $ModuleName
 $manifestPath = Join-Path $module.ModuleBase "$ModuleName.psd1"

@@ -4,7 +4,8 @@
             . (Join-Path $PSScriptRoot '../helpers/Xdr.OfflineConnection.ps1')
             $probe = @{ Reads = 0; Writes = @(); Mde = $false }
             $probe.Saved = @($script:session, $script:headers, $script:XdrCacheStore, $script:XdrCacheRevocations)
-            $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $probe.Session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+            $script:session = $probe.Session
             $script:headers = @{ 'x-tid' = 'tenant-a'; 'tenant-id' = 'tenant-a' }
             $script:XdrCacheStore = @{}
             $script:XdrCacheRevocations = @{}
@@ -30,6 +31,11 @@
                 if ($Method -ne 'Get') { throw 'Unexpected preview method' }
                 $probe.Reads++
                 if ($probe.SwitchAt -eq $probe.Reads) { $script:headers = $script:headers.Clone() }
+                if ($probe.DenyAt -eq $probe.Reads) {
+                    $denial = [InvalidOperationException]::new('denied')
+                    $denial.Data['XdrHttpStatusCode'] = 403
+                    throw $denial
+                }
                 if ($probe.FailAt -eq $probe.Reads) { throw 'preview unavailable' }
                 switch ($Uri.PathAndQuery) {
                     '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext' { @{ IsOptIn = $true } }
@@ -45,6 +51,7 @@
 
         AfterEach {
             $script:session, $script:headers, $script:XdrCacheStore, $script:XdrCacheRevocations = $probe.Saved
+            $probe.Session.Dispose()
             $connectionHttp.Unexpected | Should -BeFalse
         }
 
@@ -82,13 +89,49 @@
             Get-XdrCache -CacheKey GetXdrConfigurationPreviewFeatures | Should -BeNullOrEmpty
         }
 
-        # These cases record current cache behavior. Update the warm results and
-        # request counts together when the two views begin invalidating each other.
+        It 'isolates fresh raw data and honors its independent 30 minute lifetime' {
+            $raw = Get-XdrEndpointConfigurationPreviewFeature
+            $raw.details.flags[0] = 'edited'
+            (Get-XdrEndpointConfigurationPreviewFeature).details.flags[0] | Should -Be 'original'
+            $entry = Get-XdrCache -CacheKey GetXdrEndpointConfigurationPreviewFeature
+            ($entry.NotValidAfter - $entry.CachedAt).TotalMinutes | Should -Be 30
+            $probe.Reads | Should -Be 1
+        }
+
+        It 'keeps the distinction between explicit null and no output' {
+            Mock Invoke-XdrPortalRequest { return $null }
+            @(Get-XdrEndpointConfigurationPreviewFeature).Count | Should -Be 1
+            Mock Invoke-XdrPortalRequest { return }
+            @(Get-XdrEndpointConfigurationPreviewFeature).Count | Should -Be 0
+        }
+
         Context 'Warm Configuration and Endpoint views' {
             BeforeEach {
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
                 (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
+            }
+
+            It 'revokes both views when the raw MDE read is denied' {
+                $probe.DenyAt = 6
+                @(Get-XdrEndpointConfigurationPreviewFeature -Force -ErrorAction SilentlyContinue -ErrorVariable problems).Count | Should -Be 0
+                $problems[-1].FullyQualifiedErrorId | Should -Be 'Microsoft.PowerShell.Commands.WriteErrorException,Get-XdrEndpointConfigurationPreviewFeature'
+                $problems[-1].Exception.Message | Should -BeLike '*Failed to retrieve Preview Features configuration*denied*'
+                $null = Get-XdrConfigurationPreviewFeatures
+                $null = Get-XdrEndpointConfigurationPreviewFeature
+                $probe.Reads | Should -Be 11
+            }
+
+            It 'revokes the raw view only on MDE denial at summary request <step>' -ForEach @(
+                @{ step = 1; expected = 6 }
+                @{ step = 2; expected = 8 }
+                @{ step = 3; expected = 8 }
+                @{ step = 4; expected = 9 }
+            ) {
+                $probe.DenyAt = 5 + $step
+                { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*denied*'
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
+                $probe.Reads | Should -Be $expected
             }
 
             It 'leaves the raw Endpoint view stale after a Configuration update' {
@@ -138,10 +181,10 @@
                 $probe.Reads | Should -Be 9
             }
 
-            It 'shares nested edits with the next cached Endpoint read' {
+            It 'isolates nested edits from the next cached Endpoint read' {
                 $raw = Get-XdrEndpointConfigurationPreviewFeature
                 $raw.details.flags[0] = 'edited'
-                (Get-XdrEndpointConfigurationPreviewFeature).details.flags[0] | Should -Be 'edited'
+                (Get-XdrEndpointConfigurationPreviewFeature).details.flags[0] | Should -Be 'original'
                 $probe.Reads | Should -Be 5
                 (Get-XdrEndpointConfigurationPreviewFeature -Force).details.flags[0] | Should -Be 'original'
             }

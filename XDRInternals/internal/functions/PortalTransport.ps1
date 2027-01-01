@@ -1402,6 +1402,16 @@ function Invoke-XdrBoundPortalRead {
     return ,$response
 }
 
+function Get-XdrPortalDenialStatus {
+    param($ErrorRecord)
+
+    for ($exception = $ErrorRecord.Exception; $exception; $exception = $exception.InnerException) {
+        foreach ($status in $exception.Response.StatusCode, $exception.StatusCode, $exception.Data['XdrHttpStatusCode']) {
+            if ($status -eq 401 -or $status -eq 403) { return [int]$status }
+        }
+    }
+}
+
 function Clear-XdrDeniedRead {
     [CmdletBinding()]
     param($Connection, $ErrorRecord, [string]$CacheKey, [string[]]$EvictKeys, [switch]$IncludeVariants)
@@ -1409,20 +1419,14 @@ function Clear-XdrDeniedRead {
     # Never apply a late denial to a replacement connection.
     if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -or
         -not [object]::ReferenceEquals($Connection.Session, $script:session)) { return }
-    for ($exception = $ErrorRecord.Exception; $exception; $exception = $exception.InnerException) {
-        foreach ($status in $exception.Response.StatusCode, $exception.StatusCode, $exception.Data['XdrHttpStatusCode']) {
-            if ($status -eq 401) {
-                Clear-XdrPortalConnection
-                return
-            }
-            if ($status -eq 403) {
-                foreach ($key in @($CacheKey) + $EvictKeys) {
-                    if ($key) {
-                        Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant `
-                            -IncludeVariants:$IncludeVariants -Revoke -Verbose:$false
-                    }
-                }
-                return
+    $status = Get-XdrPortalDenialStatus $ErrorRecord
+    if ($status -eq 401) {
+        Clear-XdrPortalConnection
+    } elseif ($status -eq 403) {
+        foreach ($key in @($CacheKey) + $EvictKeys) {
+            if ($key) {
+                Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant `
+                    -IncludeVariants:$IncludeVariants -Revoke -Verbose:$false
             }
         }
     }

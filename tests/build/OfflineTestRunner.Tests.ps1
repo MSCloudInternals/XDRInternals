@@ -1,0 +1,63 @@
+﻿Describe 'Offline validation runner' {
+    BeforeAll {
+        $fixture = Join-Path $TestDrive 'fixture'
+        foreach ($directory in 'tests/helpers', 'tests/general', 'tests/build', 'tests/functions/nested', 'XDRInternals') {
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $fixture $directory)
+        }
+        Copy-Item "$PSScriptRoot/../helpers/Xdr.Pester.ps1" "$fixture/tests/helpers/"
+        Copy-Item "$PSScriptRoot/../pester.ps1" "$fixture/tests/"
+        Set-Content "$fixture/XDRInternals/XDRInternals.psm1" '# Empty fixture module'
+        Set-Content "$fixture/XDRInternals/XDRInternals.psd1" "@{ ModuleVersion = '1.0' }"
+        Set-Content "$fixture/tests/general/Good.Tests.ps1" @'
+Describe 'control' {
+    It 'uses the required test version' { (Get-Module Pester).Version.ToString() | Should -Be '6.2.0' }
+}
+'@
+        Set-Content "$fixture/run.ps1" @'
+param($Selection)
+& "$PSScriptRoot/tests/pester.ps1" -Include ($Selection.Split(',')) -ExcludeTag 'Omit' -Exclude 'Excluded*'
+'@
+        Set-Content "$fixture/tests/build/Excluded.Tests.ps1" 'throw "Excluded file ran"'
+    }
+
+    It '<Name>' -ForEach @(
+        @{ Name = 'runs overlapping patterns once with accurate skip and filter counts'
+           Selection = 'Good*,*.Tests.ps1'; Code = 0; Message = '2 passed, 1 skipped, 1 filtered'
+           Body = 'Describe "valid" { It "ok" {}; It "skipped" -Skip {}; It "filtered" -Tag Omit { throw "filtered" } }' }
+        @{ Name = 'names a missing selection even alongside a pass'
+           Selection = 'Good*,Missing.Tests.ps1'; Code = 1; Message = 'Missing\.Tests\.ps1'; Body = '' }
+        @{ Name = 'rejects a skipped file alongside a passing file'
+           Selection = 'Good*,Case*'; Code = 1; Message = 'No tests passed.*Case'; Body = 'Describe "skip" { It "skip" -Skip {} }' }
+        @{ Name = 'rejects an empty file alongside a passing file'
+           Selection = 'Good*,Case*'; Code = 1; Message = 'No tests passed.*Case'; Body = '' }
+        @{ Name = 'rejects an entirely filtered selection'
+           Selection = 'Case*'; Code = 1; Message = 'No tests passed.*Case'; Body = 'Describe "filtered" { It "excluded" -Tag Omit {} }' }
+        @{ Name = 'rejects an inconclusive case even with a passing neighbor'
+           Selection = 'Good*,Case*'; Code = 1; Message = '1 inconclusive'; Body = 'Describe "mixed" { It "ok" {}; It "unknown" { Set-ItResult -Inconclusive } }' }
+        @{ Name = 'preserves discovery diagnostics'
+           Selection = 'Case*'; Code = 1; Message = 'discovery fixture'; Body = 'throw "discovery fixture"' }
+        @{ Name = 'reports setup failure separately from the affected test'
+           Selection = 'Case*'; Code = 1; Message = '1 failed block'; Body = 'Describe "setup" { BeforeAll { throw "setup fixture" }; It "blocked" {} }' }
+        @{ Name = 'reports a cleanup failure after a pass'
+           Selection = 'Good*,Case*'; Code = 1; Message = 'cleanup fixture'; Body = 'Describe "cleanup" { AfterAll { throw "cleanup fixture" }; It "ok" {} }' }
+        @{ Name = 'reports a failed assertion alongside a passing file'
+           Selection = 'Good*,Case*'; Code = 1; Message = '1 failed test'; Body = 'Describe "assertion" { It "fails" { 1 | Should -Be 2 } }' }
+    ) {
+        Set-Content "$fixture/tests/functions/nested/Case.Tests.ps1" $Body
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" $Selection 2>&1
+        $LASTEXITCODE | Should -Be $Code -Because ($result -join ' ')
+        ($result -join ' ') | Should -Match $Message
+        if ($Code -eq 0) {
+            ($result -join ' ') | Should -Match 'PowerShell .*Pester 6\.2\.0'
+        }
+    }
+
+    It 'rejects two files that would overwrite the same report' {
+        Set-Content "$fixture/tests/build/Good.Tests.ps1" 'Describe "other" { It "ok" {} }'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" 'Good.Tests.ps1' 2>&1
+        $LASTEXITCODE | Should -Be 1
+        ($result -join ' ') | Should -Match 'Duplicate test report names.*Good'
+    }
+}

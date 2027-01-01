@@ -3,9 +3,13 @@
     $Repository = 'PSGallery'
 )
 
-# Skip if running in GitHub Actions to avoid conflicts
+$pesterVersion = '6.2.0'
+
+# Hosted runners supply the other build tools. A different Pester may be preinstalled.
 if ($env:GITHUB_ACTIONS -eq 'true') {
-    Write-Host "Skipping prerequisite installation in GitHub Actions environment." -ForegroundColor Yellow
+    if (-not (Get-Module Pester -ListAvailable | Where-Object Version -eq ([version]$pesterVersion))) {
+        Install-Module Pester -RequiredVersion $pesterVersion -Repository $Repository -Scope CurrentUser -Force -ErrorAction Stop
+    }
     return
 }
 
@@ -40,6 +44,10 @@ foreach ($name in $modules.psbase.Keys) {
     foreach ($module in $modules[$name]) {
         $installParameters = @{}
         $importParameters = @{ Name = $name }
+        if ($module -is [string] -and $module -eq 'Pester') {
+            $installParameters.RequiredVersion = $pesterVersion
+            $importParameters.RequiredVersion = $pesterVersion
+        }
         if ($module -is [Microsoft.PowerShell.Commands.ModuleSpecification]) {
             if ($module.Version) { $installParameters.MinimumVersion = $module.Version.ToString() }
             if ($module.MaximumVersion) {

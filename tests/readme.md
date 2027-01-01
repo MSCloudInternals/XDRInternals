@@ -60,10 +60,16 @@ The live suite authenticates once with `Connect-XdrBySoftwarePasskey`, then exer
 
 ### Run
 
+Use PowerShell 7.6 or later and Pester 6.2.0 for the test runners. Start a fresh
+`pwsh` process if another Pester version is loaded. The offline runner requires
+each include pattern to match a file in the enabled categories. Each selected
+file must have a passing test. Skips and tag exclusions are reported separately.
+Inconclusive tests, failed discovery and setup or cleanup errors fail the run.
+
 The default repository runner stays authentication-free:
 
 ```powershell
-pwsh .\tests\pester.ps1 -TestFunctions -Output Detailed
+pwsh -NoProfile -File ./tests/pester.ps1 -Output Detailed
 ```
 
 Run the authenticated live smoke suite separately with PowerShell 7:

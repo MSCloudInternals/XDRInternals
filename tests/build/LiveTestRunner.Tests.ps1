@@ -7,6 +7,7 @@
         foreach ($directory in 'tests/live', 'tests/helpers', 'XDRInternals') {
             $null = New-Item -ItemType Directory -Force -Path (Join-Path $fixture $directory)
         }
+        Copy-Item "$PSScriptRoot/../helpers/Xdr.Pester.ps1" "$fixture/tests/helpers/"
         Copy-Item "$sourceTests/pester.live.ps1" "$fixture/tests/"
         Copy-Item "$sourceTests/helpers/Xdr.TestHelpers.ps1" "$fixture/tests/helpers/"
         Set-Content "$fixture/XDRInternals/XDRInternals.psm1" '# Isolated runner fixture.'

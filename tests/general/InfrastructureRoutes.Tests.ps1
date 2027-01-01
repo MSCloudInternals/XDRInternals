@@ -135,6 +135,9 @@ Describe 'Product routes in shared infrastructure' {
         @{ Case = 'literal splat'; Code = '$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
         @{ Case = 'typed splat'; Code = '[hashtable]$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
         @{ Case = 'attributed splat'; Code = '[ValidateNotNull()][hashtable]$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
+        @{ Case = 'explicit local target'; Code = '$local:p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
+        @{ Case = 'explicit local splat'; Code = '$p = @{ CacheKey = "Library" }; Clear-XdrCache @local:p' }
+        @{ Case = 'private local target'; Code = '$private:p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
         @{ Case = 'ordered splat'; Code = '$p = [ordered]@{ EvictKeys = @($key, "Library") }; Invoke-XdrPortalRead @p' }
     ) {
         foreach ($file in $scripts.Keys) {
@@ -160,6 +163,11 @@ Describe 'Product routes in shared infrastructure' {
                 Set-XdrCache @p
                 [hashtable]$data = @{ CacheKey = $key }
                 Get-XdrCache @data
+                $options = @{ CacheKey = 'Library' }
+                $local:options = @{ CacheKey = $key }
+                Clear-XdrCache @options
+                $script:other = @{ CacheKey = 'Library' }
+                Clear-XdrCache @local:other
             }
         }
         foreach ($file in $scripts.Keys) {

@@ -79,6 +79,10 @@ function Test-XdrConcreteCacheKey {
 function Get-XdrLiteralSplat {
     param([VariableExpressionAst]$Variable)
 
+    # Local and private qualifiers address this scope. Keep script and global names distinct.
+    $localPrefix = '^(local|private):'
+    $name = $Variable.VariablePath.UserPath -replace $localPrefix, ''
+
     # Only follow direct assignments in enclosing statement lists within this script block.
     for ($block = $Variable.Parent; $block -and $block -isnot [ScriptBlockAst]; $block = $block.Parent) {
         if ($block -isnot [NamedBlockAst] -and $block -isnot [StatementBlockAst]) { continue }
@@ -87,7 +91,7 @@ function Get-XdrLiteralSplat {
             if ($item -isnot [AssignmentStatementAst] -or $item.Extent.EndOffset -gt $Variable.Extent.StartOffset) { continue }
             $target = $item.Left
             while ($target -is [AttributedExpressionAst]) { $target = $target.Child }
-            if ($target -isnot [VariableExpressionAst] -or $target.VariablePath.UserPath -ne $Variable.VariablePath.UserPath) { continue }
+            if ($target -isnot [VariableExpressionAst] -or ($target.VariablePath.UserPath -replace $localPrefix, '') -ne $name) { continue }
             if ($item.Operator -eq 'Equals' -and $item.Right -is [CommandExpressionAst]) {
                 $table = Get-XdrRouteOperand $item.Right.Expression
                 if ($table -is [HashtableAst]) { return $table }

@@ -34,3 +34,17 @@
         return $result
     }
 }
+
+function New-XdrMdePreviewFeatureRequest {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Builds request data only. The public setters confirm the change.')]
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)][bool]$Enabled)
+
+    @{
+        Path = '/apiproxy/mtp/settings/SavePreviewExperienceSetting?context=MdatpContext'
+        Method = 'POST'
+        Body = @{ IsOptIn = $Enabled } | ConvertTo-Json
+        InvalidateCacheKeys = @('GetXdrConfigurationPreviewFeatures', 'GetXdrEndpointConfigurationPreviewFeature')
+    }
+}

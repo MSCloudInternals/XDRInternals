@@ -1354,6 +1354,87 @@ function Select-XdrByNamePattern {
     }
 }
 
+function Initialize-XdrSettingsConnection {
+    $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
+    Update-XdrConnectionSettings -ErrorAction Stop
+    if ($null -eq $connection.Headers) { $connection.Headers = $script:headers }
+    Assert-XdrPortalConnection $connection
+    if ($connection.Headers) {
+        $connection.Xsrf = $connection.Headers['X-XSRF-TOKEN']
+        $connection.RequireXsrf = [bool]$connection.Xsrf
+    }
+    $connection
+}
+
+function Invoke-XdrBoundPortalWrite {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Connection,
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Method,
+        [Parameter(Mandatory)][string]$Body,
+        [Parameter(Mandatory)][string[]]$InvalidateCacheKeys,
+        [Parameter(Mandatory)][System.Management.Automation.PSCmdlet]$ErrorWriter,
+        [Parameter(Mandatory)][string]$ErrorContext
+    )
+
+    $origin = [uri]$Connection.BaseUrl
+    $uri = [uri]::new($origin, $Path)
+    if ($uri.GetLeftPart([UriPartial]::Authority) -ne $Connection.BaseUrl) {
+        throw 'The request origin does not match the active XDR connection.'
+    }
+    $headers = @{}
+    foreach ($key in $Connection.Headers.psbase.Keys) { $headers[$key] = $Connection.Headers[$key] }
+    $cookies = $Connection.Session.Cookies
+    $before = if ($cookies) { $cookies.GetCookies($origin)['sccauth'].Value }
+
+    Assert-XdrPortalConnection $Connection
+    try {
+        $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $Method -Body $Body `
+            -WebSession $Connection.Session -Headers $headers -ErrorAction Stop
+        $outcome = 'Updated'
+    } catch {
+        $failure = $_
+        $outcome = if ($_.FullyQualifiedErrorId -like 'XdrPortalWriteOutcomeUnconfirmed,*') { 'Unconfirmed' } else { 'Rejected' }
+    }
+
+    try {
+        # A completed or uncertain write can supersede a fresh fill in a replacement session for the same tenant.
+        if ($outcome -ne 'Rejected') {
+            foreach ($key in $InvalidateCacheKeys) {
+                Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant -Revoke -Verbose:$false
+            }
+        }
+        if ($cookies -and $before -cne $cookies.GetCookies($origin)['sccauth'].Value) {
+            Assert-XdrPortalConnection $Connection
+            Clear-XdrPortalConnection
+            throw 'XDR authentication changed during the write. Reconnect before continuing.'
+        }
+    } catch {
+        # Preserve the original cause and retry guidance even if authentication cleanup failed.
+        if ($outcome -ne 'Unconfirmed') { throw }
+    }
+
+    if ($outcome -eq 'Unconfirmed') {
+        $record = [System.Management.Automation.ErrorRecord]::new(
+            $failure.Exception, 'XdrPortalWriteOutcomeUnconfirmed', 'InvalidResult', $failure.TargetObject)
+        $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new("${ErrorContext}: $failure")
+        $ErrorWriter.WriteError($record)
+        return $outcome
+    }
+
+    Assert-XdrPortalConnection $Connection
+    if ($outcome -eq 'Rejected') {
+        Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $failure -EvictKeys $InvalidateCacheKeys
+        $exception = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $failure", $failure.Exception)
+        $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
+            $exception, $exception.GetType().FullName, 'NotSpecified', $null))
+        # A current 401 clears the session, even when the public error was suppressed.
+        Assert-XdrPortalConnection $Connection
+    }
+    return $outcome
+}
+
 function Invoke-XdrBoundPortalRead {
     [OutputType([object[]])]
     [CmdletBinding()]

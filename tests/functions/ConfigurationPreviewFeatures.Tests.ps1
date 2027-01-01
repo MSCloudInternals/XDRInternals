@@ -134,32 +134,32 @@
                 $probe.Reads | Should -Be $expected
             }
 
-            It 'leaves the raw Endpoint view stale after a Configuration update' {
+            It 'refreshes the raw Endpoint view after a Configuration update' {
                 $summary = Set-XdrConfigurationPreviewFeatures -EnableMde $true -Confirm:$false -ErrorAction Stop
                 $probe.Writes | Should -Be @('MDE')
                 $summary.MDE | Should -Be 'Enabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
-                $probe.Reads | Should -Be 9
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeTrue
+                $probe.Reads | Should -Be 10
                 (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should-BeTrue
             }
 
-            It 'leaves both views stale after an Endpoint update' {
+            It 'refreshes both views after an Endpoint update' {
                 Set-XdrEndpointAdvancedFeatures -PreviewFeatures $true -Confirm:$false -ErrorAction Stop
                 $probe.Writes | Should -Be @('MDE')
-                (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
-                $probe.Reads | Should -Be 5
+                (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Enabled'
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeTrue
+                $probe.Reads | Should -Be 10
                 (Get-XdrConfigurationPreviewFeatures -Force).MDE | Should -Be 'Enabled'
                 (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should-BeTrue
             }
 
-            It 'hides an earlier MDE success when a later MDA failure stops the update' {
+            It 'preserves an earlier MDE success when a later MDA failure stops the update' {
                 { Set-XdrConfigurationPreviewFeatures -EnableMde $true -EnableMda $true -Confirm:$false -ErrorAction Stop } |
                     Should -Throw '*MDA rejected*'
                 $probe.Writes | Should -Be @('MDE', 'MDA')
-                (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
-                $probe.Reads | Should -Be 5
+                (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Enabled'
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeTrue
+                $probe.Reads | Should -Be 10
                 (Get-XdrConfigurationPreviewFeatures -Force).MDE | Should -Be 'Enabled'
             }
 
@@ -171,14 +171,14 @@
                 $probe.Reads | Should -Be 5
             }
 
-            It 'reloads the summary after Configuration WhatIf without writing' {
+            It 'keeps the summary warm after Configuration WhatIf without writing' {
                 Set-XdrConfigurationPreviewFeatures -EnableMde $true -WhatIf
                 $probe.Writes | Should -BeNullOrEmpty
                 $probe.Reads | Should -Be 5
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                $probe.Reads | Should -Be 9
+                $probe.Reads | Should -Be 5
                 (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
-                $probe.Reads | Should -Be 9
+                $probe.Reads | Should -Be 5
             }
 
             It 'isolates nested edits from the next cached Endpoint read' {

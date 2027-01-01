@@ -48,6 +48,9 @@ Describe 'Product routes in shared infrastructure' {
         @{ Case = 'literal splat'; Code = 'function Read-Data { $s=@{ Path="/api/alerts" }; Read-Item @s }'; Name = 'Read-Data'; Route = '/api/alerts' }
         @{ Case = 'interpolation'; Code = 'function Read-Data { "$base/settings/$id" }'; Name = 'Read-Data'; Route = '/settings/' }
         @{ Case = 'variable segment'; Code = 'function Read-Data { "/$service/settings" }'; Name = 'Read-Data'; Route = '/settings' }
+        @{ Case = 'multiple segments'; Code = 'function Read-Data { Send-Item -Uri "$base/$service/$version/settings" }'; Name = 'Read-Data'; Route = '/settings' }
+        @{ Case = 'interpolated splat'; Code = 'function Read-Data { $s=@{ Path="/$service/$version/oversight/metrics" }; Send-Item @s }'; Name = 'Read-Data'; Route = '/oversight/metrics' }
+        @{ Case = 'origin expression'; Code = 'function Read-Data { "$($base.TrimEnd("/"))/settings" }'; Name = 'Read-Data'; Route = '/settings' }
         @{ Case = 'absolute URI'; Code = 'function Read-Data { "https://example.invalid/settings" }'; Name = 'Read-Data'; Route = '/settings' }
         @{ Case = 'nested callback'; Code = 'function Read-Data { & { "/apiproxy/mtp/settings/$id" } }'; Name = 'Read-Data'; Route = '/apiproxy/' }
         @{ Case = 'script scope'; Code = '$path = "/inventory"'; Name = '<script>'; Route = '/inventory' }
@@ -60,8 +63,17 @@ Describe 'Product routes in shared infrastructure' {
     }
 
     It 'permits forwarding, protocol constants, ordinary lookups and routes in feature files' {
-        $code = 'function Send-Data($path) { $map = @{ 1="application/json" }; Send-Item -Uri "$base$path" -Type $map[1] }'
-        Find-XdrInfrastructureRoute (Read-RouteFixture $code) @{} | Should -BeNullOrEmpty
+        $code = {
+            function Send-Data($path) {
+                $map = @{ 1 = "application/json" }
+                $headers = @{ Accept = "$accept, application/json" }
+                Write-Verbose "$method returned application/json"
+                Send-Item -Uri "$base/$path" -Type $map[1] -Headers $headers
+            }
+        }
+        foreach ($file in $scripts.Keys) {
+            Find-XdrInfrastructureRoute (Read-RouteFixture $code.ToString() $file) @{} | Should -BeNullOrEmpty
+        }
         $feature = Read-RouteFixture 'function Read-Data { "/apiproxy/mtp/settings" }' 'Settings.ps1'
         Find-XdrInfrastructureRoute $feature @{} | Should -BeNullOrEmpty
     }

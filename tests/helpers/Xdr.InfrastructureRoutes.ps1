@@ -42,10 +42,21 @@ function Find-XdrInfrastructureRoute {
         $args[0] -is [StringConstantExpressionAst] -or $args[0] -is [ExpandableStringExpressionAst]
     }, $true)
     foreach ($node in $strings) {
-        $value = $node.Value
-        if ($value -match '^(?:https?://[^/]+|\$[^/]+)?/(?:[a-z]|\$[^/]+/[a-z])') {
-            $reason = "product route '$value'"
-        } elseif ($value -match '\bTVM API\b') {
+        $path = $node.Value
+        if ($node -is [ExpandableStringExpressionAst]) {
+            # Replace complete expressions from right to left so offsets stay valid.
+            $path = $node.Extent.Text
+            for ($i = $node.NestedExpressions.Count - 1; $i -ge 0; $i--) {
+                $part = $node.NestedExpressions[$i].Extent
+                $offset = $part.StartOffset - $node.Extent.StartOffset
+                $path = $path.Remove($offset, $part.Text.Length).Insert($offset, '@')
+            }
+            $path = $path -replace '^@?"(\r?\n)?', ''
+        }
+        # A concrete path component distinguishes a route from "$base/$path".
+        if ($path -match '^(?:https?://[^/\s]+|@+)?/[^?#\s]*[a-z]') {
+            $reason = "product route '$($node.Value)'"
+        } elseif ($node.Value -match '\bTVM API\b') {
             $reason = 'TVM API paging diagnostic'
         } else { continue }
 

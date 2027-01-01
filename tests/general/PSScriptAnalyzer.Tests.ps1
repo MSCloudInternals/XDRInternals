@@ -15,7 +15,8 @@ BeforeDiscovery {
     }
     $moduleRoot = Join-Path $PSScriptRoot '../../XDRInternals'
     $commandFiles = Get-ChildItem -Path $CommandPath -Recurse -File -ErrorAction Stop |
-        Where-Object Name -like '*.ps1' | ForEach-Object {
+        Where-Object Name -like '*.ps1' |
+        Sort-Object -Property FullName -CaseSensitive -Unique | ForEach-Object {
             @{
                 Name = [IO.Path]::GetRelativePath($moduleRoot, $_.FullName)
                 FullName = $_.FullName

@@ -13,9 +13,21 @@
 			$functions | Should -BeNullOrEmpty
 		}
 		
-		It "Exports none of its internal functions" -TestCases @{ moduleRoot = $moduleRoot; manifest = $manifest } {
-			$files = Get-ChildItem "$moduleRoot\internal\functions" -Recurse -File -Filter "*.ps1"
-			$files | Where-Object BaseName -In $manifest.FunctionsToExport | Should -BeNullOrEmpty
+		It 'exports exactly the public functions on a clean manifest import' -TestCases @{ moduleRoot = $moduleRoot; files = $files } {
+			$shell = [powershell]::Create()
+			try {
+				$null = $shell.AddScript({
+					param($path)
+					Import-Module $path -PassThru -ErrorAction Stop
+				}).AddArgument("$moduleRoot\XDRInternals.psd1")
+				$loaded = $shell.Invoke()
+				$loaded.Count | Should -Be 1
+				$exports = $loaded[0].ExportedFunctions
+				Compare-Object $files.BaseName @($exports.Keys) | Should -BeNullOrEmpty
+				Compare-Object $files.FullName @($exports.Values.ScriptBlock.File) | Should -BeNullOrEmpty
+			} finally {
+				$shell.Dispose()
+			}
 		}
 	}
 	

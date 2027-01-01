@@ -14,9 +14,7 @@ $ErrorActionPreference = 'Stop'
 
 $global:testroot = $PSScriptRoot
 $global:__pester_data = @{}
-Remove-Module XDRInternals -ErrorAction Ignore
-Import-Module "$PSScriptRoot/../XDRInternals/XDRInternals.psd1"
-Import-Module "$PSScriptRoot/../XDRInternals/XDRInternals.psm1" -Force
+$manifestPath = Join-Path $PSScriptRoot '../XDRInternals/XDRInternals.psd1'
 
 # Resolve the selection before execution so a typo cannot hide behind a passing file.
 $candidates = @(
@@ -54,6 +52,10 @@ $passed = $skipped = $filtered = 0
 $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($file in $files) {
     Write-Host "Executing $($file.Name)"
+    # Start discovery with the public surface and fresh module-scoped state.
+    Remove-Module XDRInternals -ErrorAction Ignore
+    Import-Module $manifestPath -Force
+
     $config.TestResult.OutputPath = Join-Path $reportDirectory.FullName "TEST-$($file.BaseName).xml"
     # Pester treats Run.Path as a wildcard even after file selection.
     $config.Run.Path = [System.Management.Automation.WildcardPattern]::Escape($file.FullName)

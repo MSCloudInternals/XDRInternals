@@ -54,7 +54,12 @@ Describe "Verifying integrity of module files" {
 			if ($target -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
 
 			# Accept Module\Command and Module\Version\Command. Keep explicit paths intact.
-			$name = $target.Value -replace '^(?!\.{1,2}\\)[^\\/:]+\\(?:[0-9]+(?:\.[0-9]+){1,3}\\)?', ''
+			$parts = $target.Value.Split('\')
+			if ($parts.Count -gt 1) {
+				if ($parts[0] -in '', '.', '..', '~' -or $parts[0] -match '[:/]') { continue }
+				if ($parts.Count -gt 3 -or ($parts.Count -eq 3 -and -not ($parts[1] -as [version]))) { continue }
+			}
+			$name = $parts[-1]
 			if ($name -in $Forbidden) {
 				$lines[$name] += @($target.Extent.StartLineNumber)
 			}
@@ -77,6 +82,8 @@ Describe "Verifying integrity of module files" {
 			@{ Name = 'computed target'; Source = '& $command Write-Output'; Lines = '' }
 			@{ Name = 'directory path'; Source = '& "Tools\bin\Write-Output" 1'; Lines = '' }
 			@{ Name = 'drive path'; Source = '& "C:\Write-Output" 1'; Lines = '' }
+			@{ Name = 'home path'; Source = "& '~\Write-Output' 1"; Lines = '' }
+			@{ Name = 'home path with numeric directory'; Source = "& ('~\1.2\Write-Output') 1"; Lines = '' }
 			@{ Name = 'relative path'; Source = '& ".\Write-Output" 1'; Lines = '' }
 		)) {
 			$errors = $null

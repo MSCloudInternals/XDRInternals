@@ -14,7 +14,7 @@
         function Find-PortalTransportViolation {
             param([string]$Probe)
 
-            # Keep the parsed function bodies read-only and each probe local to its traversal.
+            # Keep the parsed declarations read-only and each probe local to its traversal.
             $functions = $portalIndex.Functions
             if ($Probe) {
                 $functions = $functions.Clone()
@@ -22,12 +22,12 @@
                 $functions['Invoke-TestPortalCaller'] = @{
                     Name = 'Invoke-TestPortalCaller'
                     File = 'Caller.ps1'
-                    Body = [System.Management.Automation.Language.Parser]::ParseInput('Invoke-TestPortalProbe', [ref]$null, [ref]$null)
+                    Ast = [System.Management.Automation.Language.Parser]::ParseInput('Invoke-TestPortalProbe', [ref]$null, [ref]$null)
                 }
                 $functions['Invoke-TestPortalProbe'] = @{
                     Name = 'Invoke-TestPortalProbe'
                     File = 'Probe.ps1'
-                    Body = [System.Management.Automation.Language.Parser]::ParseInput($Probe, [ref]$null, [ref]$null)
+                    Ast = [System.Management.Automation.Language.Parser]::ParseInput($Probe, [ref]$null, [ref]$null)
                 }
                 $pending.Enqueue('Invoke-TestPortalCaller')
             } else {
@@ -95,8 +95,8 @@
                 $entry = $functions[$pending.Dequeue()]
                 if (-not $visited.Add($entry.Name)) { continue }
 
-                $assignments = $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)
-                foreach ($command in $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $assignments = $entry.Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)
+                foreach ($command in $entry.Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
                     $name = $command.GetCommandName() -replace '^.*\\', ''
                     if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -notin $excluded) {
                         $pending.Enqueue($name)
@@ -132,7 +132,7 @@
                     "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
                 }
                 Find-XdrDotNetHttpViolation -Entry $entry -Approved $dotNetDispatch[$entry.Name]
-                $strings = $entry.Body.FindAll({
+                $strings = $entry.Ast.FindAll({
                     $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
                         $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
                 }, $true)

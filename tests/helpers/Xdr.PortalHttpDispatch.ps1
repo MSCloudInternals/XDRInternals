@@ -5,7 +5,7 @@
     )
 
     # Each suite supplies its own rule for this function. Without a rule, every HTTP call is a violation.
-    $httpCalls = $Entry.Body.FindAll({
+    $httpCalls = $Entry.Ast.FindAll({
         param($node)
         if ($node -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst]) { return $false }
         $node.Member.Value -in 'Send', 'SendAsync', 'GetAsync', 'PostAsync', 'PutAsync', 'PatchAsync', 'DeleteAsync',
@@ -19,7 +19,7 @@
         "$($Entry.File) line $($call.Extent.StartLineNumber) uses unapproved .NET HTTP dispatch in $($Entry.Name)"
     }
     if ($Approved.Policy) {
-        $redirectPolicies = @($Entry.Body.FindAll({
+        $redirectPolicies = @($Entry.Ast.FindAll({
             $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
                 $args[0].Left.Member.Value -eq 'AllowAutoRedirect'
         }, $true))
@@ -28,7 +28,7 @@
         }
     }
     if ($Entry.Name -eq 'Invoke-XdrRedirectCapturingWebRequest') {
-        $redirectParameter = $Entry.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaximumRedirection' }
+        $redirectParameter = @($Entry.Ast.Parameters) + @($Entry.Ast.Body.ParamBlock.Parameters) | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaximumRedirection' }
         if ($redirectParameter.DefaultValue.Extent.Text -cne '0') {
             "$($Entry.File) no longer defaults to capturing redirects"
         }

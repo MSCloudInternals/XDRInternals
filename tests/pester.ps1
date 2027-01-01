@@ -42,9 +42,7 @@ $duplicates = $files | Group-Object BaseName | Where-Object Count -gt 1
 if ($duplicates) { throw "Duplicate test report names: $($duplicates.Name -join ', ')" }
 
 $reportDirectory = New-Item -Path "$PSScriptRoot/../TestResults" -ItemType Directory -Force
-$config = [PesterConfiguration]::Default
-$config.TestResult.Enabled = $true
-$config.Run.PassThru = $true
+$config = New-XdrFileTestConfiguration
 $config.Output.Verbosity = $Output
 if ($ExcludeTag.Count) { $config.Filter.ExcludeTag = $ExcludeTag }
 

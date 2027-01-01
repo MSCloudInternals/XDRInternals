@@ -33,6 +33,11 @@ if ($Mode -eq 'environment') {
 if ($Mode -eq 'settings') {
     $env:XDRINTERNALS_ENABLE_LIVE_TESTS = $null
 }
+if ($Mode -eq 'inherited') {
+    $PesterPreference = [PesterConfiguration]::Default
+    $PesterPreference.Run.ScriptBlock = { Describe 'unrelated' { It 'passes' {} } }
+    $arguments.EnableLiveTests = $true
+}
 $previousMutation = $env:XDRINTERNALS_ENABLE_MUTATION_TESTS
 $previousLive = $env:XDRINTERNALS_ENABLE_LIVE_TESTS
 try {
@@ -57,6 +62,7 @@ try {
         @{ Name = 'reports disabled mode separately'; TestBody = ''; Mode = 'disabled'; Include = 'Fixture.Tests.ps1'; Code = 0; Message = 'Live validation is disabled' }
         @{ Name = 'rejects unmatched include with settings opt-in'; TestBody = ''; Mode = 'settings'; Include = 'unmatched'; Code = 1; Message = 'No live tests passed' }
         @{ Name = 'rejects an empty container'; TestBody = ''; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = 'No live tests passed' }
+        @{ Name = 'rejects a pass from an inherited script block'; TestBody = 'Describe "checks" { It "skips" -Skip {} }'; Mode = 'inherited'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = 'No live tests passed' }
         @{ Name = 'rejects entirely skipped execution'; TestBody = 'Describe "checks" { It "skips" -Skip {} }'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = 'No live tests passed' }
         @{ Name = 'rejects a discovery authentication exception'; TestBody = 'throw "fixture authentication failed"'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = '1 failed containers' }
         @{ Name = 'rejects a failed block even after a passing assertion'; TestBody = 'Describe "checks" { It "passes" { $true | Should -BeTrue }; AfterAll { throw "fixture cleanup failure" } }'; Mode = 'switch'; Include = 'Fixture.Tests.ps1'; Code = 1; Message = '1 failed blocks' }

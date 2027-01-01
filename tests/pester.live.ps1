@@ -57,8 +57,7 @@ try {
     $failedContainers = 0
 
     $testresults = @()
-    $config = [PesterConfiguration]::Default
-    $config.TestResult.Enabled = $true
+    $config = New-XdrFileTestConfiguration
 
     Write-Host "Proceeding with live tests"
     foreach ($file in (Get-ChildItem "$PSScriptRoot\live" -Recurse -File | Where-Object Name -like "*Tests.ps1"))
@@ -69,7 +68,6 @@ try {
         Write-Host "  Executing $($file.Name)"
         $config.TestResult.OutputPath = Join-Path "$PSScriptRoot\..\TestResults" "TEST-$($file.BaseName).xml"
         $config.Run.Path = $file.FullName
-        $config.Run.PassThru = $true
         $config.Output.Verbosity = $Output
         $results = Invoke-Pester -Configuration $config
         if ($null -eq $results) { throw "Pester returned no result for $($file.Name)." }

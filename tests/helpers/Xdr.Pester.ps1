@@ -7,3 +7,13 @@ if (Get-Module Pester | Where-Object Version -ne $pesterVersion) {
 }
 $pesterModule = Import-Module Pester -RequiredVersion $pesterVersion -PassThru -ErrorAction Stop
 Write-Information -InformationAction Continue "PowerShell $($PSVersionTable.PSVersion), Pester $($pesterModule.Version)"
+
+function New-XdrFileTestConfiguration {
+    $config = [PesterConfiguration]::Default
+    # Both runners select files explicitly. Keep inherited filters, but exclude other test sources.
+    $config.Run.Container = @()
+    $config.Run.ScriptBlock = @()
+    $config.Run.PassThru = $true
+    $config.TestResult.Enabled = $true
+    return $config
+}

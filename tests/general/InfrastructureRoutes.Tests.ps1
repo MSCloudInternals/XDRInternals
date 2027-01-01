@@ -51,6 +51,8 @@ Describe 'Product routes in shared infrastructure' {
         @{ Case = 'multiple segments'; Code = 'function Read-Data { Send-Item -Uri "$base/$service/$version/settings" }'; Name = 'Read-Data'; Route = '/settings' }
         @{ Case = 'interpolated splat'; Code = 'function Read-Data { $s=@{ Path="/$service/$version/oversight/metrics" }; Send-Item @s }'; Name = 'Read-Data'; Route = '/oversight/metrics' }
         @{ Case = 'origin expression'; Code = 'function Read-Data { "$($base.TrimEnd("/"))/settings" }'; Name = 'Read-Data'; Route = '/settings' }
+        @{ Case = 'variable scheme'; Code = 'function Read-Data { "${scheme}://$server/oversight/metrics" }'; Name = 'Read-Data'; Route = '/oversight/metrics' }
+        @{ Case = 'variable port'; Code = 'function Read-Data { "${base}:$port/oversight/metrics" }'; Name = 'Read-Data'; Route = '/oversight/metrics' }
         @{ Case = 'absolute URI'; Code = 'function Read-Data { "https://example.invalid/settings" }'; Name = 'Read-Data'; Route = '/settings' }
         @{ Case = 'nested callback'; Code = 'function Read-Data { & { "/apiproxy/mtp/settings/$id" } }'; Name = 'Read-Data'; Route = '/apiproxy/' }
         @{ Case = 'script scope'; Code = '$path = "/inventory"'; Name = '<script>'; Route = '/inventory' }
@@ -68,6 +70,8 @@ Describe 'Product routes in shared infrastructure' {
                 $map = @{ 1 = "application/json" }
                 $headers = @{ Accept = "$accept, application/json" }
                 Write-Verbose "$method returned application/json"
+                Send-Item -Uri "https://${server}?format=application/json"
+                Send-Item -Uri "https://${server}#foo/bar"
                 Send-Item -Uri "$base/$path" -Type $map[1] -Headers $headers
             }
         }

@@ -53,8 +53,12 @@ function Find-XdrInfrastructureRoute {
             }
             $path = $path -replace '^@?"(\r?\n)?', ''
         }
+        # Strip query and fragment before inspecting the origin, which may itself be supplied.
+        $path = ($path -split '[?#]', 2)[0]
+        $path = $path -replace '^(?:https?|@)://[^/\s]+', ''
+        $path = $path -replace '^@+(?::(?:@|\d+))?(?=/)', ''
         # A concrete path component distinguishes a route from "$base/$path".
-        if ($path -match '^(?:https?://[^/\s]+|@+)?/[^?#\s]*[a-z]') {
+        if ($path -match '^/\S*[a-z]') {
             $reason = "product route '$($node.Value)'"
         } elseif ($node.Value -match '\bTVM API\b') {
             $reason = 'TVM API paging diagnostic'

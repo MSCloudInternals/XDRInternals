@@ -87,7 +87,7 @@
         Context 'Warm Configuration and Endpoint views' {
             BeforeEach {
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
             }
 
@@ -95,19 +95,19 @@
                 $summary = Set-XdrConfigurationPreviewFeatures -EnableMde $true -Confirm:$false -ErrorAction Stop
                 $probe.Writes | Should -Be @('MDE')
                 $summary.MDE | Should -Be 'Enabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 9
-                (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should -BeTrue
+                (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should-BeTrue
             }
 
             It 'leaves both views stale after an Endpoint update' {
                 Set-XdrEndpointAdvancedFeatures -PreviewFeatures $true -Confirm:$false -ErrorAction Stop
                 $probe.Writes | Should -Be @('MDE')
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
                 (Get-XdrConfigurationPreviewFeatures -Force).MDE | Should -Be 'Enabled'
-                (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should -BeTrue
+                (Get-XdrEndpointConfigurationPreviewFeature -Force).IsOptIn | Should-BeTrue
             }
 
             It 'hides an earlier MDE success when a later MDA failure stops the update' {
@@ -115,7 +115,7 @@
                     Should -Throw '*MDA rejected*'
                 $probe.Writes | Should -Be @('MDE', 'MDA')
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
                 (Get-XdrConfigurationPreviewFeatures -Force).MDE | Should -Be 'Enabled'
             }
@@ -124,7 +124,7 @@
                 Set-XdrEndpointAdvancedFeatures -PreviewFeatures $true -WhatIf
                 $probe.Writes | Should -BeNullOrEmpty
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
             }
 
@@ -134,7 +134,7 @@
                 $probe.Reads | Should -Be 5
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
                 $probe.Reads | Should -Be 9
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should -BeFalse
+                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 9
             }
 

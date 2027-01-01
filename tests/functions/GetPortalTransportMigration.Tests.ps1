@@ -29,6 +29,7 @@
 
 Describe 'Transitive portal transport guardrail' {
     It 'routes native HTTP calls from public Get cmdlets through the approved dispatch sites' {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.PortalHttpDispatch.ps1')
         $index = & (Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1')
         $functions = $index.Functions
         $pending = [Collections.Generic.Queue[string]]::new()
@@ -94,35 +95,7 @@ Describe 'Transitive portal transport guardrail' {
                 if ($entry.File -eq $dispatchFiles[$entry.Name] -and $command.Extent.Text -cin $dispatch[$entry.Name]) { continue }
                 "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
             }
-            $approved = $dotNetDispatch[$entry.Name]
-            $httpCalls = $entry.Body.FindAll({
-                param($node)
-                if ($node -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst]) { return $false }
-                $node.Member.Value -in 'Send', 'SendAsync', 'GetAsync', 'PostAsync', 'PutAsync', 'PatchAsync', 'DeleteAsync',
-                    'GetStringAsync', 'GetByteArrayAsync', 'GetStreamAsync', 'GetResponse', 'GetResponseAsync', 'BeginGetResponse' -or
-                    ($node.Static -and $node.Member.Value -in 'new', 'Create', 'CreateHttp' -and
-                        $node.Expression.TypeName.FullName -match '(?:^|\.)(?:HttpClient|HttpWebRequest|WebRequest)$')
-            }, $true)
-            foreach ($call in $httpCalls) {
-                $expression = $call.Extent.Text -replace '\s', ''
-                if ($entry.File -eq $approved.File -and $expression -cin $approved.Calls) { continue }
-                "$($entry.File) line $($call.Extent.StartLineNumber) uses unapproved .NET HTTP dispatch in $($entry.Name)"
-            }
-            if ($approved.Policy) {
-                $redirectPolicies = @($entry.Body.FindAll({
-                    $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                        $args[0].Left.Member.Value -eq 'AllowAutoRedirect'
-                }, $true))
-                if ($redirectPolicies.Count -ne 1 -or ($redirectPolicies[0].Extent.Text -replace '\s', '') -cne $approved.Policy) {
-                    "$($entry.File) has an unexpected .NET redirect policy in $($entry.Name)"
-                }
-            }
-            if ($entry.Name -eq 'Invoke-XdrRedirectCapturingWebRequest') {
-                $redirectParameter = $entry.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaximumRedirection' }
-                if ($redirectParameter.DefaultValue.Extent.Text -cne '0') {
-                    "$($entry.File) no longer defaults to capturing redirects"
-                }
-            }
+            Find-XdrDotNetHttpViolation -Entry $entry -Approved $dotNetDispatch[$entry.Name]
             $strings = $entry.Body.FindAll({
                 $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
                     $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]

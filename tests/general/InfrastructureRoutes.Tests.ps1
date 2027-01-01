@@ -91,6 +91,10 @@ Describe 'Product routes in shared infrastructure' {
         @{ Case = 'normalized member'; Code = 'function Read-Data { switch ($request.Service.ToLowerInvariant()) { "mde" { 1 } } }'; Reason = "switch 'Service'" }
         @{ Case = 'quoted path'; Code = 'function Read-Data { switch ("$Path") { "alerts" { 1 } } }'; Reason = "switch 'Path'" }
         @{ Case = 'indexed input'; Code = 'function Read-Data { switch ($request["Area"]) { "Alerts" { 1 } } }'; Reason = "switch 'Area'" }
+        @{ Case = 'trimmed path'; Code = 'function Read-Data { switch ($Path.TrimStart("/")) { "alerts" { 1 } } }'; Reason = "switch 'Path'" }
+        @{ Case = 'chained methods'; Code = 'function Read-Data { switch ($Service.TrimEnd().ToLowerInvariant()) { "mde" { 1 } } }'; Reason = "switch 'Service'" }
+        @{ Case = 'trimmed comparison'; Code = 'function Read-Data { if ($Product.TrimEnd() -ne "MDA") { 1 } }'; Reason = "comparison 'Product'" }
+        @{ Case = 'interpolated member'; Code = 'function Read-Data { switch ("$($request.Service)") { "MDE" { 1 } } }'; Reason = "switch 'Service'" }
         @{ Case = 'scoped name'; Code = 'function Read-Data { switch -Regex ([string]$script:Feature) { "^A" { 1 } } }'; Reason = "switch 'Feature'" }
         @{ Case = 'comparison'; Code = 'function Read-Data { if ($Service -eq "MDA") { 1 } }'; Reason = "comparison 'Service'" }
         @{ Case = 'reversed comparison'; Code = 'function Read-Data { if (("Alerts") -cne ($request.Area)) { 1 } }'; Reason = "comparison 'Area'" }

@@ -22,13 +22,16 @@ function Get-XdrRouteOperand {
     while ($Expression) {
         if ($Expression -is [ParenExpressionAst] -and $Expression.Pipeline -is [PipelineAst]) {
             $Expression = $Expression.Pipeline.GetPureExpression()
+        } elseif ($Expression -is [SubExpressionAst] -and $Expression.SubExpression.Statements.Count -eq 1 -and
+            $Expression.SubExpression.Statements[0] -is [PipelineAst]) {
+            $Expression = $Expression.SubExpression.Statements[0].GetPureExpression()
         } elseif ($Expression -is [ConvertExpressionAst]) {
             $Expression = $Expression.Child
         } elseif ($Expression -is [ExpandableStringExpressionAst] -and $Expression.NestedExpressions.Count -eq 1 -and
             $Expression.Value -ceq $Expression.NestedExpressions[0].Extent.Text) {
             $Expression = $Expression.NestedExpressions[0]
         } elseif ($Expression -is [InvokeMemberExpressionAst] -and
-            $Expression.Member.Value -in 'ToLower', 'ToLowerInvariant', 'ToUpper', 'ToUpperInvariant', 'Trim') {
+            $Expression.Member.Value -in 'ToLower', 'ToLowerInvariant', 'ToUpper', 'ToUpperInvariant', 'Trim', 'TrimStart', 'TrimEnd') {
             $Expression = $Expression.Expression
         } else { break }
     }

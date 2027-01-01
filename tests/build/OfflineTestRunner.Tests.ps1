@@ -113,6 +113,31 @@ $PesterPreference.Filter.ExcludeTag = 'Omit'
         ($result -join ' ') | Should -Match 'literal fixture'
     }
 
+    It 'reports all analyzer findings against the correct file alongside a passing neighbor' {
+        Copy-Item "$PSScriptRoot/../general/PSScriptAnalyzer.Tests.ps1" "$fixture/tests/general/"
+        $null = New-Item -ItemType Directory -Force "$fixture/XDRInternals/functions", "$fixture/XDRInternals/internal/functions"
+        Set-Content -LiteralPath "$fixture/XDRInternals/functions/Case1.ps1" -Value 'Get-ChildItem .'
+        Set-Content -LiteralPath "$fixture/XDRInternals/functions/Case[1].ps1" -Value @'
+function Set-Widget {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    gci .
+}
+'@
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" 'PSScriptAnalyzer.Tests.ps1' 2>&1
+        $LASTEXITCODE | Should -Be 1 -Because ($result -join ' ')
+
+        [xml]$report = Get-Content -Raw "$fixture/TestResults/TEST-PSScriptAnalyzer.Tests.xml"
+        $cases = $report.SelectNodes('//test-case')
+        $cases.Count | Should -Be 2
+        ($cases | Where-Object name -like '*Case1.ps1*').result | Should -Be 'Success'
+        $failed = $cases | Where-Object result -eq 'Failure'
+        $failed.name | Should -Match 'Case\[1\]\.ps1'
+        $failed.InnerText | Should -Match 'PSShouldProcess'
+        $failed.InnerText | Should -Match 'PSAvoidUsingCmdletAliases at 4:5'
+    }
+
     It 'rejects two files that would overwrite the same report' {
         Set-Content "$fixture/tests/build/Good.Tests.ps1" 'Describe "other" { It "ok" {} }'
         $PSNativeCommandUseErrorActionPreference = $false

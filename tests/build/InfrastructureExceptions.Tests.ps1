@@ -85,6 +85,9 @@
         Set-Content $transport 'function Get-Example {}'
         $retained = Save-Revision $base
         { & $check -Repository $repo -Base $base -Head $retained } | Should -Throw '*Get-Example still declared*'
+        Set-Content $transport "function Get-Shared { [Alias('Get-Example')] param() }"
+        $alias = Save-Revision $base
+        { & $check -Repository $repo -Base $base -Head $alias } | Should -Throw '*Get-Example still declared*'
         Set-Content $transport '# moved'
         $moved = Save-Revision $base
         & $check -Repository $repo -Base $base -Head $moved

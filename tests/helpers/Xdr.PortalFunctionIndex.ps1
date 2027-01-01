@@ -1,5 +1,7 @@
 ﻿param([string]$ModuleRoot = (Join-Path $PSScriptRoot '../../XDRInternals'))
 
+. (Join-Path $PSScriptRoot 'Xdr.LiteralCommand.ps1')
+
 $publicPath = (Resolve-Path -LiteralPath (Join-Path $ModuleRoot 'functions')).Path
 $internalPath = Join-Path $ModuleRoot 'internal/functions'
 $functions = @{}
@@ -27,21 +29,7 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
 
         # Inline parameter defaults can execute code outside the function body.
         $entry = @{ Name = $definition.Name; Ast = $definition; File = $file.Name; Location = $location }
-        $names = @($definition.Name)
-        foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
-            if ($attribute.TypeName.Name -notmatch '(?:^|\.)Alias(?:Attribute)?$') { continue }
-            # Let PowerShell resolve type accelerators and any using namespace declarations.
-            if ($attribute.TypeName.GetReflectionAttributeType() -ne [System.Management.Automation.AliasAttribute]) {
-                throw "Unsupported alias attribute for '$($definition.Name)' at $location"
-            }
-            foreach ($argument in $attribute.PositionalArguments) {
-                if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                    throw "Unsupported alias for '$($definition.Name)' at $location"
-                }
-                $names += $argument.Value
-            }
-        }
-        foreach ($name in $names) {
+        foreach ($name in Get-XdrDeclaredName $definition $location) {
             if ($functions.ContainsKey($name)) {
                 throw "Duplicate module name '$name' at $location and $($functions[$name].Location)"
             }

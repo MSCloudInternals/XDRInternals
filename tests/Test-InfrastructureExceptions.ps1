@@ -53,7 +53,9 @@ function Read-InfrastructureRevision {
         $issues = Find-XdrInfrastructureRoute $source $policy
         if ($issues) { throw "Invalid shared code at $Commit`n$($issues -join "`n")" }
         foreach ($statement in $source.EndBlock.Statements) {
-            if ($statement -is [FunctionDefinitionAst]) { $statement.Name }
+            if ($statement -is [FunctionDefinitionAst]) {
+                Get-XdrDeclaredName $statement "${file}:$($statement.Extent.StartLineNumber)"
+            }
         }
     }
     @{ Policy = $policy; Definitions = @($definitions) }

@@ -43,6 +43,24 @@ Describe 'Product routes in shared infrastructure' {
         ($issues -join [Environment]::NewLine) | Should -Match "PortalTransport\.ps1:\d+ $Name contains .*$Marker"
     }
 
+    It 'keeps <Name> and its Preview route in feature code' -ForEach @(
+        @{
+            Name = 'Get-XdrPreviewFeatureSummary'
+            Route = '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext'
+            Body = '$paths = [ordered]@{ "XDR+MDI" = "/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MtpContext" }'
+        }
+        @{
+            Name = 'Invoke-XdrPreviewFeatureUpdate'
+            Route = '/apiproxy/mcas/cas/api/v1/preview_features/update/'
+            Body = 'if ($Service -eq "MDA") { $path = "/apiproxy/mcas/cas/api/v1/preview_features/update/" }'
+        }
+    ) {
+        $code = "function $Name {`n$Body`n}"
+        $issues = Find-XdrInfrastructureRoute (Read-RouteFixture $code) @{}
+        $issues | Should -Contain "PortalTransport.ps1:2 $Name contains product route '$Route'"
+        Find-XdrInfrastructureRoute (Read-RouteFixture $code 'PreviewFeatures.ps1') @{} | Should -BeNullOrEmpty
+    }
+
     It 'reports <Case> with the file, line, owner and route' -ForEach @(
         @{ Case = 'inline default'; Code = 'function Read-Data($p="/settings") {}'; Name = 'Read-Data'; Route = '/settings' }
         @{ Case = 'literal splat'; Code = 'function Read-Data { $s=@{ Path="/api/alerts" }; Read-Item @s }'; Name = 'Read-Data'; Route = '/api/alerts' }

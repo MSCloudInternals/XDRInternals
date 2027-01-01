@@ -24,6 +24,28 @@ Basically, these allow a general module health check.
 
 These tests are already provided as part of the template.
 
+### Shared infrastructure tests
+
+Keep resource routes, product choices and feature cache keys with the commands
+that own them. A cohesive shared operation can live in a feature script. When
+adding shared transport or cache infrastructure, include it in the placement
+checks and test both a valid caller and a misplaced product operation.
+
+The offline suite checks the current source tree. Pull request validation also
+compares the contribution against its common ancestor with the target branch
+and checks the merge result. To reproduce the contribution check in a clone
+with both histories available, run the following from the repository root.
+
+```powershell
+$base = git rev-parse origin/main
+$head = git rev-parse HEAD
+./tests/Test-InfrastructureExceptions.ps1 -Base $base -Head $head
+```
+
+When a declaration moves out of shared code, remove its exception entry from `tests/helpers/InfrastructureRoutes.psd1` in the same
+change. Review computed calls, worker registrations and indirect cache keys
+separately. The syntax checks cannot establish which branches run.
+
 ## Build Tests
 
 Build tests validate repository tooling and generation workflows, such as scripts that update documentation, manifests, or browser-extension metadata.

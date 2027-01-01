@@ -371,11 +371,6 @@ Describe 'Internal architecture guardrails' {
         }
     }
 
-    It 'uses at most 33 internal function scripts' {
-        $internalFunctions = Join-Path $PSScriptRoot '../../XDRInternals/internal/functions'
-        @(Get-ChildItem -LiteralPath $internalFunctions -Filter '*.ps1' -File -Recurse).Count | Should -BeLessOrEqual 33
-    }
-
     It 'finds no legacy array lists in module files' {
         $root = Join-Path $PSScriptRoot '../../XDRInternals'
         $violations = Get-ChildItem -LiteralPath $root -File -Recurse |

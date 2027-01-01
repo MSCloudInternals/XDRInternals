@@ -219,6 +219,7 @@ Describe 'Literal module command references' {
 
             # Custom collection rules also call three helpers without the Xdr prefix.
             $collectionHelpers = 'ConvertTo-CustomCollectionYaml', 'ConvertTo-YamlFilterFormat', 'ConvertTo-ApiFilterFormat'
+            $order = @{ Begin = 1; Process = 2; End = 3; Clean = 4 }
             $locals = @{}
             foreach ($definition in $Ast.FindAll({
                 $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -227,18 +228,23 @@ Describe 'Literal module command references' {
                 $locals[$definition.Name] += @($definition)
             }
             :calls foreach ($call in Get-XdrLiteralCommand $Ast) {
-                if ($call.Module -and $call.Module -ne 'XDRInternals') { continue }
+                if ($call.Name.Contains('/') -or ($call.Module -and $call.Module -ne 'XDRInternals')) { continue }
                 if ($Functions.ContainsKey($call.Name)) { continue }
                 if (-not $call.Module) {
                     if ($call.Name -notmatch '^[a-z]+-Xdr' -and $call.Name -notin $collectionHelpers) { continue }
 
-                    # A declaration in a sibling function cannot supply this call. Only consider
-                    # direct declarations in an enclosing scope, including begin for process/end.
-                    for ($scope = $call.Target.Parent; $scope; $scope = $scope.Parent) {
-                        if ($scope -isnot [System.Management.Automation.Language.ScriptBlockAst]) { continue }
+                    # Within one block use source order. Sibling blocks run in pipeline order,
+                    # even when the author writes end before begin.
+                    for ($block = $call.Target.Parent; $block; $block = $block.Parent) {
+                        if ($block -isnot [System.Management.Automation.Language.NamedBlockAst]) { continue }
                         foreach ($local in $locals[$call.Name]) {
-                            if ($local.Parent.Parent -eq $scope -and $local.Extent.StartOffset -lt $call.Target.Extent.StartOffset) {
-                                continue calls
+                            $declaration = $local.Parent
+                            if ($declaration.Parent -ne $block.Parent) { continue }
+                            if ($declaration -eq $block) {
+                                if ($local.Extent.StartOffset -lt $call.Target.Extent.StartOffset) { continue calls }
+                            } else {
+                                $from = $order[$declaration.BlockKind.ToString()]
+                                if ($from -and $from -lt $order[$block.BlockKind.ToString()]) { continue calls }
                             }
                         }
                     }
@@ -305,6 +311,8 @@ Describe 'Literal module command references' {
         'function Test-Other { function Get-XdrMissing {} }; Get-XdrMissing'
         'function Test-Caller { & { function Get-XdrMissing {} }; Get-XdrMissing }'
         'function Test-Other { Get-XdrMissing; function Get-XdrMissing {} }'
+        'function Test-Other { end { function Get-XdrMissing {} } begin { Get-XdrMissing } }'
+        'function Test-Other { end { function Get-XdrMissing {} } process { Get-XdrMissing } }'
         'function Test-Other { function Get-XdrMissing {}; XDRInternals\Get-XdrMissing }'
         'ConvertTo-CustomCollectionYaml'
         'ConvertTo-YamlFilterFormat'
@@ -323,7 +331,13 @@ function Get-Example {
     begin { function Get-XdrLocal {} }
     process { Get-XdrLocal; & { GET-XDRLOCAL } }
 }
+function Get-Reordered {
+    end { Get-XdrLocal }
+    process { Get-XdrLocal }
+    begin { function Get-XdrLocal {} }
+}
 OtherModule\Get-XdrOther
+& 'Get-XdrDir/tool.ps1'
 & '.\Get-XdrTool'
 Write-Verbose 'Get-XdrOther'
 & $command Get-XdrOther

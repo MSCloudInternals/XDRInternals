@@ -209,6 +209,130 @@ function Get-Outer($item = $(
     }
 }
 
+Describe 'Literal module command references' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.LiteralCommand.ps1')
+        $indexScript = Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1'
+
+        function Find-MissingModuleCommand {
+            param($Ast, $Functions)
+
+            # Custom collection rules also call three helpers without the Xdr prefix.
+            $collectionHelpers = 'ConvertTo-CustomCollectionYaml', 'ConvertTo-YamlFilterFormat', 'ConvertTo-ApiFilterFormat'
+            $locals = @{}
+            foreach ($definition in $Ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                    $args[0].Parent -is [System.Management.Automation.Language.NamedBlockAst]
+            }, $true)) {
+                $locals[$definition.Name] += @($definition)
+            }
+            :calls foreach ($call in Get-XdrLiteralCommand $Ast) {
+                if ($call.Module -and $call.Module -ne 'XDRInternals') { continue }
+                if ($Functions.ContainsKey($call.Name)) { continue }
+                if (-not $call.Module) {
+                    if ($call.Name -notmatch '^[a-z]+-Xdr' -and $call.Name -notin $collectionHelpers) { continue }
+
+                    # A declaration in a sibling function cannot supply this call. Only consider
+                    # direct declarations in an enclosing scope, including begin for process/end.
+                    for ($scope = $call.Target.Parent; $scope; $scope = $scope.Parent) {
+                        if ($scope -isnot [System.Management.Automation.Language.ScriptBlockAst]) { continue }
+                        foreach ($local in $locals[$call.Name]) {
+                            if ($local.Parent.Parent -eq $scope -and $local.Extent.StartOffset -lt $call.Target.Extent.StartOffset) {
+                                continue calls
+                            }
+                        }
+                    }
+                }
+
+                $extent = $call.Target.Extent
+                "$($extent.File):$($extent.StartLineNumber) missing module command '$($call.Name)'"
+            }
+        }
+    }
+
+    It 'resolves literal module calls in the module, loader, build scripts and MCP bridge' {
+        $root = Join-Path $PSScriptRoot '../..'
+        $index = & $indexScript
+        $scripts = @(
+            $index.Scripts
+            foreach ($path in 'XDRInternals/XDRInternals.psm1', 'XDRInternals/internal/scripts', 'build', 'mcp/bridge') {
+                foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $path) -File -Recurse -ErrorAction Stop) {
+                    if ($file.Extension -notin '.ps1', '.psm1') { continue }
+                    $errors = $null
+                    $scriptAst = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+                    $errors | Should -BeNullOrEmpty
+                    $scriptAst
+                }
+            }
+        )
+        $missing = foreach ($ast in $scripts) {
+            Find-MissingModuleCommand $ast $index.Functions
+        }
+        ($missing -join [Environment]::NewLine) | Should -BeNullOrEmpty
+    }
+
+    It 'detects a retired function and alias until both callers migrate' {
+        $root = Join-Path $TestDrive 'module'
+        $null = New-Item -ItemType Directory "$root/functions", "$root/internal/functions" -Force
+        $file = Join-Path $root 'functions/Get-XdrOld.ps1'
+        $caller = Join-Path $root 'functions/Get-XdrExample.ps1'
+        Set-Content $file "function Get-XdrOld { [Alias('Get-XdrAlternate')] param() }"
+        Set-Content $caller "function Get-XdrExample {`n    Get-XdrOld`n    & 'XDRInternals\Get-XdrAlternate'`n}"
+        $index = & $indexScript -ModuleRoot $root
+        $calls = $index.Scripts | Where-Object { $_.Extent.File -eq $caller }
+        Find-MissingModuleCommand $calls $index.Functions | Should -BeNullOrEmpty
+
+        Rename-Item -LiteralPath $file -NewName 'Get-XdrNew.ps1'
+        Set-Content (Join-Path $root 'functions/Get-XdrNew.ps1') 'function Get-XdrNew {}'
+        $index = & $indexScript -ModuleRoot $root
+        @(Find-MissingModuleCommand $calls $index.Functions) | Should -BeExactly @(
+            "$($caller):2 missing module command 'Get-XdrOld'"
+            "$($caller):3 missing module command 'Get-XdrAlternate'"
+        )
+
+        Set-Content $caller "function Get-XdrExample { Get-XdrNew; & 'XDRInternals\Get-XdrNew' }"
+        $index = & $indexScript -ModuleRoot $root
+        foreach ($ast in $index.Scripts) {
+            Find-MissingModuleCommand $ast $index.Functions | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'reports the missing target in <_>' -ForEach @(
+        'Get-XdrMissing'
+        "& (('XDRInternals\1.2\Get-XdrMissing'))"
+        'function Test-Caller($v = (Get-XdrMissing)) {}'
+        'function Test-Caller { param($v = (Get-XdrMissing)) }'
+        'function Test-Other { function Get-XdrMissing {} }; Get-XdrMissing'
+        'function Test-Caller { & { function Get-XdrMissing {} }; Get-XdrMissing }'
+        'function Test-Other { Get-XdrMissing; function Get-XdrMissing {} }'
+        'function Test-Other { function Get-XdrMissing {}; XDRInternals\Get-XdrMissing }'
+        'ConvertTo-CustomCollectionYaml'
+        'ConvertTo-YamlFilterFormat'
+        'ConvertTo-ApiFilterFormat'
+    ) {
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($_, 'Caller.ps1', [ref]$null, [ref]$errors)
+        $errors | Should -BeNullOrEmpty
+        Find-MissingModuleCommand $ast @{} | Should -BeLike "Caller.ps1:1 missing module command '*'"
+    }
+
+    It 'allows local calls and ignores other modules, paths, data and computed names' {
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput(@'
+function Get-Example {
+    begin { function Get-XdrLocal {} }
+    process { Get-XdrLocal; & { GET-XDRLOCAL } }
+}
+OtherModule\Get-XdrOther
+& '.\Get-XdrTool'
+Write-Verbose 'Get-XdrOther'
+& $command Get-XdrOther
+'@, [ref]$null, [ref]$errors)
+        $errors | Should -BeNullOrEmpty
+        Find-MissingModuleCommand $ast @{} | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Internal architecture guardrails' {
     BeforeAll {
         function Find-XdrVariableDriveTestPath {

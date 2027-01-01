@@ -3,11 +3,13 @@
 $publicPath = (Resolve-Path -LiteralPath (Join-Path $ModuleRoot 'functions')).Path
 $internalPath = Join-Path $ModuleRoot 'internal/functions'
 $functions = @{}
+$scripts = [Collections.Generic.List[object]]::new()
 $publicNames = [Collections.Generic.List[string]]::new()
 foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter '*.ps1' -File -Recurse) {
     $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
     $parseErrors | Should -BeNullOrEmpty
+    $scripts.Add($ast)
     foreach ($definition in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         $location = "$($file.Name):$($definition.Extent.StartLineNumber)"
         if ($definition.Name -like '*:*') {
@@ -51,4 +53,4 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
     }
 }
 
-@{ Functions = $functions; PublicNames = $publicNames }
+@{ Functions = $functions; PublicNames = $publicNames; Scripts = $scripts }

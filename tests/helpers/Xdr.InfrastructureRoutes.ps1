@@ -1,5 +1,7 @@
 ﻿using namespace System.Management.Automation.Language
 
+. (Join-Path $PSScriptRoot 'Xdr.LiteralCommand.ps1')
+
 function Get-XdrDeclarationDigest {
     param([FunctionDefinitionAst]$Declaration)
 
@@ -52,7 +54,93 @@ function Get-XdrSelectorName {
     }
 }
 
-function Get-XdrRouteLiteralReason {
+function Test-XdrConcreteCacheKey {
+    param([Ast]$Value)
+
+    $value = Get-XdrRouteOperand $Value
+    if ($value -is [StringConstantExpressionAst]) {
+        return $value.Value -notin 'XdrTenantId', 'XsrfToken' -and -not [string]::IsNullOrWhiteSpace($value.Value)
+    }
+    if ($value -is [ExpandableStringExpressionAst]) {
+        return (Get-XdrLiteralText $value) -match '[\p{L}\p{N}]'
+    }
+    if ($value -is [ArrayLiteralAst]) {
+        foreach ($element in $value.Elements) {
+            if (Test-XdrConcreteCacheKey $element) { return $true }
+        }
+    } elseif ($value -is [ArrayExpressionAst]) {
+        foreach ($statement in $value.SubExpression.Statements) {
+            if ($statement -is [PipelineAst] -and (Test-XdrConcreteCacheKey $statement.GetPureExpression())) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-XdrLiteralSplat {
+    param([VariableExpressionAst]$Variable)
+
+    # Only follow direct assignments in enclosing statement lists within this script block.
+    for ($block = $Variable.Parent; $block -and $block -isnot [ScriptBlockAst]; $block = $block.Parent) {
+        if ($block -isnot [NamedBlockAst] -and $block -isnot [StatementBlockAst]) { continue }
+        for ($i = $block.Statements.Count - 1; $i -ge 0; $i--) {
+            $item = $block.Statements[$i]
+            if ($item.Extent.EndOffset -gt $Variable.Extent.StartOffset -or
+                $item -isnot [AssignmentStatementAst] -or $item.Left -isnot [VariableExpressionAst] -or
+                $item.Left.VariablePath.UserPath -ne $Variable.VariablePath.UserPath) { continue }
+            if ($item.Operator -eq 'Equals' -and $item.Right -is [CommandExpressionAst]) {
+                $table = Get-XdrRouteOperand $item.Right.Expression
+                if ($table -is [HashtableAst]) { return $table }
+            }
+            return
+        }
+    }
+}
+
+function Find-XdrCacheKeyCall {
+    param([ScriptBlockAst]$ScriptAst)
+
+    $keys = 'CacheKey', 'EvictKeys', 'InvalidateCacheKeys'
+    :calls foreach ($call in Get-XdrLiteralCommand $ScriptAst) {
+        if ($call.Name -notlike '*-Xdr*' -or ($call.Module -and $call.Module -ne 'XDRInternals')) { continue }
+        $command = $call.Target
+        while ($command -isnot [CommandAst]) { $command = $command.Parent }
+        $elements = $command.CommandElements
+        # Only these four commands take CacheKey as their first positional argument.
+        $positional = $call.Name -in 'Get-XdrCacheKey', 'Get-XdrCache', 'Set-XdrCache', 'Clear-XdrCache'
+        $first = $null
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $element = $elements[$i]
+            if ($element -is [CommandParameterAst]) {
+                $name = $element.ParameterName
+                if ($name -in $keys) {
+                    $positional = $false
+                    $argument = $element.Argument
+                    if (-not $argument -and $i + 1 -lt $elements.Count) { $argument = $elements[++$i] }
+                    if (Test-XdrConcreteCacheKey $argument) { $command; continue calls }
+                } elseif ($positional -and -not $element.Argument -and
+                    $name -notin 'ExactTenant', 'Revoke', 'IncludeVariants', 'Verbose', 'Debug') {
+                    $i++
+                }
+            } elseif ($element -is [VariableExpressionAst] -and $element.Splatted) {
+                $table = Get-XdrLiteralSplat $element
+                if (-not $table) { continue }
+                foreach ($pair in $table.KeyValuePairs) {
+                    if ($pair.Item1 -isnot [StringConstantExpressionAst] -or $pair.Item1.Value -notin $keys) { continue }
+                    $positional = $false
+                    if ($pair.Item2 -is [PipelineAst] -and (Test-XdrConcreteCacheKey $pair.Item2.GetPureExpression())) {
+                        $command
+                        continue calls
+                    }
+                }
+            } elseif (-not $first) {
+                $first = $element
+            }
+        }
+        if ($positional -and (Test-XdrConcreteCacheKey $first)) { $command }
+    }
+}
+
+function Get-XdrLiteralText {
     param([ExpressionAst]$node)
 
     $path = $node.Value
@@ -66,6 +154,13 @@ function Get-XdrRouteLiteralReason {
         }
         $path = $path -replace '^@?"(\r?\n)?', ''
     }
+    $path
+}
+
+function Get-XdrRouteLiteralReason {
+    param([ExpressionAst]$node)
+
+    $path = Get-XdrLiteralText $node
     # Strip query and fragment before inspecting the origin, which may itself be supplied.
     $path = ($path -split '[?#]', 2)[0]
     $path = $path -replace '^(?:https?|@)://[^/\s]+', ''
@@ -106,8 +201,10 @@ function Find-XdrInfrastructureRoute {
             $args[0] -is [ParameterAst] -or $args[0] -is [SwitchStatementAst] -or
             $args[0] -is [BinaryExpressionAst]
     }, $true)
-    foreach ($node in $nodes) {
-        if ($node -is [ParameterAst]) {
+    foreach ($node in @($nodes) + @(Find-XdrCacheKeyCall $ScriptAst)) {
+        if ($node -is [CommandAst]) {
+            $reason = 'product cache key'
+        } elseif ($node -is [ParameterAst]) {
             $selector = Get-XdrSelectorName $node.Name
             if ($selector -notin $selectors) { continue }
             $set = $node.Attributes | Where-Object {

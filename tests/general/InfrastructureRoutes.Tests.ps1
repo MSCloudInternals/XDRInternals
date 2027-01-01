@@ -123,6 +123,48 @@ Describe 'Product routes in shared infrastructure' {
         }
     }
 
+    It 'reports a concrete cache key supplied by <Case>' -ForEach @(
+        @{ Case = 'name'; Code = 'Invoke-XdrPortalRead -Path $path -CacheKey Library' }
+        @{ Case = 'position'; Code = 'Clear-XdrCache Library' }
+        @{ Case = 'position after options'; Code = 'Get-XdrCache -ExactTenant -TenantId $tenant "Library"' }
+        @{ Case = 'qualified command'; Code = "& 'XDRInternals\Set-XdrCache' Library 2 5" }
+        @{ Case = 'colon'; Code = 'Clear-XdrCache -CacheKey:"Library"' }
+        @{ Case = 'array'; Code = 'Invoke-XdrBoundPortalWrite -InvalidateCacheKeys @($key, "Library")' }
+        @{ Case = 'list'; Code = 'Clear-XdrDeniedRead -EvictKeys $key,("Library")' }
+        @{ Case = 'interpolation'; Code = 'Get-XdrCacheKey "Library_$id"' }
+        @{ Case = 'literal splat'; Code = '$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
+        @{ Case = 'ordered splat'; Code = '$p = [ordered]@{ EvictKeys = @($key, "Library") }; Invoke-XdrPortalRead @p' }
+    ) {
+        foreach ($file in $scripts.Keys) {
+            $source = "function Read-Data {`n$Code`n}"
+            $issues = @(Find-XdrInfrastructureRoute (Read-RouteFixture $source $file) @{})
+            $issues.Count | Should -Be 1
+            $issues[0] | Should -BeExactly "${file}:2 Read-Data contains product cache key"
+        }
+        Find-XdrInfrastructureRoute (Read-RouteFixture $source 'Settings.ps1') @{} | Should -BeNullOrEmpty
+    }
+
+    It 'permits session keys, forwarded keys, ordinary data and unrelated splats' {
+        $code = {
+            function Read-Data {
+                Get-XdrCache -CacheKey XdrTenantId
+                Get-XdrCache XsrfToken
+                Set-XdrCache -CacheKey $key "Library" 10
+                Set-XdrCache "Library" 10 -CacheKey $key
+                Clear-XdrDeniedRead -EvictKeys @($keys[1], "$key", "$($request.CacheKey)")
+                $data = @{ CacheKey = 'Library' }
+                Send-Item @data
+                $p = @{ CacheKey = $key; Value = 'Library' }
+                Set-XdrCache @p
+                $data = @{ CacheKey = $key }
+                Get-XdrCache @data
+            }
+        }
+        foreach ($file in $scripts.Keys) {
+            Find-XdrInfrastructureRoute (Read-RouteFixture $code.ToString() $file) @{} | Should -BeNullOrEmpty
+        }
+    }
+
     It 'locks the declaration including parameters and rejects stale exceptions' {
         $code = 'function Read-Data($p="/settings") { $p }'
         $ast = Read-RouteFixture $code

@@ -133,6 +133,8 @@ Describe 'Product routes in shared infrastructure' {
         @{ Case = 'list'; Code = 'Clear-XdrDeniedRead -EvictKeys $key,("Library")' }
         @{ Case = 'interpolation'; Code = 'Get-XdrCacheKey "Library_$id"' }
         @{ Case = 'literal splat'; Code = '$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
+        @{ Case = 'typed splat'; Code = '[hashtable]$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
+        @{ Case = 'attributed splat'; Code = '[ValidateNotNull()][hashtable]$p = @{ CacheKey = "Library" }; Clear-XdrCache @p' }
         @{ Case = 'ordered splat'; Code = '$p = [ordered]@{ EvictKeys = @($key, "Library") }; Invoke-XdrPortalRead @p' }
     ) {
         foreach ($file in $scripts.Keys) {
@@ -156,7 +158,7 @@ Describe 'Product routes in shared infrastructure' {
                 Send-Item @data
                 $p = @{ CacheKey = $key; Value = 'Library' }
                 Set-XdrCache @p
-                $data = @{ CacheKey = $key }
+                [hashtable]$data = @{ CacheKey = $key }
                 Get-XdrCache @data
             }
         }

@@ -84,9 +84,10 @@ function Get-XdrLiteralSplat {
         if ($block -isnot [NamedBlockAst] -and $block -isnot [StatementBlockAst]) { continue }
         for ($i = $block.Statements.Count - 1; $i -ge 0; $i--) {
             $item = $block.Statements[$i]
-            if ($item.Extent.EndOffset -gt $Variable.Extent.StartOffset -or
-                $item -isnot [AssignmentStatementAst] -or $item.Left -isnot [VariableExpressionAst] -or
-                $item.Left.VariablePath.UserPath -ne $Variable.VariablePath.UserPath) { continue }
+            if ($item -isnot [AssignmentStatementAst] -or $item.Extent.EndOffset -gt $Variable.Extent.StartOffset) { continue }
+            $target = $item.Left
+            while ($target -is [AttributedExpressionAst]) { $target = $target.Child }
+            if ($target -isnot [VariableExpressionAst] -or $target.VariablePath.UserPath -ne $Variable.VariablePath.UserPath) { continue }
             if ($item.Operator -eq 'Equals' -and $item.Right -is [CommandExpressionAst]) {
                 $table = Get-XdrRouteOperand $item.Right.Expression
                 if ($table -is [HashtableAst]) { return $table }

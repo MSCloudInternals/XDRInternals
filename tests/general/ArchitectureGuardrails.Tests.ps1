@@ -155,12 +155,25 @@ function Get-Other {
 }
 '@
         $index = & $indexScript -ModuleRoot $root
-        $index.Functions['Get-Shared'].Body.Extent.Text | Should -BeExactly '{ 1 }'
+        $index.Functions['Get-Shared'].Ast.Body.Extent.Text | Should -BeExactly '{ 1 }'
         $index.Functions.ContainsKey('Invoke-Local') | Should -BeFalse
         $index.Functions['Get-Alternate'].Name | Should -BeExactly 'Get-Example'
         $index.PublicNames | Should -Be @('Get-Example')
         Find-XdrDotNetHttpViolation -Entry $index.Functions['Get-Other'] |
             Should -BeExactly 'Shared.ps1 line 4 uses unapproved .NET HTTP dispatch in Get-Other'
+    }
+
+    It 'detects HTTP calls inside a local function in an inline parameter default' {
+        Set-Content $privateFile @'
+function Get-Outer($item = $(
+    function Invoke-Local { $client.GetAsync($uri) }
+    Invoke-Local
+)) { $item }
+'@
+        $index = & $indexScript -ModuleRoot $root
+        $index.Functions.ContainsKey('Invoke-Local') | Should -BeFalse
+        Find-XdrDotNetHttpViolation -Entry $index.Functions['Get-Outer'] |
+            Should -BeExactly 'Shared.ps1 line 2 uses unapproved .NET HTTP dispatch in Get-Outer'
     }
 
     It 'rejects <Case> instead of depending on load order' -ForEach @(

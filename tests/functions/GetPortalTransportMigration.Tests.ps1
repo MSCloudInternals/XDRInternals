@@ -82,7 +82,7 @@ Describe 'Transitive portal transport guardrail' {
             $entry = $functions[$pending.Dequeue()]
             if (-not $visited.Add($entry.Name)) { continue }
 
-            foreach ($command in $entry.Body.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+            foreach ($command in $entry.Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
                 $name = $command.GetCommandName() -replace '^.*\\', ''
                 if ($name -and $functions.ContainsKey($name) -and $functions[$name].Name -ne 'Get-XdrEndpointDeviceTimeline') {
                     $pending.Enqueue($name)
@@ -96,7 +96,7 @@ Describe 'Transitive portal transport guardrail' {
                 "$($entry.File) line $($command.Extent.StartLineNumber) calls a native web cmdlet in $($entry.Name)"
             }
             Find-XdrDotNetHttpViolation -Entry $entry -Approved $dotNetDispatch[$entry.Name]
-            $strings = $entry.Body.FindAll({
+            $strings = $entry.Ast.FindAll({
                 $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
                     $args[0] -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
             }, $true)

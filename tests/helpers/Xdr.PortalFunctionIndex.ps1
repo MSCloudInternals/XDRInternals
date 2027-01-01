@@ -23,7 +23,8 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
             throw "Unsupported indirect function '$($definition.Name)' at $location"
         }
 
-        $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name; Location = $location }
+        # Inline parameter defaults can execute code outside the function body.
+        $entry = @{ Name = $definition.Name; Ast = $definition; File = $file.Name; Location = $location }
         $names = @($definition.Name)
         foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
             if ($attribute.TypeName.Name -notmatch '(?:^|\.)Alias(?:Attribute)?$') { continue }

@@ -1093,7 +1093,10 @@ function Get-XdrPortalConnectionSnapshot {
 }
 
 function Assert-XdrPortalConnection {
-    param($Connection)
+    param($Connection, [switch]$ForCleanup)
+
+    # Renewal can change XSRF without changing which session owns a denial.
+    # Only cleanup may ignore the token. Dispatch and publication stay pinned.
 
     $current = Get-XdrPortalConnectionSnapshot -IncludeCacheScope:([bool]$Connection.IncludeCacheScope)
     if ($Connection.Generation -ne $current.Generation -or $Connection.BaseUrl -ne $current.BaseUrl -or
@@ -1102,7 +1105,7 @@ function Assert-XdrPortalConnection {
         $Connection.TenantId -ne $current.TenantId -or $Connection.TenantHeader -ne $current.TenantHeader -or
         $Connection.SessionTenantId -ne $current.SessionTenantId -or $Connection.SessionTenantHeader -ne $current.SessionTenantHeader -or
         $Connection.CacheTenantSelector -ne $current.CacheTenantSelector -or $Connection.Routing.Count -ne $current.Routing.Count -or
-        ($Connection.RequireXsrf -and $Connection.Xsrf -cne $current.Headers['X-XSRF-TOKEN'])) {
+        (-not $ForCleanup -and $Connection.RequireXsrf -and $Connection.Xsrf -cne $current.Headers['X-XSRF-TOKEN'])) {
         throw 'The XDR connection changed. Start a new invocation on the intended connection.'
     }
     foreach ($route in $Connection.Routing) {
@@ -1361,8 +1364,11 @@ function Initialize-XdrSettingsConnection {
     Assert-XdrPortalConnection $connection
     if ($connection.Headers) {
         $connection.Xsrf = $connection.Headers['X-XSRF-TOKEN']
-        $connection.RequireXsrf = [bool]$connection.Xsrf
+        $connection.RequireXsrf = $true
     }
+    $cookies = $connection.Session.Cookies
+    $auth = if ($cookies) { $cookies.GetCookies([uri]$connection.BaseUrl)['sccauth'].Value }
+    $connection | Add-Member -NotePropertyName WriteAuth -NotePropertyValue $auth
     $connection
 }
 
@@ -1386,9 +1392,11 @@ function Invoke-XdrBoundPortalWrite {
     $headers = @{}
     foreach ($key in $Connection.Headers.psbase.Keys) { $headers[$key] = $Connection.Headers[$key] }
     $cookies = $Connection.Session.Cookies
-    $before = if ($cookies) { $cookies.GetCookies($origin)['sccauth'].Value }
-
     Assert-XdrPortalConnection $Connection
+    $before = if ($cookies) { $cookies.GetCookies($origin)['sccauth'].Value }
+    if ($before -cne $Connection.WriteAuth) {
+        throw 'XDR authentication changed before the write. Reconnect before continuing.'
+    }
     try {
         $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $Method -Body $Body `
             -WebSession $Connection.Session -Headers $headers -ErrorAction Stop
@@ -1406,7 +1414,7 @@ function Invoke-XdrBoundPortalWrite {
             }
         }
         if ($cookies -and $before -cne $cookies.GetCookies($origin)['sccauth'].Value) {
-            Assert-XdrPortalConnection $Connection
+            Assert-XdrPortalConnection $Connection -ForCleanup
             Clear-XdrPortalConnection
             throw 'XDR authentication changed during the write. Reconnect before continuing.'
         }
@@ -1423,7 +1431,8 @@ function Invoke-XdrBoundPortalWrite {
         return $outcome
     }
 
-    Assert-XdrPortalConnection $Connection
+    $denied = $outcome -eq 'Rejected' -and (Get-XdrPortalDenialStatus $failure)
+    Assert-XdrPortalConnection $Connection -ForCleanup:$denied
     if ($outcome -eq 'Rejected') {
         Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $failure -EvictKeys $InvalidateCacheKeys
         $exception = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $failure", $failure.Exception)
@@ -1738,8 +1747,9 @@ function Invoke-XdrPortalRead {
             }
         } catch {
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
+            $denied = [bool](Get-XdrPortalDenialStatus $_)
             # A failed request skips the bound reader's final check. Never apply a late denial to a new tenant.
-            Assert-XdrPortalConnection $Connection
+            Assert-XdrPortalConnection $Connection -ForCleanup:$denied
             Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($ErrorWriter) {
                 # Report through the public cmdlet so its error ID and ErrorAction apply.
@@ -1749,7 +1759,7 @@ function Invoke-XdrPortalRead {
                 return
             }
             if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
-            Assert-XdrPortalConnection $Connection
+            Assert-XdrPortalConnection $Connection -ForCleanup:$denied
             if ($WarningOnError) { Write-Warning $WarningOnError; return $null }
             if ($NonTerminatingError) {
                 if ($ErrorContext) { Write-Error "${ErrorContext}: $_" } else { Write-Error -ErrorRecord $_ }

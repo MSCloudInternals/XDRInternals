@@ -21,7 +21,7 @@
             } catch {
                 # Only the MDE request shares its resource with the raw endpoint getter.
                 if ($service -eq 'MDE' -and (Get-XdrPortalDenialStatus $_) -eq 403) {
-                    Assert-XdrPortalConnection $connection
+                    Assert-XdrPortalConnection $connection -ForCleanup
                     Clear-XdrCache -CacheKey GetXdrEndpointConfigurationPreviewFeature -TenantId $connection.CacheTenantId `
                         -ExactTenant -Revoke -Verbose:$false
                 }

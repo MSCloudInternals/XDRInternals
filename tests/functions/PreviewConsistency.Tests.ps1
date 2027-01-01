@@ -45,6 +45,7 @@
                         $state.Pending[$key] = Open-XdrCacheSlot -FullKey (Get-XdrCacheKey $key) -Origin (Get-XdrPortalBaseUrl) -Force
                     }
                 }
+                if ($state.Renew) { $script:headers['X-XSRF-TOKEN'] = 'renewed' }
                 if ($state.Rotate) {
                     $WebSession.Cookies.Add($Uri, [Net.Cookie]::new('sccauth', 'rotated', '/'))
                 }
@@ -161,6 +162,27 @@
                     [pscustomobject]@{ PreviewFeatures = $true }
                 } | Set-XdrEndpointAdvancedFeatures -Confirm:$false
             } | Should -Throw '*connection changed*'
+            $state.Writes | Should -Be 0
+        }
+
+        It 'refuses a newly introduced <credential> between initialization and Preview dispatch' -ForEach @(
+            @{ credential = 'XSRF' }
+            @{ credential = 'sccauth' }
+        ) {
+            $origin = [uri](Get-XdrPortalBaseUrl)
+            $headersToChange = $script:headers
+            $cookies = $script:session.Cookies
+            $cookies.Add($origin, [Net.Cookie]::new('sccauth', 'initial', '/'))
+            {
+                1 | ForEach-Object {
+                    if ($credential -eq 'XSRF') {
+                        $headersToChange['X-XSRF-TOKEN'] = 'introduced'
+                    } else {
+                        $cookies.Add($origin, [Net.Cookie]::new('sccauth', 'changed', '/'))
+                    }
+                    [pscustomobject]@{ PreviewFeatures = $false }
+                } | Set-XdrEndpointAdvancedFeatures -Confirm:$false
+            } | Should -Throw '*changed*'
             $state.Writes | Should -Be 0
         }
 
@@ -304,6 +326,24 @@
                 $state.Reads | Should -Be 5
             }
 
+            It 'handles a current <status> despite in-flight XSRF renewal' -ForEach @(
+                @{ status = 401 }
+                @{ status = 403 }
+            ) {
+                $script:headers['X-XSRF-TOKEN'] = 'initial'
+                $state.Renew = $true
+                $state.Status = $status
+                $state.FailAt = 1
+                $problem = try { & $writer @params -ErrorAction Stop } catch { $_ }
+                $problem.FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$writer"
+                $problem.Exception.InnerException.Message | Should -Be 'rejected'
+                if ($status -eq 401) { $script:session | Should -BeNullOrEmpty }
+                else { [object]::ReferenceEquals($script:session, $state.Session) | Should-BeTrue }
+                foreach ($key in $state.Aggregate, $state.Endpoint) {
+                    Get-XdrCache -CacheKey $key -TenantId tenant-a | Should -BeNullOrEmpty
+                }
+            }
+
             It 'clears the original session on an ordinary 401' {
                 $state.Status = 401
                 $state.FailAt = 1
@@ -346,6 +386,8 @@
                 @{ preference = 'Stop' }
                 @{ preference = 'SilentlyContinue' }
             ) {
+                $script:headers['X-XSRF-TOKEN'] = 'initial'
+                $state.Renew = $true
                 $state.Timeout = $true
                 $state.Rotate = $true
                 if ($setting -eq 'EnableMde') { $params.EnableMda = $true }

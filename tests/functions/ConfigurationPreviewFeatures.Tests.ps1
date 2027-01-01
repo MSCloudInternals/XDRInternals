@@ -32,6 +32,7 @@
                 $probe.Reads++
                 if ($probe.SwitchAt -eq $probe.Reads) { $script:headers = $script:headers.Clone() }
                 if ($probe.DenyAt -eq $probe.Reads) {
+                    if ($probe.Renew) { $script:headers['X-XSRF-TOKEN'] = 'renewed' }
                     $denial = [InvalidOperationException]::new('denied')
                     $denial.Data['XdrHttpStatusCode'] = 403
                     throw $denial
@@ -110,6 +111,22 @@
                 (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be 'Disabled'
                 (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
                 $probe.Reads | Should -Be 5
+            }
+
+            It 'revokes both views on a <view> MDE denial during XSRF renewal' -ForEach @(
+                @{ view = 'raw'; denyAt = 6 }
+                @{ view = 'summary'; denyAt = 7 }
+            ) {
+                $script:headers['X-XSRF-TOKEN'] = 'initial'
+                $probe.Renew = $true
+                $probe.DenyAt = $denyAt
+                if ($view -eq 'raw') {
+                    { Get-XdrEndpointConfigurationPreviewFeature -Force -ErrorAction Stop } | Should -Throw '*denied*'
+                } else {
+                    { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*denied*'
+                }
+                Get-XdrCache -CacheKey GetXdrConfigurationPreviewFeatures | Should -BeNullOrEmpty
+                Get-XdrCache -CacheKey GetXdrEndpointConfigurationPreviewFeature | Should -BeNullOrEmpty
             }
 
             It 'revokes both views when the raw MDE read is denied' {

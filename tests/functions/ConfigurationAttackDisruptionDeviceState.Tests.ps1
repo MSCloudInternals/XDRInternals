@@ -2,7 +2,6 @@
     BeforeEach {
         . (Join-Path $PSScriptRoot '../helpers/Xdr.SettingsConnection.ps1')
         $connection = Initialize-XdrSettingsFixture
-        $connection.Headers['X-XSRF-TOKEN'] = 'RequestFixtureMarker'
     }
 
     AfterEach { Restore-XdrSettingsFixture $connection }

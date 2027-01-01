@@ -2,7 +2,6 @@
     BeforeAll {
         $expectedUri = 'https://security.microsoft.com/apiproxy/mtp/settings/mtpAdvancedFeaturesSetting'
         $json = '{"RedirectAlertsToAttackStory":false,"IsEnhancedTelemetryEnabled":true,"ExcludeSentinelAlertsFromXDRCorrelation":false,"SurfaceAlertDesc":true,"UseCasesOverIncidents":false,"Future":{"Flag":true,"Date":"2026-01-01T00:00:00Z"}}'
-        $nativeTransport = & (Get-Module XDRInternals) { (Get-Command Invoke-XdrPortalRequest).ScriptBlock }
     }
 
     It 'accepts a single recognized false value and preserves unknown keys and omissions' {
@@ -32,7 +31,6 @@
     BeforeEach {
         . (Join-Path $PSScriptRoot '../helpers/Xdr.SettingsConnection.ps1')
         $connection = Initialize-XdrSettingsFixture
-        $connection.Headers['X-XSRF-TOKEN'] = 'RequestFixtureMarker'
     }
 
     AfterEach { Restore-XdrSettingsFixture $connection }
@@ -148,87 +146,12 @@
         @{ Status = '302 Found' }
         @{ Status = '403 Forbidden' }
     ) {
-        $source = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $destination = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $server = $null
-        try {
-            $source.Start()
-            $destination.Start()
-            $sourceUri = "http://127.0.0.1:$($source.LocalEndpoint.Port)"
-            $destinationUri = "http://127.0.0.1:$($destination.LocalEndpoint.Port)"
-            $webSession = $connection.Session
-            $webSession.Headers['X-Original'] = 'original'
-            $webSession.Headers['Comparer'] = 'custom'
-            $originalHeaders = $webSession.Headers
-            $cookies = $webSession.Cookies
-            $cookies.Add([uri]$sourceUri, [Net.Cookie]::new('fixture', 'original'))
-            $webSession.MaximumRedirection = 4
-
-            $server = Start-ThreadJob -ArgumentList $source, $destination, $destinationUri, $Status, $json -ScriptBlock {
-                param($Origin, $Target, $TargetUri, $ReaderStatus, $SettingsBody)
-                $exchanges = @(
-                    @{ Listener = $Origin; Status = $ReaderStatus; Body = $SettingsBody; Location = "$TargetUri/reader-redirect" }
-                    @{ Listener = $Origin; Status = '302 Found'; Body = ''; Location = "$TargetUri/landing" }
-                    @{ Listener = $Target; Status = '200 OK'; Body = ''; Location = '' }
-                )
-                foreach ($exchange in $exchanges) {
-                    $client = $exchange.Listener.AcceptTcpClientAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-                    try {
-                        $client.ReceiveTimeout = 4000
-                        $stream = $client.GetStream()
-                        $reader = [IO.StreamReader]::new($stream)
-                        $requestLine = $reader.ReadLine()
-                        $headers = @{}
-                        while ($line = $reader.ReadLine()) {
-                            $name, $value = $line -split ':', 2
-                            $headers[$name] = $value.Trim()
-                        }
-                        $headers['Request-Line'] = $requestLine
-                        $headers
-                        $packet = "HTTP/1.1 $($exchange.Status)`r`nLocation: $($exchange.Location)`r`nContent-Type: application/json`r`nContent-Length: $($exchange.Body.Length)`r`nConnection: close`r`n`r`n$($exchange.Body)"
-                        $stream.Write([Text.Encoding]::ASCII.GetBytes($packet))
-                    } finally {
-                        $client.Dispose()
-                    }
-                }
-            }
-
-            Mock Invoke-XdrPortalRequest {
-                & $nativeTransport -Uri "$sourceUri/reader" -Method $Method -WebSession $WebSession -Headers $Headers -RawResponse:$RawResponse -SkipHttpErrorCheck:$SkipHttpErrorCheck -TimeoutSeconds 3
-            } -ModuleName XDRInternals
-
+        Assert-XdrSettingsRedirectIsolation -WebSession $connection.Session -Status $Status -ResponseBody $json -ReadSettings {
             if ($Status -eq '200 OK') {
                 (Get-XdrConfigurationAdvancedFeatures).SurfaceAlertDesc | Should -BeTrue
             } else {
                 { Get-XdrConfigurationAdvancedFeatures } | Should -Throw "*HTTP $($Status.Split(' ')[0])*"
             }
-
-            # Follow a refresh-like redirect with the same session and no request headers.
-            $null = Invoke-WebRequest -Uri "$sourceUri/refresh" -WebSession $webSession -OperationTimeoutSeconds 3
-            $requests = @(Receive-Job -Job $server -Wait -ErrorAction Stop)
-            $requests.Count | Should -Be 3
-            $requests[0]['Request-Line'] | Should -BeLike 'GET /reader HTTP/*'
-            $requests[0]['x-tid'] | Should -BeExactly 'tenant-a'
-            $requests[0]['tenant-id'] | Should -BeExactly 'tenant-a'
-            $requests[0]['X-XSRF-TOKEN'] | Should -BeExactly 'RequestFixtureMarker'
-            $requests[2]['Request-Line'] | Should -BeLike 'GET /landing HTTP/*'
-            foreach ($request in $requests[1..2]) {
-                $request.ContainsKey('x-tid') | Should -BeFalse
-                $request.ContainsKey('tenant-id') | Should -BeFalse
-                $request.ContainsKey('X-XSRF-TOKEN') | Should -BeFalse
-            }
-            foreach ($request in $requests) {
-                $request['X-Original'] | Should -BeExactly 'original'
-                $request['Comparer'] | Should -BeExactly 'custom'
-                $request['Cookie'] | Should -BeExactly 'fixture=original'
-            }
-            [object]::ReferenceEquals($webSession.Headers, $originalHeaders) | Should -BeTrue
-            [object]::ReferenceEquals($webSession.Cookies, $cookies) | Should -BeTrue
-            $webSession.MaximumRedirection | Should -Be 4
-        } finally {
-            $source.Stop()
-            $destination.Stop()
-            if ($server) { Remove-Job -Job $server -Force }
         }
     }
 }

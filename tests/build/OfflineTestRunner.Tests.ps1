@@ -85,6 +85,28 @@ Describe 'module boundary' {
         ($result -join ' ') | Should -Match '2 files: 4 passed'
     }
 
+    It 'does not credit an inherited <Source> when the selected file has no passes' -ForEach @(
+        @{ Source = 'Container' }
+        @{ Source = 'ScriptBlock' }
+    ) {
+        Set-Content "$fixture/tests/functions/nested/Case.Tests.ps1" 'Describe "selected" { It "skipped" -Skip {} }'
+        Set-Content "$fixture/inherited-source.ps1" @'
+param($Source)
+Import-Module Pester -RequiredVersion 6.2.0
+$PesterPreference = [PesterConfiguration]::Default
+if ($Source -eq 'Container') {
+    $PesterPreference.Run.Container = New-PesterContainer -Path "$PSScriptRoot/tests/general/Good.Tests.ps1"
+} else {
+    $PesterPreference.Run.ScriptBlock = { Describe 'unrelated' { It 'passes' {} } }
+}
+& "$PSScriptRoot/tests/pester.ps1" -Include 'Case*' -Exclude 'Good*'
+'@
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/inherited-source.ps1" $Source 2>&1
+        $LASTEXITCODE | Should -Be 1 -Because ($result -join ' ')
+        ($result -join ' ') | Should -Match 'No tests passed in Case\.Tests\.ps1'
+    }
+
     It 'respects inherited tag exclusions when no override is supplied' {
         Set-Content "$fixture/tests/functions/nested/Case.Tests.ps1" @'
 Describe "inherited filters" {

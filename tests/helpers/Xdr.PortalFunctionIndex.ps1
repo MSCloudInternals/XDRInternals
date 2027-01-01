@@ -26,7 +26,11 @@ foreach ($file in Get-ChildItem -LiteralPath $publicPath, $internalPath -Filter 
         $entry = @{ Name = $definition.Name; Body = $definition.Body; File = $file.Name; Location = $location }
         $names = @($definition.Name)
         foreach ($attribute in $definition.Body.ParamBlock.Attributes) {
-            if ($attribute.TypeName.Name -notmatch '^(?:(?:System\.)?Management\.Automation\.)?Alias(?:Attribute)?$') { continue }
+            if ($attribute.TypeName.Name -notmatch '(?:^|\.)Alias(?:Attribute)?$') { continue }
+            # Let PowerShell resolve type accelerators and any using namespace declarations.
+            if ($attribute.TypeName.GetReflectionAttributeType() -ne [System.Management.Automation.AliasAttribute]) {
+                throw "Unsupported alias attribute for '$($definition.Name)' at $location"
+            }
             foreach ($argument in $attribute.PositionalArguments) {
                 if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
                     throw "Unsupported alias for '$($definition.Name)' at $location"

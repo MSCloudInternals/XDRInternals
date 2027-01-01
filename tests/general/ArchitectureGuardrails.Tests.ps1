@@ -167,19 +167,26 @@ function Get-Other {
         @{ Case = 'a duplicate function'; Code = "function Get-Shared {}`nfunction GET-SHARED {}"; Name = 'Get-Shared' }
         @{ Case = 'a public function collision'; Code = 'function Get-Example {}'; Name = 'Get-Example' }
         @{ Case = 'a public alias collision'; Code = 'function Get-Alternate {}'; Name = 'Get-Alternate' }
-        @{ Case = 'a fully qualified alias collision'; Code = "function Get-Other { [System.Management.Automation.Alias('Get-Example')] param() }"; Name = 'Get-Example' }
-        @{ Case = 'a shortened namespace alias'; Code = "function Get-Other { [Management.Automation.Alias('Get-Alternate')] param() }"; Name = 'Get-Alternate' }
-        @{ Case = 'a shortened namespace alias attribute'; Code = "function Get-Other { [Management.Automation.AliasAttribute('Get-Alternate')] param() }"; Name = 'Get-Alternate' }
         @{ Case = 'a duplicate alias'; Code = "function Get-Other { [Alias('get-alternate')] param() }"; Name = 'Get-Alternate' }
     ) {
         Set-Content $privateFile $Code
         { & $indexScript -ModuleRoot $root } | Should -Throw -ExpectedMessage "*Duplicate*'$Name'*Shared.ps1:*"
     }
 
+    It 'detects a duplicate alias declared via <_>' -ForEach @(
+        'System.Management.Automation.Alias', 'System.Management.Automation.AliasAttribute',
+        'Management.Automation.Alias', 'Management.Automation.AliasAttribute',
+        'Automation.Alias', 'Automation.AliasAttribute'
+    ) {
+        Set-Content $privateFile "using namespace System.Management`nfunction Get-Other { [$_('Get-Alternate')] param() }"
+        { & $indexScript -ModuleRoot $root } | Should -Throw -ExpectedMessage "*Duplicate*'Get-Alternate'*Shared.ps1:2*"
+    }
+
     It 'rejects <Case> at the declaration' -ForEach @(
         @{ Case = 'a begin block definition'; Code = 'begin { function Get-Shared { function Invoke-Local {} } }' }
         @{ Case = 'a conditional definition'; Code = 'if ($flag) { function Get-Shared {} }' }
         @{ Case = 'a dynamically installed definition'; Code = '. { function Get-Shared {} }' }
+        @{ Case = 'an unresolved alias attribute'; Code = "function Get-Shared { [Unknown.Alias('Get-Alt')] param() }" }
         @{ Case = 'a computed alias'; Code = 'function Get-Shared { [Alias("Get-" + "Other")] param() }' }
         @{ Case = 'a scoped definition'; Code = 'function script:Get-Shared {}' }
         @{ Case = 'a nested module definition'; Code = 'function Get-Other { function script:Get-Shared {} }' }

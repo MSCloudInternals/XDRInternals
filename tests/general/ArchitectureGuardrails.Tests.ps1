@@ -108,6 +108,83 @@
     }
 }
 
+Describe 'Portal function index' {
+    BeforeAll {
+        $indexScript = Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1'
+        . (Join-Path $PSScriptRoot '../helpers/Xdr.PortalHttpDispatch.ps1')
+    }
+
+    BeforeEach {
+        $root = Join-Path $TestDrive 'module'
+        $null = New-Item -ItemType Directory -Force "$root/functions", "$root/internal/functions"
+        $privateFile = Join-Path $root 'internal/functions/Shared.ps1'
+        Set-Content "$root/functions/Get-Example.ps1" @'
+function Get-Example {
+    [Alias('Get-Alternate')]
+    param()
+    Get-Shared
+}
+'@
+    }
+
+    It 'indexes the loaded module functions and their aliases' {
+        $index = & $indexScript
+        $module = Get-Module XDRInternals
+        $names = & $module {
+            Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock.Module -eq $ExecutionContext.SessionState.Module } |
+                ForEach-Object Name
+        }
+        $aliases = & $module {
+            Get-ChildItem Alias:\ | Where-Object { $_.Module -eq $ExecutionContext.SessionState.Module }
+        }
+        Compare-Object @($module.ExportedFunctions.Keys) $index.PublicNames | Should -BeNullOrEmpty
+        Compare-Object ($names + $aliases.Name) @($index.Functions.Keys) | Should -BeNullOrEmpty
+        foreach ($alias in $aliases) {
+            $index.Functions[$alias.Name].Name | Should -BeExactly $alias.Definition
+        }
+    }
+
+    It 'keeps local definitions out of the module index without hiding nested HTTP calls' {
+        Set-Content $privateFile @'
+function Get-Shared { 1 }
+function Get-Other {
+    function Get-Shared { 2 }
+    function Invoke-Local { $client.GetAsync($uri) }
+    Get-Shared
+}
+'@
+        $index = & $indexScript -ModuleRoot $root
+        $index.Functions['Get-Shared'].Body.Extent.Text | Should -BeExactly '{ 1 }'
+        $index.Functions.ContainsKey('Invoke-Local') | Should -BeFalse
+        $index.Functions['Get-Alternate'].Name | Should -BeExactly 'Get-Example'
+        $index.PublicNames | Should -Be @('Get-Example')
+        Find-XdrDotNetHttpViolation -Entry $index.Functions['Get-Other'] |
+            Should -BeExactly 'Shared.ps1 line 4 uses unapproved .NET HTTP dispatch in Get-Other'
+    }
+
+    It 'rejects <Case> instead of depending on load order' -ForEach @(
+        @{ Case = 'a duplicate function'; Code = "function Get-Shared {}`nfunction GET-SHARED {}"; Name = 'Get-Shared' }
+        @{ Case = 'a public function collision'; Code = 'function Get-Example {}'; Name = 'Get-Example' }
+        @{ Case = 'a public alias collision'; Code = 'function Get-Alternate {}'; Name = 'Get-Alternate' }
+        @{ Case = 'a fully qualified alias collision'; Code = "function Get-Other { [System.Management.Automation.Alias('Get-Example')] param() }"; Name = 'Get-Example' }
+        @{ Case = 'a duplicate alias'; Code = "function Get-Other { [Alias('get-alternate')] param() }"; Name = 'Get-Alternate' }
+    ) {
+        Set-Content $privateFile $Code
+        { & $indexScript -ModuleRoot $root } | Should -Throw -ExpectedMessage "*Duplicate*'$Name'*Shared.ps1:*"
+    }
+
+    It 'rejects <Case> at the declaration' -ForEach @(
+        @{ Case = 'a conditional definition'; Code = 'if ($flag) { function Get-Shared {} }' }
+        @{ Case = 'a dynamically installed definition'; Code = '. { function Get-Shared {} }' }
+        @{ Case = 'a computed alias'; Code = 'function Get-Shared { [Alias("Get-" + "Other")] param() }' }
+        @{ Case = 'a scoped definition'; Code = 'function script:Get-Shared {}' }
+        @{ Case = 'a nested module definition'; Code = 'function Get-Other { function script:Get-Shared {} }' }
+    ) {
+        Set-Content $privateFile $Code
+        { & $indexScript -ModuleRoot $root } | Should -Throw -ExpectedMessage '*Unsupported*Get-Shared*Shared.ps1:1*'
+    }
+}
+
 Describe 'Internal architecture guardrails' {
     BeforeAll {
         function Find-XdrVariableDriveTestPath {

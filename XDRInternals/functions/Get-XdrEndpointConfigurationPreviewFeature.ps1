@@ -30,6 +30,6 @@
 
     Invoke-XdrPortalRead -Path '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext' `
         -AllowLegacyRouting -CacheKey GetXdrEndpointConfigurationPreviewFeature -TTLMinutes 30 `
-        -Force:$Force -EvictOnForce -EvictKeys GetXdrConfigurationPreviewFeatures -PreserveEmptyOutput `
+        -Force:$Force -PinAuthentication -EvictOnForce -EvictKeys GetXdrConfigurationPreviewFeatures -PreserveEmptyOutput `
         -ErrorContext 'Failed to retrieve Preview Features configuration' -ErrorWriter $PSCmdlet
 }

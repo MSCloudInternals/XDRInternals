@@ -20,8 +20,23 @@
             Mock Invoke-XdrPortalRequest {
                 if ($Method -eq 'Get') {
                     $state.Reads++
+                    if ($state.ReadReplacement) {
+                        if ($state.ReadReplacement -ne 'headers') {
+                            $state.Replacement = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                            $script:session = $state.Replacement
+                            $script:XdrConnection = @{ Generation = 1 + [long]$script:XdrConnection.Generation }
+                        }
+                        $next = if ($state.ReadReplacement -eq 'same') { 'tenant-a' } else { 'tenant-b' }
+                        $script:headers = @{ 'x-tid' = $next; 'tenant-id' = $next }
+                        Set-XdrCache -CacheKey Unrelated -Value 'retained' -TTLMinutes 30
+                    }
                     if ($state.RotateOnRead) {
                         $WebSession.Cookies.Add($Uri, [Net.Cookie]::new('sccauth', 'rotated', '/apiproxy'))
+                    }
+                    if ($state.DenyRead) {
+                        $failure = [InvalidOperationException]::new('denied')
+                        $failure.Data['XdrHttpStatusCode'] = $state.DenyRead
+                        throw $failure
                     }
                     switch ($Uri.PathAndQuery) {
                         '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext' {
@@ -280,6 +295,62 @@
             $script:session | Should -BeNullOrEmpty
         }
 
+        It 'rejects an authentication change between summary requests with no cache publication' {
+            Mock Write-Verbose {
+                if ($Message -eq 'Retrieving preview feature settings for MDA') {
+                    $origin = [uri](Get-XdrPortalBaseUrl)
+                    $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'new', '/apiproxy/mcas', $origin.Host))
+                }
+            }
+            { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*authentication changed*'
+            $state.Reads | Should -Be 7
+            Get-XdrCache -CacheKey $state.Aggregate | Should -BeNullOrEmpty
+        }
+
+        It 'rejects an authentication change after the last GET before caching the summary' {
+            Mock Invoke-XdrPortalRequest {
+                $state.Reads++
+                $item = [pscustomobject]@{}
+                $item | Add-Member ScriptProperty IsOptIn {
+                    $origin = [uri](Get-XdrPortalBaseUrl)
+                    $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'new', '/apiproxy', $origin.Host))
+                    return $true
+                }
+                $item
+            } -ParameterFilter { $Uri.AbsolutePath -eq '/apiproxy/mdc/management/optin' }
+            { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*authentication changed*'
+            $state.Reads | Should -Be 9
+            Get-XdrCache -CacheKey $state.Aggregate | Should -BeNullOrEmpty
+        }
+
+        It 'protects a <_> replacement when a late read rotates authentication' -ForEach 'headers','same','different' {
+            $state.ReadReplacement = $_
+            $state.RotateOnRead = $true
+            { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*changed*'
+            $state.Reads | Should -Be 6
+            $expected = if ($state.ReadReplacement -eq 'same') { 'tenant-a' } else { 'tenant-b' }
+            $script:headers['x-tid'] | Should -Be $expected
+            (Get-XdrCache -CacheKey Unrelated).Value | Should -Be 'retained'
+        }
+
+        It 'preserves raw read failure <status> on rotation under <preference>' -ForEach @(
+            foreach ($status in 401,403) {
+                foreach ($preference in 'Stop','SilentlyContinue') { @{ status = $status; preference = $preference } }
+            }
+        ) {
+            $state.DenyRead = $status
+            $state.RotateOnRead = $true
+            $problem = try {
+                $null = Get-XdrEndpointConfigurationPreviewFeature -Force -ErrorAction $preference -ErrorVariable problems
+                $problems[-1]
+            } catch { $_ }
+            $problem.FullyQualifiedErrorId | Should -Be 'Microsoft.PowerShell.Commands.WriteErrorException,Get-XdrEndpointConfigurationPreviewFeature'
+            $problem.Exception.Message | Should -BeLike '*Failed to retrieve Preview Features configuration*denied*'
+            $problem.Exception.InnerException.Message | Should -Be 'denied'
+            $script:session | Should -BeNullOrEmpty
+            $state.Reads | Should -Be 6
+        }
+
         It 'allows stable path-scoped authentication and unrelated cookie changes' {
             $origin = [uri](Get-XdrPortalBaseUrl)
             $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'initial', '/apiproxy', $origin.Host))
@@ -389,6 +460,28 @@
                 foreach ($key in $state.Aggregate, $state.Endpoint) {
                     Get-XdrCache -CacheKey $key -TenantId tenant-a | Should -BeNullOrEmpty
                 }
+            }
+
+            It 'preserves rejection <status> on rotation under <preference> and stops' -ForEach @(
+                foreach ($status in 401,403) {
+                    foreach ($preference in 'Stop','SilentlyContinue') { @{ status = $status; preference = $preference } }
+                }
+            ) {
+                $state.Rotate = $true
+                $state.FailAt = 1
+                $state.Status = $status
+                if ($setting -eq 'EnableMde') { $params.EnableMda = $true }
+                $problem = try { & $writer @params -ErrorAction $preference -ErrorVariable problems } catch { $_ }
+                if ($preference -eq 'SilentlyContinue') {
+                    $problem.Exception.Message | Should -BeLike '*connection changed*'
+                    $problem = $problems | Where-Object FullyQualifiedErrorId -eq "Microsoft.PowerShell.Commands.WriteErrorException,$writer" | Select-Object -First 1
+                }
+                $problem.FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$writer"
+                $problem.Exception.Message | Should -BeLike '*Failed to update*rejected*'
+                $problem.Exception.InnerException.Message | Should -Be 'rejected'
+                $script:session | Should -BeNullOrEmpty
+                $state.Writes | Should -Be 1
+                $state.Reads | Should -Be 5
             }
 
             It 'clears the original session on an ordinary 401' {

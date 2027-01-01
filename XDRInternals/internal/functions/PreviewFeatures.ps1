@@ -2,7 +2,7 @@
     param([switch]$Force, $Connection)
 
     Invoke-XdrPortalRead -Connection $Connection -CacheKey GetXdrConfigurationPreviewFeatures -TTLMinutes 30 -Force:$Force `
-        -EvictOnForce -AllowLegacyRouting -SingleObject -Fetch {
+        -PinAuthentication -EvictOnForce -AllowLegacyRouting -SingleObject -Fetch {
         param($connection)
 
         # Publish the ordered summary only after all four reads use the same connection.

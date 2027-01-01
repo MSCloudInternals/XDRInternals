@@ -246,6 +246,7 @@
         # Other settings can renew XSRF within the same pinned session and tenant.
         $connection = $previewConnection.PSObject.Copy()
         $connection.RequireXsrf = $false
+        $connection.AuthState = $null
         $settingsSession = $connection.Session
         $settingsHeaders = $connection.Headers
         $settingsTenant = $connection.TenantId

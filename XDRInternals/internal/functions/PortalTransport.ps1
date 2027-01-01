@@ -1060,6 +1060,7 @@ function Get-XdrPortalConnectionSnapshot {
         IncludeCacheScope = [bool]$IncludeCacheScope
         RequireXsrf = $false
         Xsrf = $null
+        AuthState = $null
         Routing = @()
     }
     if ($IncludeCacheScope) {
@@ -1095,9 +1096,8 @@ function Get-XdrPortalConnectionSnapshot {
 function Assert-XdrPortalConnection {
     param($Connection, [switch]$ForCleanup)
 
-    # Renewal can change XSRF without changing which session owns a denial.
-    # Only cleanup may ignore the token. Dispatch and publication stay pinned.
-
+    # A response can change credentials without changing which session owns cleanup.
+    # Dispatch and publication must also match the pinned authentication state.
     $current = Get-XdrPortalConnectionSnapshot -IncludeCacheScope:([bool]$Connection.IncludeCacheScope)
     if ($Connection.Generation -ne $current.Generation -or $Connection.BaseUrl -ne $current.BaseUrl -or
         -not [object]::ReferenceEquals($Connection.Session, $current.Session) -or
@@ -1113,6 +1113,10 @@ function Assert-XdrPortalConnection {
         if ($map[$route.Key] -ne $route.Value) {
             throw 'The XDR connection changed. Start a new invocation on the intended connection.'
         }
+    }
+    if (-not $ForCleanup -and $null -ne $Connection.AuthState -and
+        -not $Connection.AuthState.SetEquals((Get-XdrPortalAuthState $Connection))) {
+        throw 'XDR authentication changed. Reconnect before continuing.'
     }
 }
 
@@ -1391,7 +1395,7 @@ function Initialize-XdrSettingsConnection {
         $connection.Xsrf = $connection.Headers['X-XSRF-TOKEN']
         $connection.RequireXsrf = $true
     }
-    $connection | Add-Member -NotePropertyName WriteAuth -NotePropertyValue (Get-XdrPortalAuthState $connection)
+    $connection.AuthState = Get-XdrPortalAuthState $connection
     $connection
 }
 
@@ -1415,9 +1419,6 @@ function Invoke-XdrBoundPortalWrite {
     $headers = @{}
     foreach ($key in $Connection.Headers.psbase.Keys) { $headers[$key] = $Connection.Headers[$key] }
     Assert-XdrPortalConnection $Connection
-    if (-not $Connection.WriteAuth.SetEquals((Get-XdrPortalAuthState $Connection))) {
-        throw 'XDR authentication changed before the write. Reconnect before continuing.'
-    }
     try {
         $null = Invoke-XdrPortalWriteRequest -Uri $uri -Method $Method -Body $Body `
             -WebSession $Connection.Session -Headers $headers -ErrorAction Stop
@@ -1427,14 +1428,23 @@ function Invoke-XdrBoundPortalWrite {
         $outcome = if ($_.FullyQualifiedErrorId -like 'XdrPortalWriteOutcomeUnconfirmed,*') { 'Unconfirmed' } else { 'Rejected' }
     }
 
+    if ($outcome -eq 'Rejected') {
+        Assert-XdrPortalConnection $Connection -ForCleanup
+        Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $failure -EvictKeys $InvalidateCacheKeys
+        $exception = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $failure", $failure.Exception)
+        $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
+            $exception, $exception.GetType().FullName, 'NotSpecified', $null))
+        # Stop after reporting the rejection if cleanup ended the original session.
+        Assert-XdrPortalConnection $Connection
+        return $outcome
+    }
+
     try {
         # A completed or uncertain write can supersede a fresh fill in a replacement session for the same tenant.
-        if ($outcome -ne 'Rejected') {
-            foreach ($key in $InvalidateCacheKeys) {
-                Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant -Revoke -Verbose:$false
-            }
+        foreach ($key in $InvalidateCacheKeys) {
+            Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant -Revoke -Verbose:$false
         }
-        if (-not $Connection.WriteAuth.SetEquals((Get-XdrPortalAuthState $Connection))) {
+        if (-not $Connection.AuthState.SetEquals((Get-XdrPortalAuthState $Connection))) {
             Assert-XdrPortalConnection $Connection -ForCleanup
             Clear-XdrPortalConnection
             throw 'XDR authentication changed during the write. Reconnect before continuing.'
@@ -1452,16 +1462,7 @@ function Invoke-XdrBoundPortalWrite {
         return $outcome
     }
 
-    $denied = $outcome -eq 'Rejected' -and (Get-XdrPortalDenialStatus $failure)
-    Assert-XdrPortalConnection $Connection -ForCleanup:$denied
-    if ($outcome -eq 'Rejected') {
-        Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $failure -EvictKeys $InvalidateCacheKeys
-        $exception = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $failure", $failure.Exception)
-        $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
-            $exception, $exception.GetType().FullName, 'NotSpecified', $null))
-        # A current 401 clears the session, even when the public error was suppressed.
-        Assert-XdrPortalConnection $Connection
-    }
+    Assert-XdrPortalConnection $Connection
     return $outcome
 }
 
@@ -1496,18 +1497,18 @@ function Invoke-XdrBoundPortalRead {
         $request.RawResponse = $true
         $request.SkipHttpErrorCheck = $true
     }
-    $before = Get-XdrPortalAuthState $Connection
-    if ($null -ne $Connection.WriteAuth -and -not $Connection.WriteAuth.SetEquals($before)) {
-        throw 'XDR authentication changed before readback. Reconnect before continuing.'
-    }
+    $before = $Connection.AuthState
+    if ($null -eq $before) { $before = Get-XdrPortalAuthState $Connection }
+    # For a pinned fetch the caller handles rotation on failure along with the
+    # original HTTP error. Do not mask that error in the finally block.
+    $checkRotation = $null -eq $Connection.AuthState
     try {
         $response = Invoke-XdrPortalRequest @request -ErrorAction Stop
+        $checkRotation = $true
     } finally {
-        if (-not $before.SetEquals((Get-XdrPortalAuthState $Connection))) {
-            if ($Connection.Generation -eq [long]$script:XdrConnection.Generation -and
-                [object]::ReferenceEquals($Connection.Session, $script:session)) {
-                Clear-XdrPortalConnection
-            }
+        if ($checkRotation -and -not $before.SetEquals((Get-XdrPortalAuthState $Connection))) {
+            Assert-XdrPortalConnection $Connection -ForCleanup
+            Clear-XdrPortalConnection
             throw 'XDR authentication changed during the read. Reconnect before continuing.'
         }
     }
@@ -1533,7 +1534,9 @@ function Clear-XdrDeniedRead {
     if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -or
         -not [object]::ReferenceEquals($Connection.Session, $script:session)) { return }
     $status = Get-XdrPortalDenialStatus $ErrorRecord
-    if ($status -eq 401) {
+    # Changed credentials invalidate the session even when the request failed.
+    $rotated = $null -ne $Connection.AuthState -and -not $Connection.AuthState.SetEquals((Get-XdrPortalAuthState $Connection))
+    if ($status -eq 401 -or $rotated) {
         Clear-XdrPortalConnection
     } elseif ($status -eq 403) {
         foreach ($key in @($CacheKey) + $EvictKeys) {
@@ -1698,7 +1701,7 @@ function Write-XdrPortalRecord {
             ($requireXsrf -and $xsrf -cne $headers['X-XSRF-TOKEN'])) {
             throw 'The XDR connection changed. Start a new invocation on the intended connection.'
         }
-        if ($nonStandardRouting -or $headers.Count -ne $headerCount -or
+        if ($null -ne $Connection.AuthState -or $nonStandardRouting -or $headers.Count -ne $headerCount -or
             $sessionHeaders.Count -ne $sessionHeaderCount -or
             -not [object]::ReferenceEquals($sessionHeaders, $script:session.Headers)) {
             Assert-XdrPortalConnection $Connection
@@ -1727,7 +1730,7 @@ function Invoke-XdrPortalRead {
         [switch]$Force, [switch]$EvictOnForce, [switch]$AllowLegacyRouting, [string[]]$EvictKeys,
         [string[]]$FilterName, [string]$NameProperty = 'name',
         [string]$ErrorContext, [switch]$NonTerminatingError, [string]$WarningOnError,
-        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, $Connection,
+        [switch]$FlatChildren, [switch]$SingleObject, [switch]$PreserveEmptyOutput, [switch]$PinAuthentication, $Connection,
         [System.Management.Automation.PSCmdlet]$ErrorWriter
     )
 
@@ -1746,6 +1749,9 @@ function Invoke-XdrPortalRead {
     if ($Connection.Headers) {
         $Connection.Xsrf = $Connection.Headers['X-XSRF-TOKEN']
         $Connection.RequireXsrf = [bool]$Connection.Xsrf
+    }
+    if ($PinAuthentication -and $null -eq $Connection.AuthState) {
+        $Connection.AuthState = Get-XdrPortalAuthState $Connection
     }
     $read = $null
     if ($CacheKey -and $TTLMinutes -gt 0) {
@@ -1770,19 +1776,20 @@ function Invoke-XdrPortalRead {
             }
         } catch {
             if ($_.Exception.Message -match '^(XDR authentication changed|The cached read was superseded|The XDR connection changed)') { throw }
-            $denied = [bool](Get-XdrPortalDenialStatus $_)
+            $cleanup = $PinAuthentication -or (Get-XdrPortalDenialStatus $_)
             # A failed request skips the bound reader's final check. Never apply a late denial to a new tenant.
-            Assert-XdrPortalConnection $Connection -ForCleanup:$denied
+            Assert-XdrPortalConnection $Connection -ForCleanup:$cleanup
             Clear-XdrDeniedRead -Connection $Connection -ErrorRecord $_ -CacheKey $CacheKey -EvictKeys $EvictKeys -IncludeVariants
             if ($ErrorWriter) {
                 # Report through the public cmdlet so its error ID and ErrorAction apply.
-                $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_")
+                $cause = if ($PinAuthentication) { $_.Exception }
+                $failure = [Microsoft.PowerShell.Commands.WriteErrorException]::new("${ErrorContext}: $_", $cause)
                 $ErrorWriter.WriteError([System.Management.Automation.ErrorRecord]::new(
                     $failure, $failure.GetType().FullName, [System.Management.Automation.ErrorCategory]::NotSpecified, $null))
                 return
             }
             if ($Connection.Generation -ne [long]$script:XdrConnection.Generation -and -not $script:session) { throw }
-            Assert-XdrPortalConnection $Connection -ForCleanup:$denied
+            Assert-XdrPortalConnection $Connection -ForCleanup:$cleanup
             if ($WarningOnError) { Write-Warning $WarningOnError; return $null }
             if ($NonTerminatingError) {
                 if ($ErrorContext) { Write-Error "${ErrorContext}: $_" } else { Write-Error -ErrorRecord $_ }

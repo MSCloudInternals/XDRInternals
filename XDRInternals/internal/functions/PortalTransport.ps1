@@ -1357,6 +1357,31 @@ function Select-XdrByNamePattern {
     }
 }
 
+function Get-XdrPortalAuthState {
+    param($Connection)
+
+    # A response can set authentication for a later request on a different path.
+    # Snapshot values, not mutable Cookie references. Ignore unrelated domains and cookies.
+    $state = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $cookies = $Connection.Session.Cookies
+    if ($cookies) {
+        $origin = [uri]$Connection.BaseUrl
+        $items = if ($cookies.PSObject.Methods['GetAllCookies']) {
+            $cookies.GetAllCookies()
+        } else {
+            # Older runtimes expose only cookies matching a supplied URI.
+            $cookies.GetCookies($origin)
+        }
+        foreach ($cookie in $items) {
+            if ($cookie.Name -ine 'sccauth' -or $cookie.Expired) { continue }
+            $domain = $cookie.Domain.TrimStart('.')
+            if ($origin.Host -ne $domain -and -not $origin.Host.EndsWith(".$domain", [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $null = $state.Add(($cookie.Domain, $cookie.Path, $cookie.Port, $cookie.Secure, $cookie.Value -join [char]0))
+        }
+    }
+    return ,$state
+}
+
 function Initialize-XdrSettingsConnection {
     $connection = Get-XdrPortalConnectionSnapshot -IncludeCacheScope -ValidateRouting
     Update-XdrConnectionSettings -ErrorAction Stop
@@ -1366,9 +1391,7 @@ function Initialize-XdrSettingsConnection {
         $connection.Xsrf = $connection.Headers['X-XSRF-TOKEN']
         $connection.RequireXsrf = $true
     }
-    $cookies = $connection.Session.Cookies
-    $auth = if ($cookies) { $cookies.GetCookies([uri]$connection.BaseUrl)['sccauth'].Value }
-    $connection | Add-Member -NotePropertyName WriteAuth -NotePropertyValue $auth
+    $connection | Add-Member -NotePropertyName WriteAuth -NotePropertyValue (Get-XdrPortalAuthState $connection)
     $connection
 }
 
@@ -1391,10 +1414,8 @@ function Invoke-XdrBoundPortalWrite {
     }
     $headers = @{}
     foreach ($key in $Connection.Headers.psbase.Keys) { $headers[$key] = $Connection.Headers[$key] }
-    $cookies = $Connection.Session.Cookies
     Assert-XdrPortalConnection $Connection
-    $before = if ($cookies) { $cookies.GetCookies($origin)['sccauth'].Value }
-    if ($before -cne $Connection.WriteAuth) {
+    if (-not $Connection.WriteAuth.SetEquals((Get-XdrPortalAuthState $Connection))) {
         throw 'XDR authentication changed before the write. Reconnect before continuing.'
     }
     try {
@@ -1413,7 +1434,7 @@ function Invoke-XdrBoundPortalWrite {
                 Clear-XdrCache -CacheKey $key -TenantId $Connection.CacheTenantId -ExactTenant -Revoke -Verbose:$false
             }
         }
-        if ($cookies -and $before -cne $cookies.GetCookies($origin)['sccauth'].Value) {
+        if (-not $Connection.WriteAuth.SetEquals((Get-XdrPortalAuthState $Connection))) {
             Assert-XdrPortalConnection $Connection -ForCleanup
             Clear-XdrPortalConnection
             throw 'XDR authentication changed during the write. Reconnect before continuing.'
@@ -1475,12 +1496,14 @@ function Invoke-XdrBoundPortalRead {
         $request.RawResponse = $true
         $request.SkipHttpErrorCheck = $true
     }
-    $portalUri = [uri]$Connection.BaseUrl
-    if ($Connection.Session.Cookies) { $before = $Connection.Session.Cookies.GetCookies($portalUri)['sccauth'].Value }
+    $before = Get-XdrPortalAuthState $Connection
+    if ($null -ne $Connection.WriteAuth -and -not $Connection.WriteAuth.SetEquals($before)) {
+        throw 'XDR authentication changed before readback. Reconnect before continuing.'
+    }
     try {
         $response = Invoke-XdrPortalRequest @request -ErrorAction Stop
     } finally {
-        if ($Connection.Session.Cookies -and $before -cne $Connection.Session.Cookies.GetCookies($portalUri)['sccauth'].Value) {
+        if (-not $before.SetEquals((Get-XdrPortalAuthState $Connection))) {
             if ($Connection.Generation -eq [long]$script:XdrConnection.Generation -and
                 [object]::ReferenceEquals($Connection.Session, $script:session)) {
                 Clear-XdrPortalConnection

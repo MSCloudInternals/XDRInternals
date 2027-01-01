@@ -20,6 +20,9 @@
             Mock Invoke-XdrPortalRequest {
                 if ($Method -eq 'Get') {
                     $state.Reads++
+                    if ($state.RotateOnRead) {
+                        $WebSession.Cookies.Add($Uri, [Net.Cookie]::new('sccauth', 'rotated', '/apiproxy'))
+                    }
                     switch ($Uri.PathAndQuery) {
                         '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext' {
                             [pscustomobject]@{ IsOptIn = $state.Mde; details = @{ flags = @('original') } }
@@ -47,7 +50,8 @@
                 }
                 if ($state.Renew) { $script:headers['X-XSRF-TOKEN'] = 'renewed' }
                 if ($state.Rotate) {
-                    $WebSession.Cookies.Add($Uri, [Net.Cookie]::new('sccauth', 'rotated', '/'))
+                    $path = if ($state.CookiePath) { $state.CookiePath } else { '/' }
+                    $WebSession.Cookies.Add([Net.Cookie]::new('sccauth', 'rotated', $path, $Uri.Host))
                 }
                 if ($state.Timeout) { throw [TimeoutException]::new('timeout') }
                 if ($state.Switch) {
@@ -165,20 +169,22 @@
             $state.Writes | Should -Be 0
         }
 
-        It 'refuses a newly introduced <credential> between initialization and Preview dispatch' -ForEach @(
-            @{ credential = 'XSRF' }
-            @{ credential = 'sccauth' }
+        It 'refuses a changed <credential> at <path> before Preview dispatch (existing = <existing>)' -ForEach @(
+            @{ credential = 'XSRF'; path = '/'; existing = $false }
+            @{ credential = 'sccauth'; path = '/'; existing = $true }
+            @{ credential = 'sccauth'; path = '/apiproxy'; existing = $true }
+            @{ credential = 'sccauth'; path = '/apiproxy/mtp'; existing = $false }
         ) {
             $origin = [uri](Get-XdrPortalBaseUrl)
             $headersToChange = $script:headers
             $cookies = $script:session.Cookies
-            $cookies.Add($origin, [Net.Cookie]::new('sccauth', 'initial', '/'))
+            if ($existing) { $cookies.Add([Net.Cookie]::new('sccauth', 'initial', $path, $origin.Host)) }
             {
                 1 | ForEach-Object {
                     if ($credential -eq 'XSRF') {
                         $headersToChange['X-XSRF-TOKEN'] = 'introduced'
                     } else {
-                        $cookies.Add($origin, [Net.Cookie]::new('sccauth', 'changed', '/'))
+                        $cookies.Add([Net.Cookie]::new('sccauth', 'changed', $path, $origin.Host))
                     }
                     [pscustomobject]@{ PreviewFeatures = $false }
                 } | Set-XdrEndpointAdvancedFeatures -Confirm:$false
@@ -237,13 +243,54 @@
             (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeTrue
         }
 
-        It 'stops the remaining writes on cookie rotation' {
+        It 'stops the remaining writes on authentication changes at <path>' -ForEach @(
+            @{ path = '/'; existing = $false }
+            @{ path = '/apiproxy'; existing = $true }
+            @{ path = '/apiproxy/mcas'; existing = $false }
+        ) {
+            $origin = [uri](Get-XdrPortalBaseUrl)
+            if ($existing) {
+                $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'initial', $path, $origin.Host))
+            }
+            $state.CookiePath = $path
             $state.Rotate = $true
             { Set-XdrConfigurationPreviewFeatures -EnableMde $true -EnableMda $true -Confirm:$false -ErrorAction SilentlyContinue } |
                 Should -Throw '*authentication changed*'
             $script:session | Should -BeNullOrEmpty
             $state.Writes | Should -Be 1
             $state.Reads | Should -Be 5
+        }
+
+        It 'rejects a new path-scoped cookie during readback renewal before any GET' {
+            Mock Update-XdrConnectionSettings {
+                if ($state.Writes) {
+                    $origin = [uri](Get-XdrPortalBaseUrl)
+                    $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'changed', '/apiproxy', $origin.Host))
+                }
+            }
+            { Set-XdrConfigurationPreviewFeatures -EnableMde $true -Confirm:$false } | Should -Throw '*authentication changed*'
+            $state.Writes | Should -Be 1
+            $state.Reads | Should -Be 5
+        }
+
+        It 'stops a summary read on path-scoped authentication rotation' {
+            $state.RotateOnRead = $true
+            { Get-XdrConfigurationPreviewFeatures -Force } | Should -Throw '*authentication changed*'
+            $state.Reads | Should -Be 6
+            $script:session | Should -BeNullOrEmpty
+        }
+
+        It 'allows stable path-scoped authentication and unrelated cookie changes' {
+            $origin = [uri](Get-XdrPortalBaseUrl)
+            $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'initial', '/apiproxy', $origin.Host))
+            Mock Update-XdrConnectionSettings {
+                if ($state.Writes) {
+                    $script:session.Cookies.Add([Net.Cookie]::new('sccauth', 'other', '/', 'other.invalid'))
+                    $script:session.Cookies.Add([Net.Cookie]::new('preference', 'updated', '/', ([uri](Get-XdrPortalBaseUrl)).Host))
+                }
+            }
+            (Set-XdrConfigurationPreviewFeatures -EnableMde $true -Confirm:$false).MDE | Should -Be 'Enabled'
+            $state.Reads | Should -Be 9
         }
 
         It 'rejects conflicting selectors before renewal or dispatch' {

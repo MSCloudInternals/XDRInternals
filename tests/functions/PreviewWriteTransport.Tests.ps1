@@ -41,9 +41,14 @@
     BeforeEach {
         . (Join-Path $PSScriptRoot '../helpers/Xdr.SettingsConnection.ps1')
         $connection = Initialize-XdrSettingsFixture
+        # Never send loopback requests through an ambient proxy.
+        $connection.Session.Proxy = [Net.WebProxy]::new()
     }
 
-    AfterEach { Restore-XdrSettingsFixture $connection }
+    AfterEach {
+        try { Restore-XdrSettingsFixture $connection }
+        finally { $connection.Session.Dispose() }
+    }
 
     Context '<Writer> writer' -ForEach @(
         @{ Writer = 'Configuration'; Command = 'Set-XdrConfigurationPreviewFeatures' }
@@ -111,7 +116,7 @@
                     $errorsSeen | Should -HaveCount 1
                     $errorsSeen[0].FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$Command"
                     if ($Reply -eq 'disconnect') {
-                        $errorsSeen[0].Exception.Message | Should -BeLike '*outcome is unconfirmed*'
+                        $errorsSeen[0].Exception.Message | Should -BeLike '*response was interrupted or could not be read*write outcome is unconfirmed*'
                     } else {
                         $cause = $state.NativeError.GetBaseException()
                         $cause | Should -BeOfType ([Net.Sockets.SocketException])

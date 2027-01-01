@@ -48,14 +48,15 @@ $config = [PesterConfiguration]::Default
 $config.TestResult.Enabled = $true
 $config.Run.PassThru = $true
 $config.Output.Verbosity = $Output
-$config.Filter.ExcludeTag = $ExcludeTag
+if ($ExcludeTag.Count) { $config.Filter.ExcludeTag = $ExcludeTag }
 
 $passed = $skipped = $filtered = 0
 $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($file in $files) {
     Write-Host "Executing $($file.Name)"
     $config.TestResult.OutputPath = Join-Path $reportDirectory.FullName "TEST-$($file.BaseName).xml"
-    $config.Run.Path = $file.FullName
+    # Pester treats Run.Path as a wildcard even after file selection.
+    $config.Run.Path = [System.Management.Automation.WildcardPattern]::Escape($file.FullName)
     $result = Invoke-Pester -Configuration $config
     if ($null -eq $result) { throw "Pester returned no result for $($file.Name)." }
 

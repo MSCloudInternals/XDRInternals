@@ -53,6 +53,34 @@ param($Selection)
         }
     }
 
+    It 'respects inherited tag exclusions when no override is supplied' {
+        Set-Content "$fixture/tests/functions/nested/Case.Tests.ps1" @'
+Describe "inherited filters" {
+    It "runs" {}
+    It "excluded" -Tag Omit { throw "Ignored the inherited exclusion" }
+}
+'@
+        Set-Content "$fixture/inherited.ps1" @'
+Import-Module Pester -RequiredVersion 6.2.0
+$PesterPreference = [PesterConfiguration]::Default
+$PesterPreference.Filter.ExcludeTag = 'Omit'
+& "$PSScriptRoot/tests/pester.ps1" -Include 'Case*'
+'@
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/inherited.ps1" 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($result -join ' ')
+        ($result -join ' ') | Should -Match '1 passed, 0 skipped, 1 filtered'
+    }
+
+    It 'executes a bracketed filename even when a wildcard neighbor passes' {
+        Set-Content -LiteralPath "$fixture/tests/functions/Case1.Tests.ps1" -Value 'Describe "neighbor" { It "ok" {} }'
+        Set-Content -LiteralPath "$fixture/tests/functions/Case[1].Tests.ps1" -Value 'Describe "literal" { It "fails" { throw "literal fixture" } }'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" 'Case*' 2>&1
+        $LASTEXITCODE | Should -Be 1 -Because ($result -join ' ')
+        ($result -join ' ') | Should -Match 'literal fixture'
+    }
+
     It 'rejects two files that would overwrite the same report' {
         Set-Content "$fixture/tests/build/Good.Tests.ps1" 'Describe "other" { It "ok" {} }'
         $PSNativeCommandUseErrorActionPreference = $false

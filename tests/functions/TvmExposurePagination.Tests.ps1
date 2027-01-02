@@ -174,6 +174,44 @@ Describe 'Migrated TVM and Exposure requests' {
         InModuleScope XDRInternals { $script:headers['api-version'] | Should -BeExactly 'original' }
     }
 
+    It 'returns and caches Int64 totals from the <Inventory> count endpoint' -ForEach @(
+        @{ Inventory = 'certificates'; Command = 'Get-XdrVulnerabilityManagementCertificates' }
+        @{ Inventory = 'extensions'; Command = 'Get-XdrVulnerabilityManagementExtensions' }
+    ) {
+        $fixture = @{ Response = [pscustomobject]@{ count = 0 } }
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals { $fixture.Response }
+
+        $zero = & $Command -CountOnly
+        $zero | Should -BeOfType ([long])
+        $zero | Should -Be 0
+        $fixture.Response = 2147483648L
+        & $Command -CountOnly | Should -Be 0
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+
+        $fresh = & $Command -CountOnly -Force
+        $fresh | Should -BeOfType ([long])
+        $fresh | Should -Be 2147483648L
+        & $Command -CountOnly | Should -Be 2147483648L
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+            $Uri -eq "https://portal.example.test/apiproxy/mtp/tvm/analytics/$Inventory/count" -and
+            $Method -eq 'Get' -and $Headers['api-version'] -eq '1.0'
+        }
+    }
+
+    It 'rejects <Problem> without caching a synthetic count' -ForEach @(
+        @{ Problem = 'a missing field'; Response = [pscustomobject]@{ success = $true } }
+        @{ Problem = 'a dictionary without a count'; Response = @{ success = $true } }
+        @{ Problem = 'a failed response with a count'; Response = @{ success = $false; count = 3 } }
+    ) {
+        Mock Invoke-XdrPortalRequest -ModuleName XDRInternals { $Response }
+        Mock Set-XdrCache -ModuleName XDRInternals {}
+
+        { Get-XdrVulnerabilityManagementCertificates -CountOnly -ErrorAction Stop } |
+            Should -Throw -ExpectedMessage '*Failed to retrieve TVM certificates*'
+        Should -Invoke Set-XdrCache -ModuleName XDRInternals -Exactly -Times 0
+    }
+
     It 'keeps the complete <Command> cache across Top and replaces it with Force' -ForEach @(
         @{ Command = 'Get-XdrExposureManagementRecommendations'; CacheKey = 'XdrExposureManagementRecommendations' }
         @{ Command = 'Get-XdrVulnerabilityManagementCertificates'; CacheKey = 'XdrVulnerabilityManagementCertificates' }

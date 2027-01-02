@@ -3,7 +3,7 @@
 . (Join-Path $PSScriptRoot 'Xdr.LiteralCommand.ps1')
 
 function Get-XdrInfrastructureFileName {
-    'PortalTransport.ps1', 'Cache.ps1', 'Select-XdrByNamePattern.ps1'
+    'PortalTransport.ps1', 'Cache.ps1', 'Select-XdrByNamePattern.ps1', 'PortalSettings.ps1'
 }
 
 function Get-XdrDeclarationDigest {

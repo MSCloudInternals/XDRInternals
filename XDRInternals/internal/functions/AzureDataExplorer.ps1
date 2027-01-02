@@ -832,31 +832,6 @@ function Get-XdrAzureDataExplorerMapping {
     }
 }
 
-function Test-XdrAzureDataExplorerMapping {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [hashtable]$RequestContext,
-
-        [Parameter(Mandatory)]
-        [uri]$ClusterUri,
-
-        [Parameter(Mandatory)]
-        [string]$Database,
-
-        [Parameter(Mandatory)]
-        [string]$TableName,
-
-        [Parameter(Mandatory)]
-        [string]$MappingName,
-
-        [Parameter(Mandatory)]
-        [string]$Token
-    )
-
-    return $null -ne (Get-XdrAzureDataExplorerMapping -ClusterUri $ClusterUri -Database $Database -TableName $TableName -MappingName $MappingName -Token $Token -RequestContext $RequestContext)
-}
-
 function Initialize-XdrAzureDataExplorerTable {
     [CmdletBinding()]
     param(

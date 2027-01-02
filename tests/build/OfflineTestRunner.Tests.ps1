@@ -63,9 +63,18 @@ param($Selection)
         }
     }
 
-    It 'loads only manifest exports and starts each file with fresh module state' {
+    It 'unloads the module for static checks and gives each functional file fresh manifest exports' {
+        Set-Content "$fixture/tests/general/InfrastructureRoutes.Tests.ps1" @'
+Describe 'static check' {
+    It 'starts without a module' { Get-Module XDRInternals | Should -BeNullOrEmpty }
+}
+'@
+        Set-Content "$fixture/mixed.ps1" @'
+Import-Module "$PSScriptRoot/XDRInternals/XDRInternals.psd1"
+& "$PSScriptRoot/tests/pester.ps1" -Include 'InfrastructureRoutes*', 'First*', 'FileIntegrity*'
+'@
         # Identical suites make this independent of file ordering.
-        foreach ($name in 'First', 'Second') {
+        foreach ($name in 'First', 'FileIntegrity') {
             Set-Content "$fixture/tests/functions/$name.Tests.ps1" @'
 Describe 'module boundary' {
     It 'hides private commands' {
@@ -80,9 +89,9 @@ Describe 'module boundary' {
 '@
         }
         $PSNativeCommandUseErrorActionPreference = $false
-        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/run.ps1" 'First*,Second*' 2>&1
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File "$fixture/mixed.ps1" 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($result -join ' ')
-        ($result -join ' ') | Should -Match '2 files: 4 passed'
+        ($result -join ' ') | Should -Match '3 files: 5 passed'
     }
 
     It 'does not credit an inherited <Source> when the selected file has no passes' -ForEach @(

@@ -1,32 +1,4 @@
-﻿function Get-XdrPhoneSignInJsonResponseObject {
-    [OutputType([object])]
-    [CmdletBinding()]
-    param($Response)
-
-    if ($null -eq $Response -or [string]::IsNullOrWhiteSpace($Response.Content)) {
-        return $null
-    }
-
-    try {
-        return $Response.Content | ConvertFrom-Json -ErrorAction Stop
-    } catch {
-        $Error.Remove($_)
-        Write-Verbose 'Response content was not a plain JSON payload.'
-    }
-
-    if ($Response.Content -match '{(.*)}') {
-        try {
-            return $Matches[0] | ConvertFrom-Json -ErrorAction Stop
-        } catch {
-            $Error.Remove($_)
-            Write-Verbose 'Embedded JSON payload could not be parsed.'
-        }
-    }
-
-    return $null
-}
-
-function Get-XdrPhoneSignInQueryValue {
+﻿function Get-XdrPhoneSignInQueryValue {
     [OutputType([string])]
     [CmdletBinding()]
     param(
@@ -196,25 +168,6 @@ function Get-XdrPhoneSignInFlowToken {
     }
 
     return [string]$AuthState.sFT
-}
-
-function Test-XdrPhoneSignInRemoteNgcChallengeSent {
-    [OutputType([bool])]
-    [CmdletBinding()]
-    param(
-        $RemoteNgcParams
-    )
-
-    if (-not $RemoteNgcParams) {
-        return $false
-    }
-
-    $entropyProperty = $RemoteNgcParams.PSObject.Properties['Entropy']
-    if (-not $entropyProperty) {
-        return $false
-    }
-
-    return -not [string]::IsNullOrWhiteSpace([string]$entropyProperty.Value)
 }
 
 function Invoke-XdrPhoneSignInStartRemoteNgcChallenge {

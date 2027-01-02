@@ -2,6 +2,10 @@
 
 . (Join-Path $PSScriptRoot 'Xdr.LiteralCommand.ps1')
 
+function Get-XdrInfrastructureFileName {
+    'PortalTransport.ps1', 'Cache.ps1', 'Select-XdrByNamePattern.ps1'
+}
+
 function Get-XdrDeclarationDigest {
     param([FunctionDefinitionAst]$Declaration)
 
@@ -182,7 +186,7 @@ function Find-XdrInfrastructureRoute {
     param([ScriptBlockAst]$ScriptAst, [hashtable]$Exceptions)
 
     $file = [IO.Path]::GetFileName($ScriptAst.Extent.File)
-    if ($file -notin 'PortalTransport.ps1', 'Cache.ps1') { return }
+    if ($file -notin (Get-XdrInfrastructureFileName)) { return }
 
     $allowed = @{}
     foreach ($name in $Exceptions.Keys) {

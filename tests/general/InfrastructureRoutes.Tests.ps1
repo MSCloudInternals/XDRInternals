@@ -2,10 +2,11 @@
     . (Join-Path $PSScriptRoot '../helpers/Xdr.InfrastructureRoutes.ps1')
     $exceptions = Import-PowerShellDataFile (Join-Path $PSScriptRoot '../helpers/InfrastructureRoutes.psd1')
     $index = & (Join-Path $PSScriptRoot '../helpers/Xdr.PortalFunctionIndex.ps1')
+    $sharedFiles = Get-XdrInfrastructureFileName
     $scripts = @{}
     foreach ($ast in $index.Scripts) {
         $file = [IO.Path]::GetFileName($ast.Extent.File)
-        if ($file -in 'PortalTransport.ps1', 'Cache.ps1') { $scripts.Add($file, $ast) }
+        if ($file -in $sharedFiles) { $scripts.Add($file, $ast) }
     }
 
     function Read-RouteFixture {
@@ -18,8 +19,9 @@
 }
 
 Describe 'Product routes in shared infrastructure' {
-    It 'keeps both shared files free of product routes and exceptions' {
-        $scripts.Count | Should -Be 2
+    It 'keeps shared infrastructure files free of product routes and exceptions' {
+        $scripts.Count | Should -Be $sharedFiles.Count
+        $index.Functions['Select-XdrByNamePattern'].File | Should -BeExactly 'Select-XdrByNamePattern.ps1'
         $exceptions.Count | Should -Be 0
         $issues = foreach ($ast in $scripts.Values) { Find-XdrInfrastructureRoute $ast $exceptions }
         ($issues -join [Environment]::NewLine) | Should -BeNullOrEmpty

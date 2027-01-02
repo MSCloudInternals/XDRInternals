@@ -80,14 +80,47 @@
         }
 
         It 'filters before YAML conversion on fresh and cached reads' {
-            function ConvertTo-Yaml {}
-            Mock ConvertTo-CustomCollectionYaml { $Rules.ruleName -join ',' }
-            Mock Invoke-XdrPortalRequest {
-                ,@([pscustomobject]@{ ruleName = 'Alpha' }, [pscustomobject]@{ ruleName = 'Beta' })
+            function ConvertTo-Yaml {
+                param($Data)
+                "name: $($Data.name)" + [Environment]::NewLine
             }
-            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'A*' | Should -Be 'Alpha'
-            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'B*' | Should -Be 'Beta'
+            Mock Invoke-XdrPortalRequest {
+                ,@(
+                    [pscustomobject]@{ ruleName = 'Alpha'; ruleId = 'a'; filters = @{} }
+                    [pscustomobject]@{ ruleName = 'Beta'; ruleId = 'b'; filters = @{} }
+                )
+            }
+
+            $first = Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'A*'
+            $first | Should -Match '^name: Alpha\r?\n# Metadata:\r?\n# ruleId: a'
+            $first | Should -Not -Match 'Beta'
+            $second = Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'B*'
+            $second | Should -Match '^name: Beta\r?\n# Metadata:\r?\n# ruleId: b'
+            $second | Should -Not -Match 'Alpha'
+            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'missing' |
+                Should -BeExactly '# No custom collection rules found'
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
+        }
+
+        It 'rejects <Case> before serializing any YAML' -ForEach @(
+            @{ Case = 'a null rule after a valid rule'; ErrorSource = 'Get-XdrEndpointConfigurationCustomCollectionRule' }
+            @{ Case = 'a null filter'; ErrorSource = 'ConvertTo-CustomCollectionYaml' }
+        ) {
+            $state = @{ Calls = 0 }
+            function ConvertTo-Yaml {
+                param($Data)
+                $state.Calls++
+            }
+            $rows = if ($Case -eq 'a null filter') {
+                [pscustomobject]@{ ruleName = 'Broken'; filters = $null }
+            } else {
+                @([pscustomobject]@{ ruleName = 'Valid'; filters = @{} }, $null)
+            }
+            Mock Invoke-XdrPortalRequest { ,$rows }
+
+            { Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -ErrorAction Stop } |
+                Should -Throw -ErrorId "ParameterArgumentValidationErrorNullNotAllowed,$ErrorSource"
+            $state.Calls | Should -Be 0
         }
 
         It 'combines detection type and name filters' {

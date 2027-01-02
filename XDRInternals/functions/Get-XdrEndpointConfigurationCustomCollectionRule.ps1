@@ -122,7 +122,77 @@
     }
     $rules = @(Invoke-XdrPortalRead @read -ErrorVariable readError)
     if ($readError) { return }
-    $yaml = ConvertTo-CustomCollectionYaml -Rules $rules
+
+    function ConvertTo-YamlFilterFormat {
+        [OutputType([System.Collections.Specialized.OrderedDictionary])]
+        [CmdletBinding()]
+        param (
+            [Parameter(Mandatory)]
+            [object]$Expression
+        )
+
+        $expressions = [System.Collections.Generic.List[object]]::new()
+
+        foreach ($expr in $Expression.expressions) {
+            if ($expr.expressionType -eq "Predicate") {
+                $expressions.Add([ordered]@{
+                    source = $expr.source
+                    filter = $expr.filter
+                    values = $expr.values
+                })
+            } elseif ($expr.expressionType -eq "Nested") {
+                $expressions.Add([ordered]@{
+                    group = ConvertTo-YamlFilterFormat -Expression $expr
+                })
+            }
+        }
+
+        return [ordered]@{
+            operator    = $Expression.operator
+            expressions = $expressions.ToArray()
+        }
+    }
+
+    $yamlOutput = [System.Text.StringBuilder]::new()
+    if ($rules.Count -eq 0) {
+        [void]$yamlOutput.Append("# No custom collection rules found")
+    }
+    foreach ($rule in $rules) {
+        if ($yamlOutput.Length -gt 0) {
+            [void]$yamlOutput.AppendLine("---")
+        }
+
+        $yamlRule = [ordered]@{ name = $rule.ruleName }
+
+        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
+            $yamlRule.description = $rule.ruleDescription
+        }
+
+        $yamlRule.enabled = $rule.isEnabled
+        $yamlRule.platform = $rule.platform
+        $yamlRule.scope = $rule.scope
+
+        # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
+        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+            $yamlRule.tags = $rule.tags
+        }
+
+        $yamlRule.table = $rule.table
+        $yamlRule.actionType = $rule.actionType
+        $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters
+
+        $ruleYaml = ConvertTo-Yaml -Data $yamlRule
+        [void]$yamlOutput.Append($ruleYaml)
+        [void]$yamlOutput.AppendLine("# Metadata:")
+        [void]$yamlOutput.AppendLine("# ruleId: $($rule.ruleId)")
+        [void]$yamlOutput.AppendLine("# createdBy: $($rule.createdBy)")
+        [void]$yamlOutput.AppendLine("# creationDateTimeUtc: $($rule.creationDateTimeUtc)")
+        [void]$yamlOutput.AppendLine("# lastModifiedBy: $($rule.lastModifiedBy)")
+        [void]$yamlOutput.AppendLine("# lastModificationDateTimeUtc: $($rule.lastModificationDateTimeUtc)")
+        [void]$yamlOutput.AppendLine("# version: $($rule.version)")
+    }
+
+    $yaml = $yamlOutput.ToString()
     Assert-XdrPortalConnection $connection
     $yaml
 }

@@ -80,13 +80,25 @@
         }
 
         It 'filters before YAML conversion on fresh and cached reads' {
-            function ConvertTo-Yaml {}
-            Mock ConvertTo-CustomCollectionYaml { $Rules.ruleName -join ',' }
-            Mock Invoke-XdrPortalRequest {
-                ,@([pscustomobject]@{ ruleName = 'Alpha' }, [pscustomobject]@{ ruleName = 'Beta' })
+            function ConvertTo-Yaml {
+                param($Data)
+                "name: $($Data.name)" + [Environment]::NewLine
             }
-            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'A*' | Should -Be 'Alpha'
-            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'B*' | Should -Be 'Beta'
+            Mock Invoke-XdrPortalRequest {
+                ,@(
+                    [pscustomobject]@{ ruleName = 'Alpha'; ruleId = 'a'; filters = @{} }
+                    [pscustomobject]@{ ruleName = 'Beta'; ruleId = 'b'; filters = @{} }
+                )
+            }
+
+            $first = Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'A*'
+            $first | Should -Match '^name: Alpha\r?\n# Metadata:\r?\n# ruleId: a'
+            $first | Should -Not -Match 'Beta'
+            $second = Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'B*'
+            $second | Should -Match '^name: Beta\r?\n# Metadata:\r?\n# ruleId: b'
+            $second | Should -Not -Match 'Alpha'
+            Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -Name 'missing' |
+                Should -BeExactly '# No custom collection rules found'
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
         }
 

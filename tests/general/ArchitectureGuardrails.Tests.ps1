@@ -217,7 +217,7 @@ Describe 'Literal module command references' {
         function Find-MissingModuleCommand {
             param($Ast, $Functions)
 
-            # Custom collection rules also call three helpers without the Xdr prefix.
+            # Include current and retired Custom Collection helper names without the Xdr prefix.
             $collectionHelpers = 'ConvertTo-CustomCollectionYaml', 'ConvertTo-YamlFilterFormat', 'ConvertTo-ApiFilterFormat'
             $order = @{ Begin = 1; Process = 2; End = 3; Clean = 4 }
             $locals = @{}

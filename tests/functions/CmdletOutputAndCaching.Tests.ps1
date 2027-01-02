@@ -596,30 +596,40 @@ filters:
     }
 
     It 'exports tags of tag-scoped custom collection rules to YAML' {
-        function global:ConvertTo-Yaml {
-            param($Data)
-
-            $Data | ConvertTo-Json -Depth 10
-        }
-
-        try {
-            $yaml = InModuleScope XDRInternals {
-                ConvertTo-CustomCollectionYaml -Rules @([pscustomobject]@{
-                        ruleName   = 'Tagged Rule'
-                        isEnabled  = $false
-                        platform   = 'Windows'
-                        scope      = 'Tags'
-                        tags       = @('Servers')
-                        table      = 'DeviceScriptEvents'
-                        actionType = 'AmsiScriptContent'
-                        filters    = [pscustomobject]@{ operator = 'And'; expressions = @() }
-                    })
+        InModuleScope XDRInternals {
+            function ConvertTo-Yaml {
+                param($Data)
+                (ConvertTo-Json -InputObject $Data -Depth 10 -Compress) + [Environment]::NewLine
             }
-        } finally {
-            Remove-Item Function:\ConvertTo-Yaml -ErrorAction SilentlyContinue
-        }
 
-        $yaml | Should -Match '"tags":\s*\[\s*"Servers"\s*\]'
+            Mock Get-XdrPortalConnectionSnapshot { [pscustomobject]@{} }
+            Mock Assert-XdrPortalConnection {}
+            Mock Invoke-XdrPortalRead {
+                [pscustomobject]@{
+                    ruleName   = 'Tagged Rule'
+                    isEnabled  = $false
+                    platform   = 'Windows'
+                    scope      = 'Tags'
+                    tags       = @('Servers')
+                    table      = 'DeviceScriptEvents'
+                    actionType = 'AmsiScriptContent'
+                    filters    = @{ operator = 'And'; expressions = @(
+                        @{ expressionType = 'Nested'; operator = 'Or'; expressions = @(
+                            @{ expressionType = 'Predicate'; source = 'FileName'; filter = 'Equals'; values = @('test.exe') }
+                        ) }
+                    ) }
+                }
+            }
+
+            $yaml = Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML
+            $rule = ($yaml -split '\r?\n')[0] | ConvertFrom-Json
+            ($rule.tags -is [array]) | Should-BeTrue
+            $rule.tags | Should -Be @('Servers')
+            $rule.enabled | Should-BeFalse
+            $rule.filters.expressions[0].group.operator | Should -BeExactly 'Or'
+            $rule.filters.expressions[0].group.expressions[0].values | Should -Be @('test.exe')
+            $yaml | Should -Not -Match 'expressionType'
+        }
     }
 
     It 'returns updated custom collection rules to the pipeline' {

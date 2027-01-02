@@ -196,16 +196,19 @@ Describe 'Migrated TVM and Exposure requests' {
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
 
         (& $Command -Top 1).id | Should -BeExactly 'first'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
         (& $Command).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
 
         # A bounded read must leave the entry alone even when every row fits.
-        (& $Command -Top 2).id | Should -Be @('first', 'second')
+        (& $Command -Top 2).id | Should -BeExactly @('first', 'second')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
         (& $Command).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
 
-        (& $Command -Force).id | Should -Be @('first', 'second')
-        (& $Command).id | Should -Be @('first', 'second')
+        (& $Command -Force).id | Should -BeExactly @('first', 'second')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+        (& $Command).id | Should -BeExactly @('first', 'second')
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
     }
 

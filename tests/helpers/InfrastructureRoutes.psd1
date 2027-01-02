@@ -1,12 +1,4 @@
 ﻿@{
-    'Invoke-XdrPaginatedPortalRequest' = @{
-        File = 'PortalTransport.ps1'
-        Owner = 'Vulnerability Management'
-        Reason = 'The page limit warning is specific to TVM inventory.'
-        RetireWhen = 'Move inventory paging to Vulnerability Management.'
-        Test = 'TvmExposurePagination.Tests.ps1'
-        Digest = '359D74D0C28CF6A1FF675D534B9AC8B2E6034B9F6AB0E12CDAECB1CC5DE7C718'
-    }
     'Get-XdrEndpointFeatureConfiguration' = @{
         File = 'PortalTransport.ps1'
         Owner = 'Endpoint settings'

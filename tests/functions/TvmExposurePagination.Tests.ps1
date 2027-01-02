@@ -174,24 +174,42 @@ Describe 'Migrated TVM and Exposure requests' {
         InModuleScope XDRInternals { $script:headers['api-version'] | Should -BeExactly 'original' }
     }
 
-    It 'retains the recommendations cache across Top and replaces it with Force' {
+    It 'keeps the complete <Command> cache across Top and replaces it with Force' -ForEach @(
+        @{ Command = 'Get-XdrExposureManagementRecommendations'; CacheKey = 'XdrExposureManagementRecommendations' }
+        @{ Command = 'Get-XdrVulnerabilityManagementCertificates'; CacheKey = 'XdrVulnerabilityManagementCertificates' }
+        @{ Command = 'Get-XdrVulnerabilityManagementExtensions'; CacheKey = 'XdrVulnerabilityManagementExtensions' }
+    ) {
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
-            [pscustomobject]@{ results = @([pscustomobject]@{ id = 'fresh' }); numOfResults = 1 }
+            [pscustomobject]@{
+                results = @([pscustomobject]@{ id = 'first' }, [pscustomobject]@{ id = 'second' })
+                numOfResults = 2
+            }
         }
-        InModuleScope XDRInternals {
-            Set-XdrCache -CacheKey 'XdrExposureManagementRecommendations' -TTLMinutes 30 -Value @{
+        InModuleScope XDRInternals -Parameters @{ Key = $CacheKey } {
+            Set-XdrCache -CacheKey $Key -TTLMinutes 30 -Value @{
                 results = @([pscustomobject]@{ id = 'cached' })
                 numOfResults = 1
             }
         }
 
-        (Get-XdrExposureManagementRecommendations).id | Should -BeExactly 'cached'
+        (& $Command).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
-        (Get-XdrExposureManagementRecommendations -Top 1).id | Should -BeExactly 'fresh'
-        (Get-XdrExposureManagementRecommendations).id | Should -BeExactly 'cached'
-        (Get-XdrExposureManagementRecommendations -Force).id | Should -BeExactly 'fresh'
-        (Get-XdrExposureManagementRecommendations).id | Should -BeExactly 'fresh'
+
+        (& $Command -Top 1).id | Should -BeExactly 'first'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+        (& $Command).id | Should -BeExactly 'cached'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
+
+        # A bounded read must leave the entry alone even when every row fits.
+        (& $Command -Top 2).id | Should -BeExactly @('first', 'second')
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+        (& $Command).id | Should -BeExactly 'cached'
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
+
+        (& $Command -Force).id | Should -BeExactly @('first', 'second')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
+        (& $Command).id | Should -BeExactly @('first', 'second')
+        Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
     }
 
     It 'refreshes the complete tag selection on Top and isolates nested edits' {

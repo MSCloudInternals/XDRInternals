@@ -22,6 +22,8 @@ Describe 'Product routes in shared infrastructure' {
     It 'keeps shared infrastructure files free of product routes and exceptions' {
         $scripts.Count | Should -Be $sharedFiles.Count
         $index.Functions['Select-XdrByNamePattern'].File | Should -BeExactly 'Select-XdrByNamePattern.ps1'
+        $index.Functions['Get-XdrPortalSettingsObject'].File | Should -BeExactly 'PortalSettings.ps1'
+        $index.Functions['ConvertFrom-XdrPortalSettingsResponse'].File | Should -BeExactly 'PortalSettings.ps1'
         $exceptions.Count | Should -Be 0
         $issues = foreach ($ast in $scripts.Values) { Find-XdrInfrastructureRoute $ast $exceptions }
         ($issues -join [Environment]::NewLine) | Should -BeNullOrEmpty

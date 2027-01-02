@@ -50,8 +50,8 @@ function Read-InfrastructureRevision {
 
     $definitions = foreach ($file in Get-XdrInfrastructureFileName) {
         $path = "XDRInternals/internal/functions/$file"
-        # Before the split the selector was checked as part of PortalTransport.ps1.
-        if ($Ancestor -and $file -eq 'Select-XdrByNamePattern.ps1') {
+        # Older ancestors can still contain these helpers in PortalTransport.ps1.
+        if ($Ancestor -and $file -in 'Select-XdrByNamePattern.ps1', 'PortalSettings.ps1') {
             $found = & git -C $Repository ls-tree --name-only $Commit -- $path
             if ($LASTEXITCODE) { throw "Cannot inspect $path at $Commit" }
             if (-not $found) { continue }

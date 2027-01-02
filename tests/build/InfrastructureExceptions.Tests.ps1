@@ -6,6 +6,7 @@
         $shared = Join-Path $repo 'XDRInternals/internal/functions'
         $policy = Join-Path $repo 'tests/helpers/InfrastructureRoutes.psd1'
         $transport = Join-Path $shared 'PortalTransport.ps1'
+        $selector = Join-Path $shared 'Select-XdrByNamePattern.ps1'
         $testFile = Join-Path $repo 'tests/functions/Feature.Tests.ps1'
         $null = New-Item -ItemType Directory $shared, (Split-Path $policy), (Split-Path $testFile) -Force
         & git -C $repo init -q
@@ -39,7 +40,19 @@
         $base = Save-Revision
     }
 
-    BeforeEach { Set-Example }
+    BeforeEach {
+        Set-Example
+        Set-Content $selector 'function Select-XdrByNamePattern {}'
+    }
+
+    It 'checks the new selector file on the head even when the ancestor predates it' {
+        Set-Content $selector "function Select-XdrByNamePattern { '/settings' }"
+        $head = Save-Revision $base
+        { & $check -Repository $repo -Base $base -Head $head } | Should -Throw '*Select-XdrByNamePattern.ps1:1 Select-XdrByNamePattern contains product route*'
+        Remove-Item -LiteralPath $selector
+        $missing = Save-Revision $base
+        { & $check -Repository $repo -Base $base -Head $missing } | Should -Throw '*Missing required file*Select-XdrByNamePattern.ps1*'
+    }
 
     It 'accepts formatting and reordered fields and ignores uncommitted changes' {
         Set-Content $transport "function Get-Example { <# comment #>  '/original' }"

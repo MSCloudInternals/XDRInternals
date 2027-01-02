@@ -23,7 +23,7 @@ function Read-RevisionScript {
 }
 
 function Read-InfrastructureRevision {
-    param($Commit)
+    param($Commit, [switch]$Ancestor)
 
     $ast = Read-RevisionScript $Commit 'tests/helpers/InfrastructureRoutes.psd1'
     $statements = $ast.EndBlock.Statements
@@ -48,8 +48,15 @@ function Read-InfrastructureRevision {
         if ($LASTEXITCODE) { throw "Missing test $($entry.Test) for $name at $Commit" }
     }
 
-    $definitions = foreach ($file in 'PortalTransport.ps1', 'Cache.ps1') {
-        $source = Read-RevisionScript $Commit "XDRInternals/internal/functions/$file"
+    $definitions = foreach ($file in Get-XdrInfrastructureFileName) {
+        $path = "XDRInternals/internal/functions/$file"
+        # Before the split the selector was checked as part of PortalTransport.ps1.
+        if ($Ancestor -and $file -eq 'Select-XdrByNamePattern.ps1') {
+            $found = & git -C $Repository ls-tree --name-only $Commit -- $path
+            if ($LASTEXITCODE) { throw "Cannot inspect $path at $Commit" }
+            if (-not $found) { continue }
+        }
+        $source = Read-RevisionScript $Commit $path
         $issues = Find-XdrInfrastructureRoute $source $policy
         if ($issues) { throw "Invalid shared code at $Commit`n$($issues -join "`n")" }
         foreach ($statement in $source.EndBlock.Statements) {
@@ -64,7 +71,7 @@ function Read-InfrastructureRevision {
 $fields = 'File', 'Owner', 'Reason', 'RetireWhen', 'Test', 'Digest'
 $ancestor = @(& git -C $Repository merge-base --all $Base $Head 2>$null)
 if ($LASTEXITCODE -or $ancestor.Count -ne 1) { throw "Expected one common ancestor for $Base and $Head" }
-$before = Read-InfrastructureRevision $ancestor[0]
+$before = Read-InfrastructureRevision $ancestor[0] -Ancestor
 $after = Read-InfrastructureRevision $Head
 
 foreach ($name in $after.Policy.Keys) {

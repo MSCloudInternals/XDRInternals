@@ -340,25 +340,26 @@ Describe 'Invoke-XdrCloudAppsRequest' {
         }
     }
 
-    It 'converts a selected grid without changing the raw envelope on warm reads' {
+    It 'isolates discovery stream records and raw envelopes on fresh and cached reads' {
         Mock Invoke-RestMethod {
-            '{"grid":{"properties":{"columns":["name",{"id":"detail"}],"rows":[["first",{"tag":"original"}],["second",{}]]}}}'
+            '{"streams":[{"displayName":"first","detail":{"tag":"original"}},{"displayName":"second"}],"marker":"envelope"}'
         } -ModuleName XDRInternals
-        InModuleScope XDRInternals {
-            $options = @{ Path = '/mcas/test'; DataProperty = 'grid'; GridResponse = $true; TypeName = 'XdrCloudAppsTest'; CacheKey = 'grid' }
-            foreach ($pass in 1,2) {
-                $rows = @(Invoke-XdrCloudAppsRequest @options)
-                $rows.Count | Should -Be 2
-                $rows[0].PSObject.TypeNames[0] | Should -Be XdrCloudAppsTest
-                $rows[0].detail.tag | Should -Be original
-                $rows[0].detail.tag = 'modified'
-                $rows[1].name | Should -Be second
-                $envelope = Invoke-XdrCloudAppsRequest @options -Raw
-                $envelope.grid.properties.rows[0][1].tag | Should -Be original
-                $envelope.grid.properties.rows[0][1].tag = 'modified'
+
+        foreach ($pass in 1,2) {
+            $rows = @(Get-XdrCloudAppsConfiguration -Type DiscoveryStream)
+            $rows.displayName | Should -BeExactly @('first', 'second')
+            $rows[0].PSObject.TypeNames[0] | Should -BeExactly 'XdrCloudAppsConfigurationDiscoveryStream'
+            $rows[0].detail.tag | Should -BeExactly 'original'
+            $rows[0].detail.tag = 'modified'
+
+            $envelope = Get-XdrCloudAppsConfiguration -Type DiscoveryStream -Raw
+            $envelope.marker | Should -BeExactly 'envelope'
+            $envelope.streams[0].detail.tag | Should -BeExactly 'original'
+            $envelope.streams[0].detail.tag = 'modified'
+            Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2 -ParameterFilter {
+                $Method -eq 'Get' -and $Uri -like '*/apiproxy/mcas/cas/api/discovery/streams/'
             }
         }
-        Should -Invoke Invoke-RestMethod -ModuleName XDRInternals -Exactly -Times 2
     }
 
     It 'binds <verb> requests to the current connection without caching writes' -ForEach @(

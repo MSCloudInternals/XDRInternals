@@ -805,35 +805,6 @@ function Get-XdrBrowserTargetList {
     return @($targets | Where-Object { $_ })
 }
 
-function Get-XdrBrowserPreferredWebSocketUrl {
-    [OutputType([string])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [int]$Port,
-
-        [string]$FallbackWebSocketUrl
-    )
-
-    try {
-        $targets = @(Get-XdrBrowserTargetList -Port $Port)
-    } catch {
-        return $FallbackWebSocketUrl
-    }
-
-    $preferredTarget = @(
-        $targets | Where-Object { $_.type -eq 'page' -and $_.url -like 'https://security.microsoft.com/*' -and $_.webSocketDebuggerUrl }
-        $targets | Where-Object { $_.type -eq 'page' -and $_.url -like 'https://login.microsoftonline.com/*' -and $_.webSocketDebuggerUrl }
-        $targets | Where-Object { $_.type -eq 'page' -and $_.webSocketDebuggerUrl }
-    ) | Where-Object { $_ } | Select-Object -First 1
-
-    if ($preferredTarget) {
-        return [string]$preferredTarget.webSocketDebuggerUrl
-    }
-
-    return $FallbackWebSocketUrl
-}
-
 function Get-XdrBrowserPreferredTargetContext {
     [OutputType([pscustomobject])]
     [CmdletBinding()]

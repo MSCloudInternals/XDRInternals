@@ -28,34 +28,8 @@
         [switch]$Force
     )
 
-    begin {
-        Update-XdrConnectionSettings
-    }
-
-    process {
-        $currentCacheValue = Get-XdrCache -CacheKey "GetXdrEndpointConfigurationPreviewFeature" -ErrorAction SilentlyContinue
-        if (-not $Force -and $currentCacheValue.NotValidAfter -gt (Get-Date)) {
-            Write-Verbose "Using cached GetXdrEndpointConfigurationPreviewFeature data"
-            return $currentCacheValue.Value
-        } elseif ($Force) {
-            Write-Verbose "Force parameter specified, bypassing cache"
-            Clear-XdrCache -CacheKey "GetXdrEndpointConfigurationPreviewFeature"
-        } else {
-            Write-Verbose "GetXdrEndpointConfigurationPreviewFeature cache is missing or expired"
-        }
-
-        try {
-            $Uri = "$(Get-XdrPortalBaseUrl)/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext"
-            Write-Verbose "Retrieving XDR Preview Features configuration"
-            $result = Invoke-XdrPortalRequest -Uri $Uri -Method Get -ContentType "application/json" -WebSession $script:session -Headers $script:headers
-
-            Set-XdrCache -CacheKey "GetXdrEndpointConfigurationPreviewFeature" -Value $result -TTLMinutes 30
-            return $result
-        } catch {
-            Write-Error "Failed to retrieve Preview Features configuration: $_"
-        }
-    }
-
-    end {
-    }
+    Invoke-XdrPortalRead -Path '/apiproxy/mtp/settings/GetPreviewExperienceSetting?context=MdatpContext' `
+        -AllowLegacyRouting -CacheKey GetXdrEndpointConfigurationPreviewFeature -TTLMinutes 30 `
+        -Force:$Force -PinAuthentication -EvictOnForce -EvictKeys GetXdrConfigurationPreviewFeatures -PreserveEmptyOutput `
+        -ErrorContext 'Failed to retrieve Preview Features configuration' -ErrorWriter $PSCmdlet
 }

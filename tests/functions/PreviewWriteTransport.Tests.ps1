@@ -23,15 +23,17 @@
                     $body = [char[]]::new($length)
                     if (!$length -or $reader.ReadBlock($body, 0, $length) -ne $length) { throw 'Incomplete POST' }
                     $payload = (-join $body) | ConvertFrom-Json -ErrorAction Stop
-                    if ($request -like '*MdatpContext*') { $State.Mde = $payload.IsOptIn }
+                    if ($request -like '*MdatpContext*' -and $Reply -notmatch '^4') { $State.Mde = $payload.IsOptIn }
                     [pscustomobject]@{ Request = $request; Payload = $payload }
+                    $status = '200 OK'
                     $response = '{}'
                     if ($first) {
                         $first = $false
                         if ($Reply -eq 'disconnect') { continue }
-                        $response = '{'
+                        if ($Reply -eq 'malformed JSON') { $response = '{' }
+                        else { $status = "$Reply Test" }
                     }
-                    $packet = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($response.Length)`r`nConnection: close`r`n`r`n$response"
+                    $packet = "HTTP/1.1 $status`r`nContent-Type: application/json`r`nContent-Length: $($response.Length)`r`nConnection: close`r`n`r`n$response"
                     $stream.Write([Text.Encoding]::ASCII.GetBytes($packet))
                 } finally { $client.Dispose() }
             }
@@ -55,6 +57,10 @@
         @{ Writer = 'Endpoint'; Command = 'Set-XdrEndpointAdvancedFeatures' }
     ) {
         It 'handles <Reply> with ErrorAction <Action>' -ForEach @(
+            @{ Reply = '302'; Action = 'Continue' }
+            @{ Reply = '400'; Action = 'Stop' }
+            @{ Reply = '401'; Action = 'Stop' }
+            @{ Reply = '403'; Action = 'Stop' }
             @{ Reply = 'refusal'; Action = 'Stop' }
             @{ Reply = 'malformed JSON'; Action = 'Stop' }
             @{ Reply = 'disconnect'; Action = 'Stop' }
@@ -114,10 +120,23 @@
                     $errorsSeen | Should -BeNullOrEmpty
                 } else {
                     $errorsSeen | Should -HaveCount 1
-                    $errorsSeen[0].FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$Command"
-                    if ($Reply -eq 'disconnect') {
-                        $errorsSeen[0].Exception.Message | Should -BeLike '*response was interrupted or could not be read*write outcome is unconfirmed*'
+                    $errorRecord = $errorsSeen[0]
+                    if ($Reply -in 'disconnect', '302') {
+                        $errorRecord.FullyQualifiedErrorId | Should -Be "XdrPortalWriteOutcomeUnconfirmed,$Command"
+                        $errorRecord.CategoryInfo.Category | Should -Be 'InvalidResult'
+                        $errorRecord.Exception.InnerException | Should -Not -BeNullOrEmpty
+                        $errorRecord.Exception.Message | Should -BeLike '*Verify*original tenant*before retrying*'
+                        if ($Reply -eq 'disconnect') {
+                            $errorRecord.Exception.Message | Should -BeLike '*response was interrupted or could not be read*write outcome is unconfirmed*'
+                        } else {
+                            $errorRecord.Exception.Message | Should -BeLike '*HTTP 302*'
+                        }
                     } else {
+                        $errorRecord.FullyQualifiedErrorId | Should -Be "Microsoft.PowerShell.Commands.WriteErrorException,$Command"
+                        $errorRecord.CategoryInfo.Category | Should -Be 'NotSpecified'
+                        $errorRecord.Exception.InnerException | Should -Not -BeNullOrEmpty
+                    }
+                    if ($Reply -eq 'refusal') {
                         $cause = $state.NativeError.GetBaseException()
                         $cause | Should -BeOfType ([Net.Sockets.SocketException])
                         $cause.SocketErrorCode | Should -Be ([Net.Sockets.SocketError]::ConnectionRefused)
@@ -125,8 +144,8 @@
                     }
                 }
 
-                # Both setters currently issue the next write after a disconnect under Continue.
-                $continued = $Reply -eq 'malformed JSON' -or $Action -eq 'Continue'
+                # A complete 200 confirms the write even when its unused body is malformed.
+                $continued = $Reply -eq 'malformed JSON'
                 if ($Reply -eq 'refusal') {
                     $state.Attempts | Should -Be 1
                     $posts | Should -BeNullOrEmpty
@@ -145,7 +164,7 @@
                         }
                     } else {
                         $posts | Should -HaveCount 1
-                        $state.Mde | Should-BeTrue
+                        $state.Mde | Should -Be ($Reply -notmatch '^4')
                     }
                 }
 
@@ -159,10 +178,16 @@
                     $results | Should -BeNullOrEmpty
                 }
                 $state.Reads | Should -Be $expectedReads
-                $expectedSummary = if ($readback) { 'Enabled' } else { 'Disabled' }
-                (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be $expectedSummary
-                (Get-XdrEndpointConfigurationPreviewFeature).IsOptIn | Should-BeFalse
-                $state.Reads | Should -Be $expectedReads
+                if ($Reply -eq '401') {
+                    & (Get-Module XDRInternals) { $script:session } | Should -BeNullOrEmpty
+                } else {
+                    $expectedSummary = if ($state.Mde) { 'Enabled' } else { 'Disabled' }
+                    (Get-XdrConfigurationPreviewFeatures).MDE | Should -Be $expectedSummary
+                    $raw = Get-XdrEndpointConfigurationPreviewFeature
+                    $raw.IsOptIn | Should -BeOfType ([bool])
+                    $raw.IsOptIn | Should -Be $state.Mde
+                    $state.Reads | Should -Be $(if ($Reply -in 'refusal','400') { 5 } else { 10 })
+                }
             } finally {
                 $done.Set()
                 if ($job) { Remove-Job $job -Force }

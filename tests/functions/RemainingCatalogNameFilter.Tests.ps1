@@ -102,6 +102,27 @@
             Should -Invoke Invoke-XdrPortalRequest -Exactly -Times 1
         }
 
+        It 'rejects <Case> before serializing any YAML' -ForEach @(
+            @{ Case = 'a null rule after a valid rule'; ErrorSource = 'Get-XdrEndpointConfigurationCustomCollectionRule' }
+            @{ Case = 'a null filter'; ErrorSource = 'ConvertTo-CustomCollectionYaml' }
+        ) {
+            $state = @{ Calls = 0 }
+            function ConvertTo-Yaml {
+                param($Data)
+                $state.Calls++
+            }
+            $rows = if ($Case -eq 'a null filter') {
+                [pscustomobject]@{ ruleName = 'Broken'; filters = $null }
+            } else {
+                @([pscustomobject]@{ ruleName = 'Valid'; filters = @{} }, $null)
+            }
+            Mock Invoke-XdrPortalRequest { ,$rows }
+
+            { Get-XdrEndpointConfigurationCustomCollectionRule -Output YAML -ErrorAction Stop } |
+                Should -Throw -ErrorId "ParameterArgumentValidationErrorNullNotAllowed,$ErrorSource"
+            $state.Calls | Should -Be 0
+        }
+
         It 'combines detection type and name filters' {
             Mock Get-XdrIdentityExclusionPageSet {
                 ,@(

@@ -715,35 +715,6 @@ function Test-XdrAzureDataExplorerNotFound {
             }).Count -gt 0)
 }
 
-function Test-XdrAzureDataExplorerTable {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [hashtable]$RequestContext,
-
-        [Parameter(Mandatory)]
-        [uri]$ClusterUri,
-
-        [Parameter(Mandatory)]
-        [string]$Database,
-
-        [Parameter(Mandatory)]
-        [string]$TableName,
-
-        [Parameter(Mandatory)]
-        [string]$Token
-    )
-
-    $escapedTableName = $TableName -replace "'", "''"
-    $response = Invoke-XdrAzureDataExplorerManagementCommand `
-        -ClusterUri $ClusterUri `
-        -Database $Database `
-        -Command ".show tables | where TableName == '$escapedTableName'" `
-        -Token $Token -RequestContext $RequestContext
-
-    return (@(ConvertFrom-XdrAzureDataExplorerResponseTable -Response $response).Count -gt 0)
-}
-
 function Get-XdrAzureDataExplorerTableSchema {
     [CmdletBinding()]
     [OutputType([hashtable])]

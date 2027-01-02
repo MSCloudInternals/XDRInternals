@@ -957,44 +957,40 @@
         }
     }
 
-    Describe 'Test-XdrAzureDataExplorerTable' {
-        It 'returns true when the filtered table list contains a matching row' {
+    Describe 'Get-XdrAzureDataExplorerTableSchema' {
+        It 'reads column names and types from the requested table schema' {
             Mock Invoke-XdrAzureDataExplorerManagementCommand {
-                [pscustomobject]@{
+                $schema = '{"OrderedColumns":[{"Name":"ActionTime","CslType":"datetime"},{"Name":"Event","CslType":"dynamic"}]}'
+                @{
                     Tables = @(
-                        [pscustomobject]@{
-                            Columns = @(
-                                [pscustomobject]@{ ColumnName = 'TableName' }
-                            )
-                            Rows    = @(
-                                @('DeviceTimeline')
-                            )
+                        @{
+                            Columns = @(@{ ColumnName = 'TableName' }, @{ ColumnName = 'Schema' })
+                            Rows    = @(, @('DeviceTimeline', $schema))
                         }
                     )
                 }
             } -ModuleName XDRInternals
 
             InModuleScope XDRInternals {
-                (Test-XdrAzureDataExplorerTable -ClusterUri 'https://contoso.westeurope.kusto.windows.net' -Database 'Investigations' -TableName 'DeviceTimeline' -Token 'token') | Should -BeTrue
+                $columns = Get-XdrAzureDataExplorerTableSchema -ClusterUri 'https://contoso.westeurope.kusto.windows.net' -Database 'Investigations' -TableName 'DeviceTimeline' -Token 'token'
+                $columns.Count | Should -Be 2
+                $columns['ActionTime'] | Should -BeExactly 'datetime'
+                $columns['Event'] | Should -BeExactly 'dynamic'
+            }
+
+            Should -Invoke Invoke-XdrAzureDataExplorerManagementCommand -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $Database -eq 'Investigations' -and $Command -ceq '.show table DeviceTimeline schema as json'
             }
         }
 
-        It 'returns false when the filtered table list is empty' {
+        It 'returns null when the schema query returns no rows' {
             Mock Invoke-XdrAzureDataExplorerManagementCommand {
-                [pscustomobject]@{
-                    Tables = @(
-                        [pscustomobject]@{
-                            Columns = @(
-                                [pscustomobject]@{ ColumnName = 'TableName' }
-                            )
-                            Rows    = @()
-                        }
-                    )
-                }
+                @{ Tables = @(@{ Columns = @(@{ ColumnName = 'Schema' }); Rows = @() }) }
             } -ModuleName XDRInternals
 
             InModuleScope XDRInternals {
-                (Test-XdrAzureDataExplorerTable -ClusterUri 'https://contoso.westeurope.kusto.windows.net' -Database 'Investigations' -TableName 'DeviceTimeline' -Token 'token') | Should -BeFalse
+                $columns = Get-XdrAzureDataExplorerTableSchema -ClusterUri 'https://contoso.westeurope.kusto.windows.net' -Database 'Investigations' -TableName 'DeviceTimeline' -Token 'token'
+                Should-BeNull -Actual $columns
             }
         }
     }

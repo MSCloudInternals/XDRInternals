@@ -153,46 +153,61 @@
         }
     }
 
-    $yamlOutput = [System.Text.StringBuilder]::new()
-    if ($rules.Count -eq 0) {
-        [void]$yamlOutput.Append("# No custom collection rules found")
+    # Keep the formatter name and binding scope in error IDs for malformed filters.
+    function ConvertTo-CustomCollectionYaml {
+        [OutputType([System.String])]
+        [CmdletBinding()]
+        param (
+            [Parameter(Mandatory)]
+            [AllowEmptyCollection()]
+            [object[]]$Rules
+        )
+
+        if ($Rules.Count -eq 0) {
+            return "# No custom collection rules found"
+        }
+
+        $yamlOutput = [System.Text.StringBuilder]::new()
+
+        foreach ($rule in $Rules) {
+            if ($yamlOutput.Length -gt 0) {
+                [void]$yamlOutput.AppendLine("---")
+            }
+
+            $yamlRule = [ordered]@{ name = $rule.ruleName }
+
+            if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
+                $yamlRule.description = $rule.ruleDescription
+            }
+
+            $yamlRule.enabled = $rule.isEnabled
+            $yamlRule.platform = $rule.platform
+            $yamlRule.scope = $rule.scope
+
+            # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
+            if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
+                $yamlRule.tags = $rule.tags
+            }
+
+            $yamlRule.table = $rule.table
+            $yamlRule.actionType = $rule.actionType
+            $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters
+
+            $ruleYaml = ConvertTo-Yaml -Data $yamlRule
+            [void]$yamlOutput.Append($ruleYaml)
+            [void]$yamlOutput.AppendLine("# Metadata:")
+            [void]$yamlOutput.AppendLine("# ruleId: $($rule.ruleId)")
+            [void]$yamlOutput.AppendLine("# createdBy: $($rule.createdBy)")
+            [void]$yamlOutput.AppendLine("# creationDateTimeUtc: $($rule.creationDateTimeUtc)")
+            [void]$yamlOutput.AppendLine("# lastModifiedBy: $($rule.lastModifiedBy)")
+            [void]$yamlOutput.AppendLine("# lastModificationDateTimeUtc: $($rule.lastModificationDateTimeUtc)")
+            [void]$yamlOutput.AppendLine("# version: $($rule.version)")
+        }
+
+        return $yamlOutput.ToString()
     }
-    foreach ($rule in $rules) {
-        if ($yamlOutput.Length -gt 0) {
-            [void]$yamlOutput.AppendLine("---")
-        }
 
-        $yamlRule = [ordered]@{ name = $rule.ruleName }
-
-        if (-not [string]::IsNullOrWhiteSpace($rule.ruleDescription)) {
-            $yamlRule.description = $rule.ruleDescription
-        }
-
-        $yamlRule.enabled = $rule.isEnabled
-        $yamlRule.platform = $rule.platform
-        $yamlRule.scope = $rule.scope
-
-        # Tag-scoped rules can't be recreated without their tags, so keep them in the API's structure
-        if ($null -ne $rule.tags -and @($rule.tags).Count -gt 0) {
-            $yamlRule.tags = $rule.tags
-        }
-
-        $yamlRule.table = $rule.table
-        $yamlRule.actionType = $rule.actionType
-        $yamlRule.filters = ConvertTo-YamlFilterFormat -Expression $rule.filters
-
-        $ruleYaml = ConvertTo-Yaml -Data $yamlRule
-        [void]$yamlOutput.Append($ruleYaml)
-        [void]$yamlOutput.AppendLine("# Metadata:")
-        [void]$yamlOutput.AppendLine("# ruleId: $($rule.ruleId)")
-        [void]$yamlOutput.AppendLine("# createdBy: $($rule.createdBy)")
-        [void]$yamlOutput.AppendLine("# creationDateTimeUtc: $($rule.creationDateTimeUtc)")
-        [void]$yamlOutput.AppendLine("# lastModifiedBy: $($rule.lastModifiedBy)")
-        [void]$yamlOutput.AppendLine("# lastModificationDateTimeUtc: $($rule.lastModificationDateTimeUtc)")
-        [void]$yamlOutput.AppendLine("# version: $($rule.version)")
-    }
-
-    $yaml = $yamlOutput.ToString()
+    $yaml = ConvertTo-CustomCollectionYaml -Rules $rules
     Assert-XdrPortalConnection $connection
     $yaml
 }

@@ -1021,6 +1021,76 @@
             }
         }
 
+        It 'sends the expected ingestion paths for <Table>' -ForEach @(
+            @{
+                Table = 'XDRDeviceTimelineProcessEvents'
+                Paths = @{
+                    ActionTime                   = '$.ActionTime'
+                    ActionType                   = '$.ActionType'
+                    MachineId                    = '$.Machine.MachineId'
+                    MachineName                  = '$.Machine.Name'
+                    ProcessId                    = '$.Process.Id'
+                    ProcessFileName              = '$.Process.ImageFile.FileName'
+                    ProcessCommandLine           = '$.Process.CommandLine'
+                    ProcessSha1                  = '$.Process.ImageFile.Sha1'
+                    ProcessAccountName           = '$.Process.User.AccountName'
+                    ProcessAccountDomain         = '$.Process.User.AccountDomainName'
+                    ProcessAccountSid            = '$.Process.User.AccountSid'
+                    InitiatingProcessId          = '$.InitiatingProcess.Id'
+                    InitiatingProcessFileName    = '$.InitiatingProcess.ImageFile.FileName'
+                    InitiatingProcessAccountName = '$.InitiatingProcess.User.AccountName'
+                    ReportId                     = '$.ReportId'
+                    SourceProvider               = '$.SourceProvider'
+                    Event                        = '$'
+                }
+            }
+            @{
+                Table = 'XDRCloudAppsActivityTimeline'
+                Paths = @{
+                    Date         = '$.date'
+                    Timestamp    = '$.timestamp'
+                    ActivityId   = '$._id'
+                    RecordId     = '$.recordId'
+                    UserName     = '$.userName'
+                    AppName      = '$.appName'
+                    ActivityType = '$.activityType'
+                    IpAddress    = '$.ipAddress'
+                    Location     = '$.location'
+                    Country      = '$.country'
+                    Event        = '$'
+                }
+            }
+        ) {
+            Mock Get-XdrAzureDataExplorerTableSchema { $null } -ModuleName XDRInternals
+            Mock Get-XdrAzureDataExplorerMapping { $null } -ModuleName XDRInternals
+            $mappingCommands = [System.Collections.Generic.List[string]]::new()
+            Mock Invoke-XdrAzureDataExplorerManagementCommand {
+                $mappingCommands.Add($Command)
+            } -ModuleName XDRInternals -ParameterFilter { $Command -like '.create-or-alter table *' }
+
+            InModuleScope XDRInternals -Parameters @{ Table = $Table } {
+                $profile = (Get-XdrAzureDataExplorerTableProfile)[$Table]
+                Initialize-XdrAzureDataExplorerTable `
+                    -ClusterUri 'https://contoso.westeurope.kusto.windows.net' `
+                    -Database 'Investigations' `
+                    -TableName $Table `
+                    -MappingName "${Table}_EventMapping" `
+                    -TableProfile $profile `
+                    -Token 'token'
+            }
+
+            $mappingCommands.Count | Should -Be 1
+            if ($mappingCommands[0] -cnotmatch "^\.create-or-alter table $Table ingestion json mapping '${Table}_EventMapping' '(\[.+\])'$") {
+                throw "Unexpected ingestion mapping command for $Table"
+            }
+            $entries = $Matches[1] | ConvertFrom-Json
+            foreach ($column in $Paths.Keys) {
+                $entry = @($entries | Where-Object column -CEQ $column)
+                $entry.Count | Should -Be 1 -Because "$column should be mapped once"
+                $entry[0].Properties.path | Should -BeExactly $Paths[$column] -Because "the source path for $column is case-sensitive"
+            }
+        }
+
         It 'does not mutate a current table or mapping' {
             Mock Get-XdrAzureDataExplorerTableSchema { @{ Event = 'dynamic' } } -ModuleName XDRInternals
             Mock Get-XdrAzureDataExplorerMapping {
@@ -1934,132 +2004,6 @@
         }
     }
 
-    Describe 'Typed Record Conversion' {
-        It 'converts a DeviceTimeline ProcessCreated event with nested properties' {
-            InModuleScope XDRInternals {
-                $profiles = Get-XdrAzureDataExplorerTableProfile
-                $profile = $profiles['XDRDeviceTimelineProcessEvents']
-
-                $event = [pscustomobject]@{
-                    ActionTime        = '2024-06-15T10:30:00Z'
-                    ActionType        = 'ProcessCreated'
-                    ReportId          = 12345
-                    SourceProvider    = 'MDE'
-                    Machine           = [pscustomobject]@{
-                        MachineId = 'machine-abc'
-                        Name      = 'WORKSTATION01'
-                    }
-                    Process           = [pscustomobject]@{
-                        Id           = 1234
-                        CreationTime = '2024-06-15T10:29:59Z'
-                        CommandLine  = 'cmd.exe /c whoami'
-                        ImageFile    = [pscustomobject]@{
-                            FileName   = 'cmd.exe'
-                            FolderPath = 'C:\Windows\System32'
-                            Sha1       = 'abc123sha1'
-                            Sha256     = 'abc123sha256'
-                        }
-                        User         = [pscustomobject]@{
-                            AccountName       = 'testuser'
-                            AccountDomainName = 'CONTOSO'
-                            AccountSid        = 'S-1-5-21-123'
-                        }
-                    }
-                    InitiatingProcess = [pscustomobject]@{
-                        Id           = 5678
-                        CreationTime = '2024-06-15T10:00:00Z'
-                        CommandLine  = 'explorer.exe'
-                        ImageFile    = [pscustomobject]@{
-                            FileName   = 'explorer.exe'
-                            FolderPath = 'C:\Windows'
-                            Sha1       = 'def456sha1'
-                        }
-                        User         = [pscustomobject]@{
-                            AccountName       = 'testuser'
-                            AccountDomainName = 'CONTOSO'
-                        }
-                    }
-                }
-
-                $record = ConvertTo-XdrAzureDataExplorerTypedRecord -InputEvent $event -TableProfile $profile
-
-                $record | Should -BeOfType [System.Collections.Specialized.OrderedDictionary]
-                $record['ActionTime'] | Should -Be '2024-06-15T10:30:00Z'
-                $record['ActionType'] | Should -Be 'ProcessCreated'
-                $record['MachineId'] | Should -Be 'machine-abc'
-                $record['MachineName'] | Should -Be 'WORKSTATION01'
-                $record['ProcessId'] | Should -Be 1234
-                $record['ProcessFileName'] | Should -Be 'cmd.exe'
-                $record['ProcessCommandLine'] | Should -Be 'cmd.exe /c whoami'
-                $record['ProcessSha1'] | Should -Be 'abc123sha1'
-                $record['ProcessAccountName'] | Should -Be 'testuser'
-                $record['ProcessAccountDomain'] | Should -Be 'CONTOSO'
-                $record['ProcessAccountSid'] | Should -Be 'S-1-5-21-123'
-                $record['InitiatingProcessId'] | Should -Be 5678
-                $record['InitiatingProcessFileName'] | Should -Be 'explorer.exe'
-                $record['InitiatingProcessAccountName'] | Should -Be 'testuser'
-                $record['ReportId'] | Should -Be 12345
-                $record['SourceProvider'] | Should -Be 'MDE'
-                $record['Event'] | Should -Not -BeNullOrEmpty
-            }
-        }
-
-        It 'handles missing optional nested fields gracefully with nulls' {
-            InModuleScope XDRInternals {
-                $profiles = Get-XdrAzureDataExplorerTableProfile
-                $profile = $profiles['XDRDeviceTimelineProcessEvents']
-
-                $event = [pscustomobject]@{
-                    ActionTime = '2024-06-15T10:30:00Z'
-                    ActionType = 'ProcessCreated'
-                }
-
-                $record = ConvertTo-XdrAzureDataExplorerTypedRecord -InputEvent $event -TableProfile $profile
-
-                $record['ActionTime'] | Should -Be '2024-06-15T10:30:00Z'
-                $record['ActionType'] | Should -Be 'ProcessCreated'
-                $record['MachineId'] | Should -BeNullOrEmpty
-                $record['ProcessId'] | Should -BeNullOrEmpty
-                $record['ProcessFileName'] | Should -BeNullOrEmpty
-                $record['Event'] | Should -Not -BeNullOrEmpty
-            }
-        }
-
-        It 'converts a Cloud Apps activity event to the activity timeline table shape' {
-            InModuleScope XDRInternals {
-                $profiles = Get-XdrAzureDataExplorerTableProfile
-                $profile = $profiles['XDRCloudAppsActivityTimeline']
-
-                $event = [pscustomobject]@{
-                    date         = '2026-04-28T12:00:00Z'
-                    timestamp    = 1777377600000
-                    _id          = 'activity-1'
-                    recordId     = 'record-1'
-                    userName     = 'user@contoso.com'
-                    appName      = 'Microsoft 365'
-                    activityType = 'Login'
-                    ipAddress    = '203.0.113.10'
-                    location     = 'Anchorage'
-                    country      = 'US'
-                }
-
-                $record = ConvertTo-XdrAzureDataExplorerTypedRecord -InputEvent $event -TableProfile $profile
-
-                $record['Date'] | Should -Be '2026-04-28T12:00:00Z'
-                $record['Timestamp'] | Should -Be 1777377600000
-                $record['ActivityId'] | Should -Be 'activity-1'
-                $record['RecordId'] | Should -Be 'record-1'
-                $record['UserName'] | Should -Be 'user@contoso.com'
-                $record['AppName'] | Should -Be 'Microsoft 365'
-                $record['ActivityType'] | Should -Be 'Login'
-                $record['IpAddress'] | Should -Be '203.0.113.10'
-                $record['Location'] | Should -Be 'Anchorage'
-                $record['Country'] | Should -Be 'US'
-                $record['Event'] | Should -Not -BeNullOrEmpty
-            }
-        }
-    }
-
     Describe 'Export-XdrAzureDataExplorer with Source mode' {
         BeforeEach {
             InModuleScope XDRInternals {
@@ -2164,6 +2108,22 @@
             { [pscustomobject]@{ Id = 'synthetic' } | Export-XdrAzureDataExplorer -Source Alert -PassThru -TempPath $TestDrive } |
                 Should -Throw '*No table profile*Alert*'
             Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 0 -Exactly
+        }
+
+        It 'stages a sparse process event without adding missing nested fields' {
+            $event = [pscustomobject]@{ ActionTime = '2024-06-15T10:30:00Z'; ActionType = 'ProcessCreated' }
+            $stagingRoot = Join-Path $TestDrive 'sparse-process'
+            $null = $event | Export-XdrAzureDataExplorer -Source DeviceTimeline -TempPath $stagingRoot -KeepTempFiles -DisableCompression
+
+            Should -Invoke Send-XdrAzureDataExplorerQueuedIngestion -ModuleName XDRInternals -Times 1 -Exactly -ParameterFilter {
+                $TableName -eq 'XDRDeviceTimelineProcessEvents' -and $MappingName -eq 'XDRDeviceTimelineProcessEvents_EventMapping'
+            }
+            $lines = @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -Filter '*.json' | Get-Content)
+            $lines.Count | Should -Be 1
+            $staged = $lines[0] | ConvertFrom-Json -AsHashtable -DateKind String
+            $staged.Count | Should -Be 2
+            $staged['ActionTime'] | Should -BeExactly '2024-06-15T10:30:00Z'
+            $staged['ActionType'] | Should -BeExactly 'ProcessCreated'
         }
 
         It 'routes device timeline events to typed tables' {

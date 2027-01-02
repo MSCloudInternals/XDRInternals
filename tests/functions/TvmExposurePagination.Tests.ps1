@@ -213,9 +213,10 @@ Describe 'Migrated TVM and Exposure requests' {
     }
 
     It 'keeps the complete <Command> cache across Top and replaces it with Force' -ForEach @(
-        @{ Command = 'Get-XdrExposureManagementRecommendations'; CacheKey = 'XdrExposureManagementRecommendations' }
-        @{ Command = 'Get-XdrVulnerabilityManagementCertificates'; CacheKey = 'XdrVulnerabilityManagementCertificates' }
-        @{ Command = 'Get-XdrVulnerabilityManagementExtensions'; CacheKey = 'XdrVulnerabilityManagementExtensions' }
+        @{ Command = 'Get-XdrExposureManagementRecommendations'; CacheKey = 'XdrExposureManagementRecommendations'; Options = @{} }
+        @{ Command = 'Get-XdrVulnerabilityManagementBaseline'; CacheKey = 'XdrVulnerabilityManagementBaseline_Profiles'; Options = @{ Profiles = $true } }
+        @{ Command = 'Get-XdrVulnerabilityManagementCertificates'; CacheKey = 'XdrVulnerabilityManagementCertificates'; Options = @{} }
+        @{ Command = 'Get-XdrVulnerabilityManagementExtensions'; CacheKey = 'XdrVulnerabilityManagementExtensions'; Options = @{} }
     ) {
         Mock Invoke-XdrPortalRequest -ModuleName XDRInternals {
             [pscustomobject]@{
@@ -230,23 +231,23 @@ Describe 'Migrated TVM and Exposure requests' {
             }
         }
 
-        (& $Command).id | Should -BeExactly 'cached'
+        (& $Command @Options).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 0
 
-        (& $Command -Top 1).id | Should -BeExactly 'first'
+        (& $Command @Options -Top 1).id | Should -BeExactly 'first'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
-        (& $Command).id | Should -BeExactly 'cached'
+        (& $Command @Options).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 1
 
         # A bounded read must leave the entry alone even when every row fits.
-        (& $Command -Top 2).id | Should -BeExactly @('first', 'second')
+        (& $Command @Options -Top 2).id | Should -BeExactly @('first', 'second')
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
-        (& $Command).id | Should -BeExactly 'cached'
+        (& $Command @Options).id | Should -BeExactly 'cached'
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 2
 
-        (& $Command -Force).id | Should -BeExactly @('first', 'second')
+        (& $Command @Options -Force).id | Should -BeExactly @('first', 'second')
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
-        (& $Command).id | Should -BeExactly @('first', 'second')
+        (& $Command @Options).id | Should -BeExactly @('first', 'second')
         Should -Invoke Invoke-XdrPortalRequest -ModuleName XDRInternals -Exactly -Times 3
     }
 

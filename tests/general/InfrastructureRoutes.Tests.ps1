@@ -20,7 +20,7 @@
 Describe 'Product routes in shared infrastructure' {
     It 'checks both shared files and restricts exceptions to covered transport functions' {
         $scripts.Count | Should -Be 2
-        $exceptions.Count | Should -Be 2
+        $exceptions.Count | Should -Be 1
         foreach ($entry in $exceptions.Values) {
             $entry.File | Should -BeExactly 'PortalTransport.ps1'
             foreach ($field in 'Owner', 'Reason', 'RetireWhen', 'Test') {
@@ -32,21 +32,19 @@ Describe 'Product routes in shared infrastructure' {
         ($issues -join [Environment]::NewLine) | Should -BeNullOrEmpty
     }
 
-    It 'identifies the existing product logic without the <Name> exception' -ForEach @(
-        @{ Name = 'Invoke-XdrPaginatedPortalRequest'; Marker = 'TVM API paging diagnostic' }
-        @{ Name = 'Get-XdrEndpointFeatureConfiguration'; Marker = '/apiproxy/mtp/settings/' }
-    ) {
-        $reduced = $exceptions.Clone()
-        $reduced.Remove($Name)
-        $issues = Find-XdrInfrastructureRoute $scripts['PortalTransport.ps1'] $reduced
-        ($issues -join [Environment]::NewLine) | Should -Match "PortalTransport\.ps1:\d+ $Name contains .*$Marker"
+    It 'identifies the Endpoint settings route without its exception' {
+        $issues = Find-XdrInfrastructureRoute $scripts['PortalTransport.ps1'] @{}
+        ($issues -join [Environment]::NewLine) | Should -Match 'PortalTransport\.ps1:\d+ Get-XdrEndpointFeatureConfiguration contains .*/apiproxy/mtp/settings/'
     }
 
-    It 'keeps oversight catalog paging in Exposure Management' {
-        $catalog = $index.Functions['Get-XdrPostureCatalog']
-        $catalog.File | Should -BeExactly 'ExposureManagement.ps1'
-        $issues = Find-XdrInfrastructureRoute (Read-RouteFixture $catalog.Ast.Extent.Text) $exceptions
-        ($issues -join [Environment]::NewLine) | Should -Match 'PortalTransport\.ps1:\d+ Get-XdrPostureCatalog contains .*/oversight/metrics'
+    It 'keeps <Name> in <File> and rejects its return to transport' -ForEach @(
+        @{ Name = 'Get-XdrPostureCatalog'; File = 'ExposureManagement.ps1'; Marker = '/oversight/metrics' }
+        @{ Name = 'Invoke-XdrPaginatedPortalRequest'; File = 'VulnerabilityManagement.ps1'; Marker = 'TVM API paging diagnostic' }
+    ) {
+        $entry = $index.Functions[$Name]
+        $entry.File | Should -BeExactly $File
+        $issues = Find-XdrInfrastructureRoute (Read-RouteFixture $entry.Ast.Extent.Text) @{}
+        ($issues -join [Environment]::NewLine) | Should -Match "PortalTransport\.ps1:\d+ $Name contains .*$Marker"
     }
 
     It 'keeps <Name> and its Preview route in feature code' -ForEach @(

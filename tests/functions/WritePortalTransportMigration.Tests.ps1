@@ -58,7 +58,8 @@
                 'Get-XdrCloudAppsActivityTimeline.ps1' = @('Get-XdrCloudAppsActivityTimeline: $invokeWorker')
                 'Invoke-XdrRateLimitedBatch.ps1' = @('Invoke-XdrRateLimitedBatch: $BatchStartedScript', 'Invoke-XdrRateLimitedBatch: $ItemCompletedScript')
                 'TimelineCommon.ps1' = @('Test-XdrTimelineRegularSidecar: $testFileType', 'Open-XdrTimelinePrivatePartialFile: $mktemp')
-                'PortalTransport.ps1' = @('Invoke-XdrPaginatedPortalRequest: $BuildUri', 'Invoke-XdrPortalRead: $Fetch', 'Invoke-XdrPortalRead: $Transform')
+                'VulnerabilityManagement.ps1' = @('Invoke-XdrPaginatedPortalRequest: $BuildUri')
+                'PortalTransport.ps1' = @('Invoke-XdrPortalRead: $Fetch', 'Invoke-XdrPortalRead: $Transform')
                 'Sentinel.ps1' = @('Test-XdrSentinelRecordDepth: $inspect')
                 'AzureDataExplorer.ps1' = @('Select-XdrAzureDataExplorerDiscoveredValue: $DisplayScript')
             }

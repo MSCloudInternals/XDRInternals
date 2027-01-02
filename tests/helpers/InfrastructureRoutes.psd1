@@ -1,12 +1,4 @@
 ﻿@{
-    'Get-XdrPostureCatalog' = @{
-        File = 'PortalTransport.ps1'
-        Owner = 'Exposure Management'
-        Reason = 'Metric identity depends on the oversight route.'
-        RetireWhen = 'Move catalog paging to Exposure Management.'
-        Test = 'ExposureManagementCatalog.Tests.ps1'
-        Digest = '3C1DB7634B592FCBCA06685F77CFAF526DDB84583C70728BA3BFD77F5FBC7012'
-    }
     'Invoke-XdrPaginatedPortalRequest' = @{
         File = 'PortalTransport.ps1'
         Owner = 'Vulnerability Management'

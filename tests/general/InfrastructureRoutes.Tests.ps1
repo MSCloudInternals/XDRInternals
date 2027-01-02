@@ -20,7 +20,7 @@
 Describe 'Product routes in shared infrastructure' {
     It 'checks both shared files and restricts exceptions to covered transport functions' {
         $scripts.Count | Should -Be 2
-        $exceptions.Count | Should -Be 3
+        $exceptions.Count | Should -Be 2
         foreach ($entry in $exceptions.Values) {
             $entry.File | Should -BeExactly 'PortalTransport.ps1'
             foreach ($field in 'Owner', 'Reason', 'RetireWhen', 'Test') {
@@ -33,7 +33,6 @@ Describe 'Product routes in shared infrastructure' {
     }
 
     It 'identifies the existing product logic without the <Name> exception' -ForEach @(
-        @{ Name = 'Get-XdrPostureCatalog'; Marker = '/oversight/metrics' }
         @{ Name = 'Invoke-XdrPaginatedPortalRequest'; Marker = 'TVM API paging diagnostic' }
         @{ Name = 'Get-XdrEndpointFeatureConfiguration'; Marker = '/apiproxy/mtp/settings/' }
     ) {
@@ -41,6 +40,13 @@ Describe 'Product routes in shared infrastructure' {
         $reduced.Remove($Name)
         $issues = Find-XdrInfrastructureRoute $scripts['PortalTransport.ps1'] $reduced
         ($issues -join [Environment]::NewLine) | Should -Match "PortalTransport\.ps1:\d+ $Name contains .*$Marker"
+    }
+
+    It 'keeps oversight catalog paging in Exposure Management' {
+        $catalog = $index.Functions['Get-XdrPostureCatalog']
+        $catalog.File | Should -BeExactly 'ExposureManagement.ps1'
+        $issues = Find-XdrInfrastructureRoute (Read-RouteFixture $catalog.Ast.Extent.Text) $exceptions
+        ($issues -join [Environment]::NewLine) | Should -Match 'PortalTransport\.ps1:\d+ Get-XdrPostureCatalog contains .*/oversight/metrics'
     }
 
     It 'keeps <Name> and its Preview route in feature code' -ForEach @(

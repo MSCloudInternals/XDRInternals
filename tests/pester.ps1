@@ -46,13 +46,23 @@ $config = New-XdrFileTestConfiguration
 $config.Output.Verbosity = $Output
 if ($ExcludeTag.Count) { $config.Filter.ExcludeTag = $ExcludeTag }
 
+# These files inspect source or perform their own clean import. Match full paths
+# so a functional suite with the same name still gets a fresh module.
+$noPreload = @(
+    Join-Path $PSScriptRoot 'general/FileIntegrity.Tests.ps1'
+    Join-Path $PSScriptRoot 'general/InfrastructureRoutes.Tests.ps1'
+    Join-Path $PSScriptRoot 'general/Manifest.Tests.ps1'
+    Join-Path $PSScriptRoot 'general/PSScriptAnalyzer.Tests.ps1'
+)
+
 $passed = $skipped = $filtered = 0
 $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($file in $files) {
     Write-Host "Executing $($file.Name)"
-    # Start discovery with the public surface and fresh module-scoped state.
     Remove-Module XDRInternals -ErrorAction Ignore
-    Import-Module $manifestPath -Force
+    if (!$noPreload.Contains($file.FullName)) {
+        Import-Module $manifestPath -Force
+    }
 
     $config.TestResult.OutputPath = Join-Path $reportDirectory.FullName "TEST-$($file.BaseName).xml"
     # Pester treats Run.Path as a wildcard even after file selection.
